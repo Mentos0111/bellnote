@@ -279,6 +279,24 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
+            <!-- 微信 / QQ「转发 → 选择手机中的应用」递过来的是聊天记录包（zip），
+                 里面是「聊天记录.txt」。不接这一种，微信的分享列表里根本不会出现 Bellnote。
+                 注意：微信用的是「多个文件」那种分享（SEND_MULTIPLE），只注册 SEND 不会出现在列表里；
+                 这条是真机抓 dumpsys 确认的（act=SEND_MULTIPLE typ=application/zip）。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
         </activity>
 
         <!-- 截屏能力（无障碍服务）：只用来截当前屏幕 -->

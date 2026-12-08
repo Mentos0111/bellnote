@@ -77,6 +77,11 @@ object QuickParse {
     /** 标题开头这些废话剪掉更好看。 */
     private val TITLE_NOISE = listOf("提醒我", "记得", "帮我", "给我", "我要", "需要", "安排")
 
+    /** 微信群里那种「·通知：」「• 公告：」开头的列表符号，标题里不该带。 */
+    private val LEADING_BULLET = Regex("^[\\s·•‧∙\\-—*]+")
+    /** 「通知：」「群公告：」这种标签：后面跟冒号才剪，正文里的「通知大家」不动。 */
+    private val LEADING_LABEL = Regex("^(?:群|系统|重要)?(?:通知|公告|提醒)\\s*[：:]\\s*")
+
     fun parse(
         input: String,
         now: Long = System.currentTimeMillis(),
@@ -286,11 +291,19 @@ object QuickParse {
 
     private fun cleanTitle(rest: String, raw: String): String? {
         var text = rest
+        // 「·通知：大家今天下午14：05到…」：剪掉列表符号和「通知：」标签，
+        // 不然标题会以「·通知：」开头（微信群里转出来的消息几乎都带这个）。
+        text = text.replaceFirst(LEADING_BULLET, "")
+        text = text.replaceFirst(LEADING_LABEL, "")
         for (noise in TITLE_NOISE) {
             text = text.replace(noise, " ")
         }
         text = text
             .replace(Regex("\\s+"), " ")
+            // 剪掉时间/日期后会留下空格：「大家 到风雨馆集合」→「大家到风雨馆集合」。
+            // 只合并中文之间、以及中文标点前的空格，英文单词之间的空格不动。
+            .replace(Regex("(?<=[\\u4e00-\\u9fff])\\s+(?=[\\u4e00-\\u9fff])"), "")
+            .replace(Regex("\\s+(?=[，。、；：！？,.;:])"), "")
             .trim()
             .trim('，', ',', '。', '.', '、', '；', ';', '：', ':', ' ', '的')
         if (text.isBlank()) return null
