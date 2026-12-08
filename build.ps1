@@ -38,6 +38,14 @@ if (Test-Path $sdk) {
 }
 $env:GRADLE_USER_HOME = $gradleHome
 
+# 临时目录也挪进项目：C:\Users\...\Temp 有时没权限，Kotlin 编译器会报 .alive AccessDenied，
+# adb 也会因为写不了 %TEMP%\adb.log 起不来（两件都踩过）。
+$tmp = Join-Path $root '.gradle\tmp'
+New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+$env:TEMP = $tmp
+$env:TMP = $tmp
+$env:TMPDIR = $tmp
+
 Write-Host "JAVA_HOME        = $env:JAVA_HOME"
 Write-Host "ANDROID_HOME     = $env:ANDROID_HOME"
 Write-Host "GRADLE_USER_HOME = $env:GRADLE_USER_HOME"
