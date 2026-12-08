@@ -115,6 +115,9 @@ object QuickParse {
         // 日期
         var date: LocalDate? = null
         var dateExplicit = false
+        // 原文自己写了「今天 / 今日 / 今晚 / 今早」：就照原文留在今天，即使那个点已经过了。
+        // （本人 2026-12-08 定：宁可日期忠实、待办落在过去，也不要悄悄挪到明天。）
+        var todayExplicit = false
         WEEKDAY.find(rest)?.let { match ->
             val prefix = match.groupValues[1]
             val target = WEEKDAY_MAP[match.groupValues[2]] ?: DayOfWeek.MONDAY
@@ -142,6 +145,7 @@ object QuickParse {
                     if (rest.contains(word)) {
                         date = nowDate.toLocalDate().plusDays(dayWord.plusDays.toLong())
                         dateExplicit = true
+                        todayExplicit = dayWord.plusDays == 0
                         rest = rest.replace(
                             word,
                             if (dayWord.period.isEmpty()) " " else " ${dayWord.period} "
@@ -201,9 +205,11 @@ object QuickParse {
             return null
         }
 
-        // 只说了「三点」没说哪天：今天已过就顺延到明天
+        // 只说「三点」没说哪天：今天已过就顺延到明天。
+        // 但原文写了「今天」就照原文留在今天 —— 本人 2026-12-08 定：日期要忠实。
         if (start.isBefore(nowDate.toLocalDateTime())) {
             start = when {
+                todayExplicit -> start
                 !dateExplicit -> start.plusDays(1)
                 baseDate == nowDate.toLocalDate() -> start.plusDays(1)
                 else -> start.plusYears(1)

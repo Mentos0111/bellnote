@@ -79,8 +79,9 @@ class QuickParseTest {
     }
 
     @Test
-    fun `今天上午九点已过 顺延到明天`() {
-        assertEquals("2026-11-12T09:00", timeOf("今天上午九点开会"))
+    fun `今天上午九点已过 照原文留在今天`() {
+        // 2026-12-08 本人定：原文写了「今天」就不要再悄悄挪到明天（日期要忠实）。
+        assertEquals("2026-11-11T09:00", timeOf("今天上午九点开会"))
     }
 
     @Test
@@ -187,8 +188,8 @@ class QuickParseTest {
         val result = parsed(text)
         assertNotNull(result)
         assertEquals("大家到风雨馆集合，测试俯卧撑仰卧起坐", result!!.title)
-        // 今天 14:05 已经过了（基准时间 23:00）→ 按既有规则顺延到明天
-        assertEquals("2026-11-12T14:05", timeOf(text))
+        // 原文写了「今天」→ 照原文留在 11-11（虽然 14:05 已过）；只有没写日子的才顺延
+        assertEquals("2026-11-11T14:05", timeOf(text))
     }
 
     @Test
