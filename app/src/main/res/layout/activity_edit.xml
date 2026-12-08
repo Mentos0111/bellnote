@@ -34,6 +34,21 @@
             android:layout_height="1dp"
             android:background="?attr/bnDivider" />
 
+        <!-- AI 入口：默认藏着；设置里开了「文字识别用 AI」才出现，点了才联网 -->
+        <TextView
+            android:id="@+id/tvAiRetry"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="?attr/selectableItemBackground"
+            android:paddingTop="8dp"
+            android:paddingRight="10dp"
+            android:paddingBottom="8dp"
+            android:text="✦ 让 AI 再认一次"
+            android:textColor="?attr/bnPrimary"
+            android:textSize="14sp"
+            android:visibility="gone" />
+
         <!-- 时间：一张卡，大字时间 + 两个动作 -->
         <LinearLayout
             android:layout_width="match_parent"

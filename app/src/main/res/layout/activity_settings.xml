@@ -14,9 +14,9 @@
         android:paddingTop="8dp"
         android:paddingBottom="28dp">
 
-        <!-- ================= 输入渠道 ================= -->
+        <!-- ================= 识别方式 ================= -->
         <LinearLayout
-            android:id="@+id/headInput"
+            android:id="@+id/headEngine"
             style="@style/SettingsGroupHead">
 
             <TextView
@@ -26,40 +26,48 @@
                 android:layout_marginTop="0dp"
                 android:layout_marginBottom="0dp"
                 android:layout_weight="1"
-                android:text="输入渠道" />
+                android:text="识别方式" />
 
             <ImageView
-                android:id="@+id/arrowInput"
+                android:id="@+id/arrowEngine"
                 android:layout_width="20dp"
                 android:layout_height="20dp"
                 android:contentDescription="展开或收起"
-                android:rotation="90"
+                android:rotation="0"
                 android:src="@drawable/ic_chevron_right"
                 android:tint="?attr/bnTextSecondary" />
         </LinearLayout>
 
         <LinearLayout
-            android:id="@+id/groupInput"
+            android:id="@+id/groupEngine"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical">
 
-            <LinearLayout
-                style="@style/SettingsSubHead">
-
-                <TextView
-                    style="@style/SectionSubLabel"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="0dp"
-                    android:layout_weight="1"
-                    android:text="截图识别" />
-            </LinearLayout>
-
             <TextView
-                style="@style/FormLabel"
+                style="@style/HintText"
                 android:layout_marginTop="8dp"
-                android:text="识别方式" />
+                android:text="AI 是可选的增强：关着的时候只用本机规则，不联网、也不上传；开了才会把文字或图片发给模型。"
+                android:layout_marginBottom="4dp" />
+
+            <CheckBox
+                android:id="@+id/cbAiMaster"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="允许用 AI 识别" />
+
+            <CheckBox
+                android:id="@+id/cbAiText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="文字识别用 AI（编辑页的「让 AI 再认一次」）" />
+
+            <CheckBox
+                android:id="@+id/cbAiImage"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="截图识别用 AI（下面两张卡里选云端 / 本地模型）" />
 
             <TextView
                 style="@style/HintText"
@@ -187,6 +195,38 @@
                 style="@style/HintText"
                 android:layout_marginTop="8dp"
                 android:text="两张都亮时先试云端模型，不行再试本地模型，最后退到看图识字；两张都不亮就只用看图识字。" />
+        </LinearLayout>
+
+        <!-- ================= 输入渠道 ================= -->
+        <LinearLayout
+            android:id="@+id/headInput"
+            style="@style/SettingsGroupHead">
+
+            <TextView
+                style="@style/SectionLabel"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="0dp"
+                android:layout_marginBottom="0dp"
+                android:layout_weight="1"
+                android:text="输入渠道" />
+
+            <ImageView
+                android:id="@+id/arrowInput"
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:contentDescription="展开或收起"
+                android:rotation="90"
+                android:src="@drawable/ic_chevron_right"
+                android:tint="?attr/bnTextSecondary" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/groupInput"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
 
             <CheckBox
                 android:id="@+id/cbShotWatch"

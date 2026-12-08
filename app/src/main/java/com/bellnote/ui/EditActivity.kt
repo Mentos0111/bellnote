@@ -19,6 +19,10 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.bellnote.util.ThemeManager
 import com.bellnote.R
+import com.bellnote.ai.LocalLlm
+import com.bellnote.ai.TextEnginePlan
+import com.bellnote.ai.TextExtractor
+import com.bellnote.ai.VisionExtractor
 import com.bellnote.data.CalendarRepository
 import com.bellnote.data.DEFAULT_DURATION_MINUTES
 import com.bellnote.data.MANUAL_DEFAULT_DURATION_MINUTES
@@ -27,6 +31,7 @@ import com.bellnote.data.SOURCE_MANUAL
 import com.bellnote.data.TodoItem
 import com.bellnote.data.TodoSpec
 import com.bellnote.data.TodoStore
+import com.bellnote.data.Prefs
 import com.bellnote.util.Permissions
 import com.bellnote.util.enableHomeUp
 import com.bellnote.util.handleHomeUp
@@ -47,6 +52,7 @@ class EditActivity : AppCompatActivity() {
     private lateinit var spRepeat: Spinner
     private lateinit var tvWhen: TextView
     private lateinit var btnDelete: Button
+    private lateinit var tvAiRetry: TextView
 
     private val requestCalendar = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -105,6 +111,123 @@ class EditActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnTime).setOnClickListener { pickTime() }
         findViewById<Button>(R.id.btnSave).setOnClickListener { save() }
         btnDelete.setOnClickListener { confirmDelete() }
+
+        // 「让 AI 再认一次」：设置里同时开了总开关和「文字识别用 AI」才出现
+        tvAiRetry = findViewById(R.id.tvAiRetry)
+        tvAiRetry.visibility =
+            if (Prefs.aiAllowed(this) && Prefs.aiTextEnabled(this)) View.VISIBLE else View.GONE
+        tvAiRetry.setOnClickListener { runAiRecognize() }
+    }
+
+    /**
+     * 把标题框里的字交给云端 / 本地模型，认出几条就填回来。
+     * 顺序由 [TextEnginePlan] 决定；两条路都没配好就提示去设置，不会白点一下。
+     */
+    private fun runAiRecognize() {
+        val text = etTitle.text.toString().trim()
+        if (text.isEmpty()) {
+            toast("先写一句要记的事")
+            return
+        }
+        val chain = TextEnginePlan.chain(
+            cloudOn = Prefs.cloudModelEnabled(this),
+            hasKey = Prefs.apiKey(this).isNotBlank(),
+            localOn = Prefs.localModelEnabled(this),
+            llmReady = LocalLlm.isReady(this)
+        )
+        if (chain.isEmpty()) {
+            showAiNotReady()
+            return
+        }
+        tvAiRetry.isEnabled = false
+        tvAiRetry.text = "✦ 正在认…"
+        val now = System.currentTimeMillis()
+        Thread {
+            val notes = mutableListOf<String>()
+            var outcome: VisionExtractor.Outcome? = null
+            for (engine in chain) {
+                when (engine) {
+                    TextEnginePlan.Engine.CLOUD -> {
+                        val result = TextExtractor.extract(
+                            apiKey = Prefs.apiKey(this),
+                            model = Prefs.model(this),
+                            text = text,
+                            now = now,
+                            baseUrl = Prefs.cloudBaseUrl(this)
+                        )
+                        if (result.specs.isNotEmpty()) {
+                            outcome = result
+                            break
+                        }
+                        notes += "云端：${result.error ?: "没有结果"}"
+                    }
+
+                    TextEnginePlan.Engine.LLM -> {
+                        val result = LocalLlm.extract(this, text, now)
+                        if (result.specs.isNotEmpty()) {
+                            outcome = result
+                            break
+                        }
+                        notes += "本地模型：${result.error ?: "没有结果"}"
+                    }
+                }
+            }
+            val specs = outcome?.specs.orEmpty()
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                tvAiRetry.isEnabled = true
+                tvAiRetry.text = "✦ 让 AI 再认一次"
+                if (specs.isEmpty()) {
+                    toast(notes.firstOrNull()?.let { "没认出来：$it" } ?: "没认出来，先按本地规则填着")
+                    return@runOnUiThread
+                }
+                val spec = specs.first()
+                etTitle.setText(spec.title)
+                startMillis = spec.startMillis
+                etDuration.setText(spec.durationMinutes.toString())
+                if (!spec.note.isNullOrBlank()) etNote.setText(spec.note)
+                spRepeat.setSelection(spec.repeat.ordinal)
+                updateWhenLabel()
+                toast(
+                    if (specs.size > 1) {
+                        "AI 认出 ${specs.size} 条，先填了第一条；其余的在首页分开记"
+                    } else {
+                        "已用 AI 结果更新"
+                    }
+                )
+            }
+        }.start()
+    }
+
+    /** 两条 AI 路都没配置好时，说清缺什么，别让用户以为按钮坏了。 */
+    private fun showAiNotReady() {
+        val hasKey = Prefs.apiKey(this).isNotBlank()
+        val llmReady = LocalLlm.isReady(this)
+        val message = buildString {
+            append("两条 AI 路都没准备好：\n\n")
+            append("· 云端模型：")
+            append(
+                when {
+                    !Prefs.cloudModelEnabled(this@EditActivity) -> "没开"
+                    hasKey -> "已开"
+                    else -> "开着，但还没填 API Key"
+                }
+            )
+            append("\n· 本地模型：")
+            append(
+                when {
+                    !Prefs.localModelEnabled(this@EditActivity) -> "没开"
+                    llmReady -> "已就绪"
+                    else -> "开着，但模型还没下载"
+                }
+            )
+            append("\n\n去「设置 → 识别方式」里打开任意一条，或直接按本地规则记。")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("AI 还没准备好")
+            .setMessage(message)
+            .setPositiveButton("知道了", null)
+            .show()
     }
 
     private fun loadEvent(id: Long) {
