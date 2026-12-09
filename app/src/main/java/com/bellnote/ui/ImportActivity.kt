@@ -212,10 +212,12 @@ class ImportActivity : AppCompatActivity() {
             toast("先选一张截图")
             return
         }
+        val aiAllowed = Prefs.aiAllowed(this) && Prefs.aiImageEnabled(this)
         val chain = EnginePlan.chain(
             EnginePlan.Input(
-                cloudOn = Prefs.cloudModelEnabled(this),
-                localOn = Prefs.localModelEnabled(this),
+                // 总开关关掉 = 一个模型都不许用；「截图识别用 AI」关掉 = 截图只用本机规则
+                cloudOn = aiAllowed && Prefs.cloudModelEnabled(this),
+                localOn = aiAllowed && Prefs.localModelEnabled(this),
                 hasKey = Prefs.apiKey(this).isNotBlank(),
                 online = isOnline(),
                 llmReady = LocalLlm.isReady(this)

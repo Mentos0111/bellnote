@@ -1,4 +1,4 @@
-﻿package com.bellnote.ui
+package com.bellnote.ui
 
 import android.Manifest
 import android.content.Intent
@@ -105,6 +105,7 @@ class SettingsActivity : AppCompatActivity() {
         setupThemeModeSpinner()
         setupEndedStyleSpinner()
         setupEngineCards()
+        setupAiSwitches()
 
         etRemind.setText(Prefs.remindMinutes(this).ifEmpty { listOf(1440, 60) }.joinToString(","))
         cbReconcile.isChecked = Prefs.reconcileEnabled(this)
@@ -286,11 +287,61 @@ class SettingsActivity : AppCompatActivity() {
 
     // ---------------- 识别方式（本地规则 → 云端模型 / 本地模型） ----------------
 
+    /**
+     * 三个开关：总开关 + 文字 / 截图两条渠道。
+     *
+     * 总开关一关，下面两条自动灰掉——这样「关掉 AI」只有一个地方要记，
+     * 不用让用户挨个去关两张卡。
+     */
+    private fun setupAiSwitches() {
+        val cbMaster = findViewById<android.widget.CheckBox>(R.id.cbAiMaster)
+        val cbText = findViewById<android.widget.CheckBox>(R.id.cbAiText)
+        val cbImage = findViewById<android.widget.CheckBox>(R.id.cbAiImage)
+        var rendering = false
+
+        fun render() {
+            rendering = true
+            val allow = Prefs.aiAllowed(this)
+            cbMaster.isChecked = allow
+            cbText.isChecked = Prefs.aiTextEnabled(this)
+            cbImage.isChecked = Prefs.aiImageEnabled(this)
+            cbText.isEnabled = allow
+            cbImage.isEnabled = allow
+            cbText.alpha = if (allow) 1f else 0.45f
+            cbImage.alpha = if (allow) 1f else 0.45f
+            rendering = false
+        }
+
+        cbMaster.setOnCheckedChangeListener { _, checked ->
+            if (rendering) return@setOnCheckedChangeListener
+            Prefs.setAiAllowed(this, checked)
+            render()
+            renderEngineCards()
+        }
+        cbText.setOnCheckedChangeListener { _, checked ->
+            if (rendering) return@setOnCheckedChangeListener
+            Prefs.setAiTextEnabled(this, checked)
+        }
+        cbImage.setOnCheckedChangeListener { _, checked ->
+            if (rendering) return@setOnCheckedChangeListener
+            Prefs.setAiImageEnabled(this, checked)
+        }
+        render()
+    }
+
     private fun setupEngineCards() {
         findViewById<View>(R.id.cardCloud).setOnClickListener {
+            if (!Prefs.aiAllowed(this)) {
+                toast("先打开上面的「允许用 AI 识别」")
+                return@setOnClickListener
+            }
             startActivity(Intent(this, CloudModelActivity::class.java))
         }
         findViewById<View>(R.id.cardLocal).setOnClickListener {
+            if (!Prefs.aiAllowed(this)) {
+                toast("先打开上面的「允许用 AI 识别」")
+                return@setOnClickListener
+            }
             startActivity(Intent(this, LocalModelActivity::class.java))
         }
         renderEngineCards()
@@ -458,6 +509,7 @@ class SettingsActivity : AppCompatActivity() {
     /** 分级目录：四个分组都是收起的，点标题才展开。 */
     private fun setupSections() {
         // 每次打开都从全收起开始，不记住上次的展开状态
+        bindSection(R.id.headEngine, R.id.groupEngine, R.id.arrowEngine)
         bindSection(R.id.headInput, R.id.groupInput, R.id.arrowInput)
         bindSection(R.id.headCalendar, R.id.groupCalendar, R.id.arrowCalendar)
         bindSection(R.id.headBackup, R.id.groupBackup, R.id.arrowBackup)

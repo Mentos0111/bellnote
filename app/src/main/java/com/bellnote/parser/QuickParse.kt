@@ -77,6 +77,11 @@ object QuickParse {
     /** 标题开头这些废话剪掉更好看。 */
     private val TITLE_NOISE = listOf("提醒我", "记得", "帮我", "给我", "我要", "需要", "安排")
 
+    /** 微信群里那种「·通知：」「• 公告：」开头的列表符号，标题里不该带。 */
+    private val LEADING_BULLET = Regex("^[\\s·•‧∙\\-—*]+")
+    /** 「通知：」「群公告：」这种标签：后面跟冒号才剪，正文里的「通知大家」不动。 */
+    private val LEADING_LABEL = Regex("^(?:群|系统|重要)?(?:通知|公告|提醒)\\s*[：:]\\s*")
+
     fun parse(
         input: String,
         now: Long = System.currentTimeMillis(),
@@ -110,6 +115,9 @@ object QuickParse {
         // 日期
         var date: LocalDate? = null
         var dateExplicit = false
+        // 原文自己写了「今天 / 今日 / 今晚 / 今早」：就照原文留在今天，即使那个点已经过了。
+        // （本人 2026-12-08 定：宁可日期忠实、待办落在过去，也不要悄悄挪到明天。）
+        var todayExplicit = false
         WEEKDAY.find(rest)?.let { match ->
             val prefix = match.groupValues[1]
             val target = WEEKDAY_MAP[match.groupValues[2]] ?: DayOfWeek.MONDAY
@@ -137,6 +145,7 @@ object QuickParse {
                     if (rest.contains(word)) {
                         date = nowDate.toLocalDate().plusDays(dayWord.plusDays.toLong())
                         dateExplicit = true
+                        todayExplicit = dayWord.plusDays == 0
                         rest = rest.replace(
                             word,
                             if (dayWord.period.isEmpty()) " " else " ${dayWord.period} "
@@ -196,9 +205,11 @@ object QuickParse {
             return null
         }
 
-        // 只说了「三点」没说哪天：今天已过就顺延到明天
+        // 只说「三点」没说哪天：今天已过就顺延到明天。
+        // 但原文写了「今天」就照原文留在今天 —— 本人 2026-12-08 定：日期要忠实。
         if (start.isBefore(nowDate.toLocalDateTime())) {
             start = when {
+                todayExplicit -> start
                 !dateExplicit -> start.plusDays(1)
                 baseDate == nowDate.toLocalDate() -> start.plusDays(1)
                 else -> start.plusYears(1)
@@ -286,11 +297,19 @@ object QuickParse {
 
     private fun cleanTitle(rest: String, raw: String): String? {
         var text = rest
+        // 「·通知：大家今天下午14：05到…」：剪掉列表符号和「通知：」标签，
+        // 不然标题会以「·通知：」开头（微信群里转出来的消息几乎都带这个）。
+        text = text.replaceFirst(LEADING_BULLET, "")
+        text = text.replaceFirst(LEADING_LABEL, "")
         for (noise in TITLE_NOISE) {
             text = text.replace(noise, " ")
         }
         text = text
             .replace(Regex("\\s+"), " ")
+            // 剪掉时间/日期后会留下空格：「大家 到风雨馆集合」→「大家到风雨馆集合」。
+            // 只合并中文之间、以及中文标点前的空格，英文单词之间的空格不动。
+            .replace(Regex("(?<=[\\u4e00-\\u9fff])\\s+(?=[\\u4e00-\\u9fff])"), "")
+            .replace(Regex("\\s+(?=[，。、；：！？,.;:])"), "")
             .trim()
             .trim('，', ',', '。', '.', '、', '；', ';', '：', ':', ' ', '的')
         if (text.isBlank()) return null

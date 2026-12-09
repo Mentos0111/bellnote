@@ -707,6 +707,44 @@ object Prefs {
         sp(context).edit().putBoolean(KEY_LOCAL_MODEL, on).apply()
     }
 
+    // ---------------- AI 总开关 + 两条渠道 ----------------
+
+    private const val KEY_AI_ALLOW = "ai_allow"
+    private const val KEY_AI_TEXT = "ai_text"
+    private const val KEY_AI_IMAGE = "ai_image"
+
+    /**
+     * AI 总开关：关掉等于「一个模型都不许用」，截图和文字都退回本机规则。
+     *
+     * 默认**开**（和现在行为一致）：老用户已经开着的云端/本地模型不会因为升级被悄悄关掉。
+     */
+    fun aiAllowed(context: Context): Boolean = sp(context).getBoolean(KEY_AI_ALLOW, true)
+
+    fun setAiAllowed(context: Context, on: Boolean) {
+        sp(context).edit().putBoolean(KEY_AI_ALLOW, on).apply()
+    }
+
+    /** 「文字识别用 AI」：编辑页那行「让 AI 再认一次」出不出现。默认关（新功能，用户自己开）。 */
+    fun aiTextEnabled(context: Context): Boolean = sp(context).getBoolean(KEY_AI_TEXT, false)
+
+    fun setAiTextEnabled(context: Context, on: Boolean) {
+        sp(context).edit().putBoolean(KEY_AI_TEXT, on).apply()
+    }
+
+    /**
+     * 「截图识别用 AI」：截图那条要不要再叠云端/本地模型。
+     * 没设置过时跟着老的两张卡走，保证升级上来行为不变。
+     */
+    fun aiImageEnabled(context: Context): Boolean {
+        val p = sp(context)
+        if (p.contains(KEY_AI_IMAGE)) return p.getBoolean(KEY_AI_IMAGE, true)
+        return cloudModelEnabled(context) || localModelEnabled(context)
+    }
+
+    fun setAiImageEnabled(context: Context, on: Boolean) {
+        sp(context).edit().putBoolean(KEY_AI_IMAGE, on).apply()
+    }
+
     // ---------------- 云端服务地址 / 本地模型选择 ----------------
 
     private const val KEY_CLOUD_BASE_URL = "cloud_base_url"

@@ -79,8 +79,9 @@ class QuickParseTest {
     }
 
     @Test
-    fun `今天上午九点已过 顺延到明天`() {
-        assertEquals("2026-11-12T09:00", timeOf("今天上午九点开会"))
+    fun `今天上午九点已过 照原文留在今天`() {
+        // 2026-12-08 本人定：原文写了「今天」就不要再悄悄挪到明天（日期要忠实）。
+        assertEquals("2026-11-11T09:00", timeOf("今天上午九点开会"))
     }
 
     @Test
@@ -179,5 +180,26 @@ class QuickParseTest {
     @Test
     fun `前台不是期限词`() {
         assertEquals("去前台开会", parsed("明天十点去前台开会")!!.title)
+    }
+
+    @Test
+    fun `微信群里转出来的通知 剪掉列表符号和通知标签`() {
+        val text = "·通知：大家今天下午14：05到风雨馆集合，测试俯卧撑仰卧起坐"
+        val result = parsed(text)
+        assertNotNull(result)
+        assertEquals("大家到风雨馆集合，测试俯卧撑仰卧起坐", result!!.title)
+        // 原文写了「今天」→ 照原文留在 11-11（虽然 14:05 已过）；只有没写日子的才顺延
+        assertEquals("2026-11-11T14:05", timeOf(text))
+    }
+
+    @Test
+    fun `没有列表符号的通知标签也剪掉`() {
+        assertEquals("开会", parsed("通知：明天下午三点开会")!!.title)
+        assertEquals("开会", parsed("群公告：明天下午三点开会")!!.title)
+    }
+
+    @Test
+    fun `正文里的通知不算标签`() {
+        assertEquals("通知大家开会", parsed("明天下午三点通知大家开会")!!.title)
     }
 }
