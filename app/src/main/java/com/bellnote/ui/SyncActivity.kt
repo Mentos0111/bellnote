@@ -20,6 +20,7 @@ import com.bellnote.R
 import com.bellnote.sync.SyncEngine
 import com.bellnote.sync.SyncFormatException
 import com.bellnote.sync.SyncLimits
+import com.bellnote.sync.SyncOps
 import com.bellnote.util.NtfyEndpoint
 import com.bellnote.util.ThemeManager
 import com.bellnote.util.enableHomeUp
@@ -33,11 +34,16 @@ import java.util.Locale
 /**
  * 跨设备同步页（本卡：共同底座 + 离线同步包；不联网）。
  * 沿用设置页的主题/按钮/字体/间距，不改首页视觉。
+ *
+ * M4：数据库 / 日历 / 加密等重活全部丢给 SyncOps（单一后台线程 + 串行）；
+ * 主线程只读缓存的 status / pairCode 来渲染，绝不在主线程扫版本表。
  */
 class SyncActivity : AppCompatActivity() {
 
     private lateinit var engine: SyncEngine
     private var busy = false
+    private var status: SyncEngine.Status? = null
+    private var pairCode: String? = null
 
     private val createDocument = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
@@ -76,20 +82,46 @@ class SyncActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        render()
-        // 幂等自愈：上次导入如果中途被打断（版本表换了、账本没落完），这里补齐。
-        Thread {
+        reloadOnBackground()
+    }
+
+    /**
+     * 所有读状态 / 恢复的活都在 SyncOps 后台线程做（M4）：
+     * 先幂等补齐（H4：打开页面也能自愈），再把结果 post 回主线程渲染。
+     */
+    private fun reloadOnBackground(after: (() -> Unit)? = null) {
+        SyncOps.run {
             try {
-                engine.materializeAll()
+                engine.recoverAll()
             } catch (e: Exception) {
-                // 只忽略：下次再打开或下次导入仍会重试
+                // 下次再打开 / 下次对账会重试
             }
-            runOnUiThread { if (!isFinishing && !isDestroyed) render() }
-        }.start()
+            val st = try {
+                engine.status()
+            } catch (e: Exception) {
+                null
+            }
+            val code = if (st?.enabled == true) {
+                try {
+                    engine.pairCode()
+                } catch (e: Exception) {
+                    null
+                }
+            } else {
+                null
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                status = st
+                pairCode = code
+                render()
+                after?.invoke()
+            }
+        }
     }
 
     private fun render() {
-        val st = engine.status()
+        val st = status ?: return
         findViewById<View>(R.id.groupDisabled).visibility = if (st.enabled) View.GONE else View.VISIBLE
         findViewById<View>(R.id.groupEnabled).visibility = if (st.enabled) View.VISIBLE else View.GONE
         if (!st.enabled) return
@@ -115,12 +147,36 @@ class SyncActivity : AppCompatActivity() {
         conflictButton.isEnabled = st.conflictCount > 0
         conflictButton.alpha = if (st.conflictCount > 0) 1f else 0.45f
         findViewById<TextView>(R.id.tvPairCode).text =
-            engine.pairCode() ?: "（配对码读取失败，请停用后新建同步空间）"
+            pairCode ?: "（配对码读取失败，请停用后新建同步空间）"
+
+        val warnings = ArrayList<String>()
+        if (st.skippedBootstrap > 0) {
+            warnings.add(
+                "有 ${st.skippedBootstrap} 条旧待办数据不合法（如标题为空 / 时长异常），没纳入同步。" +
+                    "请回首页编辑修正或删除后，停用同步再重新新建 / 加入同步空间。"
+            )
+        }
+        if (st.pendingCalendar > 0) {
+            warnings.add(
+                "有 ${st.pendingCalendar} 条待办的日历还没写成功（可能没日历权限或被系统拒绝）。" +
+                    "账本已保存，打开 App / 对账时会自动重试。"
+            )
+        }
+        if (st.versionCount >= 45_000) {
+            warnings.add(
+                "同步版本快接近上限（${st.versionCount} / ${SyncLimits.MAX_VERSIONS}）：" +
+                    "建议停用同步后新建同步空间来清掉旧版本历史（本机待办不会丢）。"
+            )
+        }
+        val warning = findViewById<TextView>(R.id.tvSyncWarning)
+        warning.visibility = if (warnings.isEmpty()) View.GONE else View.VISIBLE
+        warning.text = warnings.joinToString("\n")
     }
 
     // ---------------- 新建 / 加入 ----------------
 
     private fun onCreateSpace() {
+        if (busy) return
         val input = findViewById<EditText>(R.id.etServer).text.toString().ifBlank { NtfyEndpoint.DEFAULT }
         val check = NtfyEndpoint.check(input)
         if (!check.ok) {
@@ -128,16 +184,30 @@ class SyncActivity : AppCompatActivity() {
                 .setMessage(check.reason ?: "请检查服务器地址").setPositiveButton("知道了", null).show()
             return
         }
-        try {
-            engine.createSpace(check.normalized)
-        } catch (e: SyncFormatException) {
-            toast("新建失败：" + SyncEngine.userMessage(e.code))
-            return
-        } catch (e: Exception) {
-            toast("新建失败：" + e.javaClass.simpleName)
-            return
+        busy = true
+        SyncOps.run {
+            try {
+                engine.createSpace(check.normalized)
+                runOnUiThread {
+                    busy = false
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    reloadOnBackground { showCreatedDialog() }
+                }
+            } catch (e: SyncFormatException) {
+                runOnUiThread {
+                    busy = false
+                    if (!isFinishing && !isDestroyed) toast("新建失败：" + SyncEngine.userMessage(e.code))
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    busy = false
+                    if (!isFinishing && !isDestroyed) toast("新建失败：" + e.javaClass.simpleName)
+                }
+            }
         }
-        render()
+    }
+
+    private fun showCreatedDialog() {
         AlertDialog.Builder(this)
             .setTitle("已新建同步空间（离线，未联网）")
             .setMessage(
@@ -178,15 +248,29 @@ class SyncActivity : AppCompatActivity() {
             .create()
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            try {
-                engine.joinSpace(input.text.toString())
-                dialog.dismiss()
-                render()
-                toast("已加入同步空间（离线）。下一步：导入对方导出的同步包")
-            } catch (e: SyncFormatException) {
-                toast("加入失败：" + SyncEngine.userMessage(e.code))
-            } catch (e: Exception) {
-                toast("加入失败：" + e.javaClass.simpleName)
+            if (busy) return@setOnClickListener
+            val raw = input.text.toString()
+            busy = true
+            SyncOps.run {
+                try {
+                    engine.joinSpace(raw)
+                    runOnUiThread {
+                        busy = false
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        dialog.dismiss()
+                        reloadOnBackground { toast("已加入同步空间（离线）。下一步：导入对方导出的同步包") }
+                    }
+                } catch (e: SyncFormatException) {
+                    runOnUiThread {
+                        busy = false
+                        if (!isFinishing && !isDestroyed) toast("加入失败：" + SyncEngine.userMessage(e.code))
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        busy = false
+                        if (!isFinishing && !isDestroyed) toast("加入失败：" + e.javaClass.simpleName)
+                    }
+                }
             }
         }
     }
@@ -194,7 +278,7 @@ class SyncActivity : AppCompatActivity() {
     // ---------------- 配对码 ----------------
 
     private fun copyCode() {
-        val code = engine.pairCode() ?: return
+        val code = pairCode ?: return
         try {
             val clipboard = getSystemService(ClipboardManager::class.java)
             clipboard?.setPrimaryClip(ClipData.newPlainText("Bellnote 配对码", code))
@@ -205,7 +289,7 @@ class SyncActivity : AppCompatActivity() {
     }
 
     private fun shareCode() {
-        val code = engine.pairCode() ?: return
+        val code = pairCode ?: return
         try {
             val send = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
@@ -225,7 +309,7 @@ class SyncActivity : AppCompatActivity() {
     private fun onExportUri(uri: Uri?) {
         if (uri == null || busy) return
         busy = true
-        Thread {
+        SyncOps.run {
             var message: String
             var ok = false
             try {
@@ -245,10 +329,11 @@ class SyncActivity : AppCompatActivity() {
             }
             runOnUiThread {
                 busy = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 toast(message)
-                if (ok) render()
+                if (ok) reloadOnBackground()
             }
-        }.start()
+        }
     }
 
     // ---------------- 导入 ----------------
@@ -256,27 +341,31 @@ class SyncActivity : AppCompatActivity() {
     private fun onImportUri(uri: Uri) {
         if (busy) return
         busy = true
-        Thread {
+        SyncOps.run {
             try {
                 val bytes = contentResolver.openInputStream(uri)?.use { readLimited(it) }
                     ?: throw SyncFormatException("truncated")
                 val inspection = engine.inspectImport(bytes)
                 runOnUiThread {
                     busy = false
-                    showImportPreview(inspection)
+                    if (!isFinishing && !isDestroyed) showImportPreview(inspection)
                 }
             } catch (e: SyncFormatException) {
                 runOnUiThread {
                     busy = false
-                    toast("导入失败：" + SyncEngine.userMessage(e.code) + "；本机数据没有改动")
+                    if (!isFinishing && !isDestroyed) {
+                        toast("导入失败：" + SyncEngine.userMessage(e.code) + "；本机数据没有改动")
+                    }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
                     busy = false
-                    toast("导入失败：" + e.javaClass.simpleName + "；本机数据没有改动")
+                    if (!isFinishing && !isDestroyed) {
+                        toast("导入失败：" + e.javaClass.simpleName + "；本机数据没有改动")
+                    }
                 }
             }
-        }.start()
+        }
     }
 
     private fun readLimited(input: InputStream): ByteArray {
@@ -297,7 +386,7 @@ class SyncActivity : AppCompatActivity() {
             .append("新增 ${d.added} 条 / 修改 ${d.changed} 条 / 删除 ${d.deleted} 条 / 冲突 ${d.conflicts} 条\n")
             .apply {
                 if (d.conflicts > 0) append("冲突的待办不会自动选一方，也不会丢任何一份；导入后在「处理冲突」里逐个选。\n")
-                append("确认后才会写入本机账本和日历；取消就什么都不动。")
+                append("确认时还会再核对一次本机状态；如果预览之后本机又变了，会拒绝并请你重新预览。")
             }.toString()
         AlertDialog.Builder(this)
             .setTitle("导入前预览")
@@ -310,27 +399,50 @@ class SyncActivity : AppCompatActivity() {
     private fun applyInspection(inspection: SyncEngine.ImportInspection) {
         if (busy) return
         busy = true
-        Thread {
+        SyncOps.run {
             try {
                 val report = engine.applyImport(inspection)
                 val d = report.diff
                 val message = "已导入：新增 ${d.added} / 修改 ${d.changed} / 删除 ${d.deleted} / 冲突 ${d.conflicts}" +
                     if (report.calendarFailures > 0) {
-                        "\n日历有 ${report.calendarFailures} 条没写上（可能没有日历权限）；账本已更新，授权后定时对账会补上。"
+                        "\n有 ${report.calendarFailures} 条待办的日历没写上（可能没日历权限）；" +
+                            "账本已更新，打开 App / 对账时会自动重试。"
                     } else ""
                 runOnUiThread {
                     busy = false
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     toast(message)
-                    render()
+                    reloadOnBackground()
+                }
+            } catch (e: SyncFormatException) {
+                runOnUiThread {
+                    busy = false
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (e.code == "preview-stale") {
+                        AlertDialog.Builder(this)
+                            .setTitle("本机状态变过了")
+                            .setMessage(
+                                "预览之后这台手机又新增 / 修改 / 删除了待办，旧预览作废，这次没有导入（" +
+                                    "你的新改动都还在）。请重新点「导入同步包」再预览确认。"
+                            )
+                            .setPositiveButton("知道了", null)
+                            .show()
+                        reloadOnBackground()
+                    } else {
+                        toast("导入失败：" + SyncEngine.userMessage(e.code) + "；这次没有改动本机账本")
+                        reloadOnBackground()
+                    }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
                     busy = false
-                    toast("导入失败：" + e.javaClass.simpleName + "；本机数据没有改动")
-                    render()
+                    if (!isFinishing && !isDestroyed) {
+                        toast("导入失败：" + e.javaClass.simpleName + "；请重新预览")
+                        reloadOnBackground()
+                    }
                 }
             }
-        }.start()
+        }
     }
 
     // ---------------- 停用 ----------------
@@ -343,13 +455,26 @@ class SyncActivity : AppCompatActivity() {
                     "会清掉这台手机上的同步配置、钥匙、同步版本和冲突暂存；以后要同步得新建同步空间或重新加入。"
             )
             .setPositiveButton("停用") { _, _ ->
-                try {
-                    engine.disable()
-                    busy = false
-                    render()
-                    toast("已停用；本机待办和日历没动")
-                } catch (e: Exception) {
-                    toast("停用失败：" + e.javaClass.simpleName)
+                if (busy) return@setPositiveButton
+                busy = true
+                SyncOps.run {
+                    try {
+                        engine.disable()
+                        runOnUiThread {
+                            busy = false
+                            if (isFinishing || isDestroyed) return@runOnUiThread
+                            status = null
+                            pairCode = null
+                            render()
+                            toast("已停用；本机待办和日历没动")
+                            reloadOnBackground()
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread {
+                            busy = false
+                            if (!isFinishing && !isDestroyed) toast("停用失败：" + e.javaClass.simpleName)
+                        }
+                    }
                 }
             }
             .setNegativeButton("取消", null)

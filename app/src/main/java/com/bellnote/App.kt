@@ -7,6 +7,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
 import com.bellnote.service.NtfyFetcher
+import com.bellnote.sync.SyncRecovery
 import com.bellnote.service.NtfyPollScheduler
 import com.bellnote.service.ReconcileScheduler
 import com.bellnote.service.ScreenshotWatcher
@@ -52,6 +53,9 @@ class App : Application() {
         NtfyFetcher.catchUpInBackground(this)
         // 主动拉取排班：不再依赖「通知使用权」，每 15 分钟问一次 ntfy 服务器
         NtfyPollScheduler.sync(this)
+        // 同步底座幂等恢复（H4）：上次导入/冲突选定如果中途被打断（版本表换了、账本/日历没落完），
+        // 打开 App 就在后台补齐；同步没开时直接返回，不多做任何事。
+        SyncRecovery.schedule(this)
 
         // 换桌面图标会禁用旧的 activity-alias，正在用的任务会被系统收掉；
         // 所以等所有页面都退到后台再换，用户看不到这一下。

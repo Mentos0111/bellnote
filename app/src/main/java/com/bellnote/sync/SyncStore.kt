@@ -90,6 +90,51 @@ internal object SyncDb {
     fun clear(db: SQLiteDatabase) {
         db.delete(TABLE, null, null)
     }
+
+    // ---- 日历待重试队列（H4 / M3） ----
+
+    fun addPending(db: SQLiteDatabase, todoId: String) {
+        val values = ContentValues().apply { put(SyncSchema.COL_PENDING_TODO_ID, todoId) }
+        db.insertWithOnConflict(SyncSchema.TABLE_PENDING_CALENDAR, null, values, SQLiteDatabase.CONFLICT_IGNORE)
+    }
+
+    fun removePending(db: SQLiteDatabase, todoId: String) {
+        db.delete(SyncSchema.TABLE_PENDING_CALENDAR, "${SyncSchema.COL_PENDING_TODO_ID} = ?", arrayOf(todoId))
+    }
+
+    fun pendingIds(db: SQLiteDatabase): List<String> {
+        val out = ArrayList<String>()
+        db.rawQuery("SELECT ${SyncSchema.COL_PENDING_TODO_ID} FROM ${SyncSchema.TABLE_PENDING_CALENDAR} ORDER BY 1", null)
+            .use { c -> while (c.moveToNext()) out.add(c.getString(0)) }
+        return out
+    }
+
+    fun clearPending(db: SQLiteDatabase) {
+        db.delete(SyncSchema.TABLE_PENDING_CALENDAR, null, null)
+    }
+
+    // ---- 复活时清掉的旧日历事件号（排队删掉，防残留两份） ----
+
+    fun addOrphan(db: SQLiteDatabase, eventId: Long) {
+        if (eventId <= 0) return
+        val values = ContentValues().apply { put(SyncSchema.COL_ORPHAN_EVENT_ID, eventId) }
+        db.insertWithOnConflict(SyncSchema.TABLE_ORPHAN_EVENTS, null, values, SQLiteDatabase.CONFLICT_IGNORE)
+    }
+
+    fun removeOrphan(db: SQLiteDatabase, eventId: Long) {
+        db.delete(SyncSchema.TABLE_ORPHAN_EVENTS, "${SyncSchema.COL_ORPHAN_EVENT_ID} = ?", arrayOf(eventId.toString()))
+    }
+
+    fun orphanIds(db: SQLiteDatabase): List<Long> {
+        val out = ArrayList<Long>()
+        db.rawQuery("SELECT ${SyncSchema.COL_ORPHAN_EVENT_ID} FROM ${SyncSchema.TABLE_ORPHAN_EVENTS} ORDER BY 1", null)
+            .use { c -> while (c.moveToNext()) out.add(c.getLong(0)) }
+        return out
+    }
+
+    fun clearOrphans(db: SQLiteDatabase) {
+        db.delete(SyncSchema.TABLE_ORPHAN_EVENTS, null, null)
+    }
 }
 
 /** Android 侧的版本持久化入口（使用 TodoStore 的库文件）。 */
@@ -125,7 +170,7 @@ class SyncRepository(context: Context) {
         }
     }
 
-    /** 首次加入空间：把本机账本行的 sync_id 换成对方的待办号（同时版本号也重映射）。 */
+    /** 首次加入空间：把本机账本行的 sync_id 换成规范待办号（同时版本号也重映射）。 */
     fun relinkLedger(db: SQLiteDatabase, from: String, to: String) {
         db.update(
             "todos",
@@ -134,4 +179,7 @@ class SyncRepository(context: Context) {
             arrayOf(from)
         )
     }
+
+    fun pendingIds(): List<String> = SyncDb.pendingIds(database())
+    fun orphanIds(): List<Long> = SyncDb.orphanIds(database())
 }

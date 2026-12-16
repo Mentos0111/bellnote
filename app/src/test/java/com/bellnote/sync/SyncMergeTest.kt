@@ -295,12 +295,32 @@ class SyncMergeTest {
 
         val localActive = a.ledger.outcomes().mapNotNull { o -> o.content?.let { o.todoId to it } }
         val plan = ImportPlanner.plan(a.ledger.all(), localActive, b.ledger.all(), devA)
-        assertEquals(mapOf(todo1 to todo2), plan.rekeys)
+        // H1 返工：规范 todoId = min(本机 id, 对方 id)，与谁先导入无关（这里 todo1 < todo2）。
+        val canonical = minOf(todo1, todo2)
+        assertEquals(canonical, plan.outcomes.single().todoId)
         assertEquals(ImportDiff(0, 0, 0, 0, emptyList()), plan.diff)
         assertEquals(1, plan.outcomes.size)
-        assertEquals(todo2, plan.outcomes[0].todoId)
         assertFalse(plan.outcomes[0].conflict)
         assertEquals("同一份", plan.outcomes[0].content?.note)
+    }
+
+    @Test
+    fun adoptionRekeysLocalTodoToSmallerRemoteCanonicalId() {
+        // 本机 todo2 > 对方 todo1：两边都要落到 canonical=todo1
+        val a = Replica(devA)
+        a.write(todo2, content("取快递", t0, 10))
+        val b = Replica(devB)
+        b.write(todo1, content("取快递", t0, 10))
+        val localActive = a.ledger.outcomes().mapNotNull { o -> o.content?.let { o.todoId to it } }
+        val plan = ImportPlanner.plan(a.ledger.all(), localActive, b.ledger.all(), devA)
+        assertEquals(todo1, plan.outcomes.single().todoId)
+        assertEquals(mapOf(todo2 to todo1), plan.rekeys)
+        assertEquals(todo1, plan.relabels[todo2])
+        assertTrue(plan.mergedVersions.all { it.todoId == todo1 })
+        // 对方视角算出来也必须是同一个 canonical
+        val planB = ImportPlanner.plan(b.ledger.all(), b.ledger.outcomes().mapNotNull { o -> o.content?.let { o.todoId to it } }, a.ledger.all(), devB)
+        assertEquals(todo1, planB.outcomes.single().todoId)
+        assertTrue(planB.relabels[todo2] == todo1 || planB.relabels.isEmpty())
     }
 
     @Test
@@ -312,10 +332,10 @@ class SyncMergeTest {
 
         val localActive = a.ledger.outcomes().mapNotNull { o -> o.content?.let { o.todoId to it } }
         val plan = ImportPlanner.plan(a.ledger.all(), localActive, b.ledger.all(), devA)
-        assertEquals(mapOf(todo1 to todo2), plan.rekeys)
+        val canonical = minOf(todo1, todo2)
         assertEquals(1, plan.diff.conflicts)
-        assertEquals(listOf(todo2), plan.diff.conflictIds)
-        val outcome = plan.outcomes.first { it.todoId == todo2 }
+        assertEquals(listOf(canonical), plan.diff.conflictIds)
+        val outcome = plan.outcomes.first { it.todoId == canonical }
         assertTrue(outcome.conflict)
         assertEquals(2, outcome.heads.size)
         assertNull(outcome.base)

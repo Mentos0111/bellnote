@@ -26,6 +26,12 @@ object ReconcileRunner {
 
     fun check(context: Context, notify: Boolean = false): ReconcileReport {
         val app = context.applicationContext
+        // H4/M3：对账前先把同步的账本 / 日历待重试队列补齐（同步没开时是空操作）
+        try {
+            com.bellnote.sync.SyncEngine(app).recoverAll()
+        } catch (e: Exception) {
+            Log.w(TAG, "同步恢复失败：${e.javaClass.simpleName}")
+        }
         val report = Reconciler.run(app)
         Prefs.setLastReconcileAt(app, report.checkedAt)
         Prefs.setLastReconcileSummary(app, report.summary())

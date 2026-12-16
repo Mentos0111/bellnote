@@ -193,6 +193,29 @@ class SyncLedger(initial: Collection<SyncVersion> = emptyList()) {
 }
 
 /**
+ * 本地写账之前先问它：这次本地新增/修改/删除能不能写版本？
+ *
+ * 关键约束（H3）：待办还在冲突里（并发 head 内容不同、还没人选）时，**拒绝**任何本地写入。
+ * 旧实现会把所有 head 的向量并起来再 +1，等于悄悄替用户选了一边、其他分支从 head 里消失。
+ * 现在返回 CONFLICT_BLOCKED，由 SyncLocalHook 抛 SyncWriteRejectedException → TodoStore 回滚账本事务，
+ * 调用处给出「先处理同步冲突」的可见提示。
+ *
+ * UNCHANGED 表示「内容没变，不用写版本」，和写入失败是两回事（M5）。
+ */
+object LocalWritePolicy {
+    enum class Decision { WRITE, UNCHANGED, CONFLICT_BLOCKED }
+
+    fun decide(ledger: SyncLedger, todoId: String, newContent: TodoContent): Decision {
+        val content = newContent.normalized()
+        val outcome = ledger.outcome(todoId)
+        if (outcome.conflict) return Decision.CONFLICT_BLOCKED
+        if (outcome.heads.isEmpty()) return Decision.WRITE
+        if (outcome.heads.all { it.content.normalized() == content }) return Decision.UNCHANGED
+        return Decision.WRITE
+    }
+}
+
+/**
  * 一个待办号合并后的结论。
  * - [content]：现在本机账本应呈现的内容（null = 不应存在）；
  * - [conflict]：并发 head 内容不同、还没人选；
@@ -242,29 +265,56 @@ object LedgerDiff {
     }
 }
 
-/** 一次导入的完整计划：先算好，给用户预览；确认后原样应用。 */
+/**
+ * 一次导入的完整计划：先算好，给用户预览；确认时必须重新算一遍并比对 [fingerprint]（H2）。
+ * fingerprint 是「合并后的版本集合 + 当前账本快照 + 认领映射 + 设备号」的 SHA-256：
+ * 预览后本机哪怕只多了一条版本、改了一行账本，摘要就会变，确认会被明确拒绝、要求重新预览。
+ */
 data class ImportPlan(
-    /** 当前本机还在的待办（已按 rekey 映射到合并后的 todoId） */
+    /** 当前本机还在的待办（已按 relabel 映射到合并后的 todoId） */
     val before: Map<String, TodoContent>,
     val outcomes: List<TodoOutcome>,
     val diff: ImportDiff,
-    /** 本机旧 todoId → 采用的对方 todoId（只按「标题 + 开始时间」精确相同匹配） */
+    /** 本机被改名的 todoId → 规范 todoId（只含真的改了的本机编号） */
     val rekeys: Map<String, String>,
+    /** 所有被改名的 todoId（本机 + 对方）→ 规范 todoId */
+    val relabels: Map<String, String>,
     /** 合并后应当落盘的完整版本集合 */
-    val mergedVersions: List<SyncVersion>
+    val mergedVersions: List<SyncVersion>,
+    /** 预览时的本机状态摘要；确认时不一致 → 拒绝（preview-stale） */
+    val fingerprint: String
 )
 
 /**
  * 导入计划器（纯 JVM）：
- *  - 先把本机「第一次见面」的待办按现有去重口径接到对方同一编号下；
- *    「标题（去首尾空白）+ 开始时间完全相等」才认同一件事，不做模糊相似；
- *  - 再合并全部版本，材料化、算增改删与冲突数。
+ *  - 首次相遇的同标题 + 同开始时间待办，两边都用**与导入先后无关的规范 todoId**：
+ *    `min(本机 id, 对方 id)`（字典序）。本机与对方的同名版本都一起改到规范 id 下，
+ *    这样 A 先导入 B / B 先导入 A / 两边同时导入再互导新包，最终都收敛且不会 version-collision。
+ *  - 只认「标题（去首尾空白）+ 开始时间精确相等」；模糊相似、时间不同、多个候选都不硬合。
+ *  - 本地已删除（墓碑）但还留着原字段的账本行也参与首次匹配（M6）。
  */
 object ImportPlanner {
 
     /** 现有账本 / 日历的去重口径：标题去首尾空白、开始时间精确相等。 */
     fun dedupeKey(content: TodoContent): String =
         content.title.trim() + "\u0000" + content.startMillis
+
+    /** 能参与首次认领的「单一状态」内容：未冲突、有 head、还带得出标题和开始时间。 */
+    private fun matchableContent(ledger: SyncLedger, id: String, ownOnly: Boolean, deviceId: String): TodoContent? {
+        val vs = ledger.versionsOf(id)
+        if (vs.isEmpty()) return null
+        if (ownOnly) {
+            if (vs.any { it.deviceId != deviceId }) return null
+        } else {
+            if (vs.any { it.deviceId == deviceId }) return null
+        }
+        val outcome = ledger.outcome(id)
+        if (outcome.conflict) return null
+        if (outcome.heads.isEmpty()) return null
+        val content = outcome.heads[0].content.normalized()
+        if (content.title.trim().isEmpty() || content.startMillis == 0L) return null
+        return content
+    }
 
     fun plan(
         localVersions: Collection<SyncVersion>,
@@ -279,59 +329,129 @@ object ImportPlanner {
         val remote = SyncLedger(incoming)
 
         // 本机「从未与别人合过」的待办：全部版本都是本机设备产生的。
+        val soloIds = local.todoIds().filter { id ->
+            val vs = local.versionsOf(id)
+            vs.isNotEmpty() && vs.all { it.deviceId == deviceId }
+        }
+
+        // 对方已经替本机认领过 → 对方包里出现我们的 version key（同一 deviceId:seq）但在别的 todoId 下。
+        // 这种按「key 落在哪个对方 todoId」直接认领，不看对方 outcome 是否冲突。
+        val incomingIdByKey = HashMap<String, String>()
+        for (v in incoming) incomingIdByKey[v.key] = v.todoId
+        val overlapTargets = LinkedHashMap<String, String>()
+        for (id in soloIds) {
+            val targets = local.versionsOf(id).mapNotNull { incomingIdByKey[it.key] }.toSet()
+            if (targets.size == 1) overlapTargets[id] = targets.first()
+        }
+        val overlapCounts = overlapTargets.values.groupingBy { it }.eachCount()
+
+        // 按「标题 + 开始时间」exact 口径的首次认领（不含已经通过 key overlap 认领的）。
         val localSolo = LinkedHashMap<String, String>() // dedupeKey -> todoId
         val localSoloDuplicates = HashSet<String>()
-        for (id in local.todoIds()) {
-            val vs = local.versionsOf(id)
-            if (vs.any { it.deviceId != deviceId }) continue
-            val o = local.outcome(id)
-            if (o.conflict || o.content == null) continue
-            val key = dedupeKey(o.content)
+        for (id in soloIds) {
+            if (overlapTargets.containsKey(id)) continue
+            val content = matchableContent(local, id, ownOnly = true, deviceId = deviceId) ?: continue
+            val key = dedupeKey(content)
             if (localSolo.containsKey(key)) localSoloDuplicates.add(key) else localSolo[key] = id
         }
         for (key in localSoloDuplicates) localSolo.remove(key)
 
-        // 对方包里、不含本机版本的待办。
+        // 对方包里能按标题+开始时间认识的待办（不管里面有没有带本机版本：别的设备可能已经把本机版本带回）。
         val remoteCandidates = LinkedHashMap<String, MutableList<String>>() // dedupeKey -> todoIds
         for (id in remote.todoIds()) {
-            val vs = remote.versionsOf(id)
-            if (vs.any { it.deviceId == deviceId }) continue
-            val o = remote.outcome(id)
-            if (o.conflict || o.content == null) continue
-            remoteCandidates.getOrPut(dedupeKey(o.content)) { ArrayList() }.add(id)
+            val content = matchableContent(remote, id, ownOnly = false, deviceId = deviceId) ?: continue
+            remoteCandidates.getOrPut(dedupeKey(content)) { ArrayList() }.add(id)
         }
 
+        // 规范 todoId = min(本机 id, 对方 id)：两边各算各的，结果必然一样，与导入先后无关。
+        val relabels = LinkedHashMap<String, String>()
         val rekeys = LinkedHashMap<String, String>()
-        val usedTargets = HashSet<String>()
+        val usedRemote = HashSet<String>()
+        fun adopt(localId: String, remoteId: String) {
+            val canonical = if (localId <= remoteId) localId else remoteId
+            if (localId != canonical) {
+                relabels[localId] = canonical
+                rekeys[localId] = canonical
+            }
+            if (remoteId != canonical) relabels[remoteId] = canonical
+        }
+        for ((localId, remoteId) in overlapTargets) {
+            // 多个本机编号撞到同一个对方编号时不猜，跳过（宁可不认领也不乱合）
+            if (overlapCounts[remoteId] != 1) continue
+            if (usedRemote.add(remoteId)) adopt(localId, remoteId)
+        }
         for ((key, localId) in localSolo) {
             val matches = remoteCandidates[key] ?: continue
             if (matches.size != 1) continue
-            val target = matches[0]
-            if (!usedTargets.add(target)) continue
-            rekeys[localId] = target
+            val remoteId = matches[0]
+            if (remoteId in usedRemote) continue
+            if (!usedRemote.add(remoteId)) continue
+            adopt(localId, remoteId)
         }
 
-        // 重新编号后合并（all() 已按 todoId/deviceId/seq 排序，结果是确定的）。
-        val relabeled = local.all().map { v ->
-            val target = rekeys[v.todoId]
-            if (target != null) v.withTodoId(target) else v
+        fun relabel(v: SyncVersion): SyncVersion {
+            val target = relabels[v.todoId]
+            return if (target != null) v.withTodoId(target) else v
         }
-        val merged = SyncLedger(relabeled + incoming)
+
+        // 本机版本和对方版本一起改到规范 id 下再合并（all() 已按 todoId/deviceId/seq 排序，结果是确定的）。
+        val merged = SyncLedger(local.all().map(::relabel) + incoming.map(::relabel))
         val outcomes = merged.outcomes()
 
-        // before：当前本机还在的待办；映射到 rekey 后的编号。
+        // before：当前本机还在的待办；映射到 relabel 后的编号。
         val before = LinkedHashMap<String, TodoContent>()
         for ((syncId, content) in localActive) {
-            val mapped = rekeys[syncId] ?: syncId
+            val mapped = relabels[syncId] ?: syncId
             before[mapped] = content.normalized()
         }
-
+        val diff = LedgerDiff.diff(before, outcomes)
+        val mergedAll = merged.all()
         return ImportPlan(
             before = before,
             outcomes = outcomes,
-            diff = LedgerDiff.diff(before, outcomes),
+            diff = diff,
             rekeys = rekeys,
-            mergedVersions = merged.all()
+            relabels = relabels,
+            mergedVersions = mergedAll,
+            fingerprint = SyncDigest.planFingerprint(mergedAll, before, rekeys, deviceId)
         )
+    }
+}
+
+/** 预览 / 确认之间的状态指纹（H2）。只做摘要，不存正文。 */
+object SyncDigest {
+    fun sha256Hex(bytes: ByteArray): String =
+        SyncIds.hex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes))
+
+    fun planFingerprint(
+        merged: List<SyncVersion>,
+        before: Map<String, TodoContent>,
+        rekeys: Map<String, String>,
+        deviceId: String
+    ): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        fun bytesOf(v: ByteArray) {
+            md.update(byteArrayOf((v.size ushr 24).toByte(), (v.size ushr 16).toByte(), (v.size ushr 8).toByte(), v.size.toByte()))
+            md.update(v)
+        }
+        fun str(s: String) = bytesOf(s.toByteArray(Charsets.UTF_8))
+        str("bellnote-import-plan-v1")
+        str(deviceId)
+        bytesOf(SyncSnapshot.encode(merged))
+        for (id in before.keys.sorted()) {
+            str(id)
+            val c = before.getValue(id).normalized()
+            str(if (c.present) "1" else "0")
+            str(c.title)
+            str(c.startMillis.toString())
+            str(c.durationMinutes.toString())
+            str(c.note ?: "\u0000")
+            str(c.repeat)
+        }
+        for (k in rekeys.keys.sorted()) {
+            str(k)
+            str(rekeys.getValue(k))
+        }
+        return SyncIds.hex(md.digest())
     }
 }

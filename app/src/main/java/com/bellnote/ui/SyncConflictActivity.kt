@@ -14,6 +14,7 @@ import androidx.appcompat.app.AppCompatActivity
 import com.bellnote.R
 import com.bellnote.data.RepeatRule
 import com.bellnote.sync.SyncEngine
+import com.bellnote.sync.SyncOps
 import com.bellnote.sync.SyncVersion
 import com.bellnote.sync.TodoOutcome
 import com.bellnote.util.ThemeManager
@@ -42,17 +43,27 @@ class SyncConflictActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        render()
+        reload()
     }
 
-    private fun render() {
+    /** M4：读版本表 / 算冲突都在 SyncOps 后台线程，算完 post 回主线程渲染。 */
+    private fun reload() {
+        SyncOps.run {
+            val conflicts: List<TodoOutcome> = try {
+                engine.conflictOutcomes()
+            } catch (e: Exception) {
+                emptyList()
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                render(conflicts)
+            }
+        }
+    }
+
+    private fun render(conflicts: List<TodoOutcome>) {
         val list = findViewById<LinearLayout>(R.id.listConflicts)
         list.removeAllViews()
-        val conflicts: List<TodoOutcome> = try {
-            engine.conflictOutcomes()
-        } catch (e: Exception) {
-            emptyList()
-        }
         findViewById<View>(R.id.tvNoConflicts).visibility =
             if (conflicts.isEmpty()) View.VISIBLE else View.GONE
         val sorted = conflicts.sortedWith(compareBy({ earliestStart(it) }, { it.todoId }))
@@ -68,7 +79,7 @@ class SyncConflictActivity : AppCompatActivity() {
 
             val heads = outcome.heads.sortedWith(compareBy({ it.deviceId }, { it.seq }))
             heads.forEachIndexed { index, version ->
-                val label = "版本 " + ('A' + index)
+                val label = versionLabel(index)
                 val card = layoutInflater.inflate(R.layout.item_sync_version, list, false)
                 card.findViewById<TextView>(R.id.tvVersionLabel).text = label
                 card.findViewById<TextView>(R.id.tvVersionBody).text = describe(version)
@@ -80,20 +91,28 @@ class SyncConflictActivity : AppCompatActivity() {
         }
     }
 
+    /** 冲突标签：前 26 个用 A–Z，之后用数字（不会在 26 个后变成非字母，小项返工）。 */
+    private fun versionLabel(index: Int): String =
+        if (index < 26) "版本 " + ('A' + index) else "版本 ${index + 1}"
+
     private fun confirmChoose(outcome: TodoOutcome, version: SyncVersion, label: String) {
         AlertDialog.Builder(this)
             .setTitle("选「$label」？")
             .setMessage("会按这个版本生成一个新版本、覆盖所有旧分支，并写回本机账本和日历。旧版本仍留在同步版本记录里。")
             .setPositiveButton("就选它") { _, _ ->
-                try {
-                    if (engine.resolveConflict(outcome.todoId, version.key)) {
-                        toast("已选用 $label，并写回账本和日历")
-                    } else {
-                        toast("这个冲突已经处理过了")
+                SyncOps.run {
+                    try {
+                        val ok = engine.resolveConflict(outcome.todoId, version.key)
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
+                            toast(if (ok) "已选用 $label，并写回账本和日历" else "这个冲突已经处理过了")
+                            reload()
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed) toast("选定失败：" + e.javaClass.simpleName)
+                        }
                     }
-                    render()
-                } catch (e: Exception) {
-                    toast("选定失败：" + e.javaClass.simpleName)
                 }
             }
             .setNegativeButton("取消", null)
@@ -102,7 +121,9 @@ class SyncConflictActivity : AppCompatActivity() {
 
     private fun describe(version: SyncVersion): String {
         val c = version.content
-        if (!c.present) return "删除（这个版本表示删掉这条待办）"
+        if (!c.present) {
+            return if (c.title.isNotBlank()) "删除（原：${c.title}）" else "删除（这个版本表示删掉这条待办）"
+        }
         val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
         return buildString {
             append("标题：").append(c.title).append('\n')

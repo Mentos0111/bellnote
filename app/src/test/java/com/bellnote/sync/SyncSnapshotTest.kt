@@ -130,8 +130,11 @@ class SyncSnapshotTest {
         assertNotNull(SyncValidate.content(base.copy(note = "注".repeat(SyncLimits.MAX_NOTE_CHARS + 1))))
         assertNotNull(SyncValidate.content(base.copy(repeat = "HOURLY")))
         assertNotNull(SyncValidate.content(base.copy(repeat = "")))
-        assertNotNull(SyncValidate.content(TodoContent.TOMBSTONE.copy(title = "夹带标题")))
-        assertNotNull(SyncValidate.content(TodoContent.TOMBSTONE.copy(present = false, startMillis = 5)))
+        // M6 返工：墓碑可以带被删那一条的原字段（用于首认领 exact 匹配），零值老墓碑也合法。
+        assertNull(SyncValidate.content(TodoContent.TOMBSTONE.copy(title = "旧标题", startMillis = start, durationMinutes = 30)))
+        assertNotNull(SyncValidate.content(TodoContent.TOMBSTONE.copy(startMillis = 5)))
+        assertNotNull(SyncValidate.content(TodoContent.TOMBSTONE.copy(title = "标".repeat(SyncLimits.MAX_TITLE_CHARS + 1))))
+        assertNotNull(SyncValidate.content(TodoContent.TOMBSTONE.copy(durationMinutes = -1)))
         assertNull(SyncValidate.content(TodoContent.TOMBSTONE))
         assertNull(SyncValidate.content(base.copy(note = "备注".repeat(100))))
     }

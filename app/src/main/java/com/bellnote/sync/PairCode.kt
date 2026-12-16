@@ -29,7 +29,8 @@ object PairCode {
     private const val KEY_BYTES = 32
     private const val MAX_SERVER_BYTES = 512
     private const val MAX_TOPIC_CHARS = 64
-    private val TOPIC_RE = Regex("^[A-Za-z0-9_-]{3,64}$")
+    /** 只接受本 App 生成的专用随机主题（不破坏旧码：旧版 newSpace 生成的就是这个形状）。 */
+    private val TOPIC_RE = Regex("^bellnote-sync-[0-9a-f]{32}$")
 
     /** 生成一个全新的空间：空间号 / 主题 / 钥匙都是各自独立的 SecureRandom 随机值。 */
     fun newSpace(

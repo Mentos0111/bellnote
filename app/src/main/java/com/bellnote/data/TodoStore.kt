@@ -1,4 +1,4 @@
-package com.bellnote.data
+﻿package com.bellnote.data
 
 import android.content.ContentValues
 import android.content.Context
@@ -6,9 +6,11 @@ import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.util.Log
+import com.bellnote.sync.SyncGate
 import com.bellnote.sync.SyncIds
 import com.bellnote.sync.SyncLocalHook
 import com.bellnote.sync.SyncSchema
+import com.bellnote.sync.SyncWriteRejectedException
 import com.bellnote.sync.TodoContent
 
 /**
@@ -39,7 +41,7 @@ data class LocalTodo(
 }
 
 private const val DB_NAME = "bellnote_todos.db"
-private const val DB_VERSION = 2
+private const val DB_VERSION = 3
 private const val TABLE = "todos"
 
 private const val COL_ID = "id"
@@ -95,6 +97,17 @@ class TodoStore(context: Context) {
         emptyList()
     }
 
+    /** 全部账本行（含已删除的墓碑行），给同步 bootstrap 用（M6：删掉的同一条也能首认领）。 */
+    @Synchronized
+    fun allWithDeleted(): List<LocalTodo> = try {
+        helper.readableDatabase.rawQuery("SELECT * FROM $TABLE ORDER BY $COL_ID ASC", null).use { cursor ->
+            collect(cursor)
+        }
+    } catch (e: Exception) {
+        Log.w(TAG, "读取全部本地账本失败", e)
+        emptyList()
+    }
+
     /**
      * 没有日历读取权限时的替身：日历查不了，只能按本地账本找出「要删/要改」的那几条。
      *
@@ -134,7 +147,7 @@ class TodoStore(context: Context) {
 
     /** 写日历成功后记一笔；同标题同时间视为同一条，重复推送不会变成两条。 */
     @Synchronized
-    fun record(spec: TodoSpec, eventId: Long, source: String) {
+    fun record(spec: TodoSpec, eventId: Long, source: String) = SyncGate.withLock<Unit> {
         try {
             val db = helper.writableDatabase
             val now = System.currentTimeMillis()
@@ -144,6 +157,12 @@ class TodoStore(context: Context) {
             db.beginTransaction()
             try {
                 val existing = findActiveRow(db, spec.title, spec.startMillis)
+                // M1：同一 eventId 绝不再绑到第二个活跃账本行（日历查重返回了别人已绑的事件时，宁可不绑）
+                val safeEventId = if (eventId > 0 && otherActiveUsesEventId(db, eventId, existing?.id ?: -1L)) {
+                    -1L
+                } else {
+                    eventId
+                }
                 val values = ContentValues().apply {
                     put(COL_TITLE, spec.title)
                     put(COL_START, spec.startMillis)
@@ -154,14 +173,14 @@ class TodoStore(context: Context) {
                     put(COL_SOURCE, source)
                     put(COL_UPDATED, now)
                 }
-                if (eventId > 0) values.put(COL_EVENT_ID, eventId)
+                if (safeEventId > 0) values.put(COL_EVENT_ID, safeEventId)
                 if (existing != null) {
                     db.update(TABLE, values, "$COL_ID = ?", arrayOf(existing.id.toString()))
                     val syncId = ensureSyncId(db, existing.id, existing.syncId)
                     SyncLocalHook.onUpsert(appContext, db, syncId, content)
                 } else {
                     values.put(COL_CREATED, now)
-                    if (eventId <= 0) values.put(COL_EVENT_ID, -1L)
+                    if (safeEventId <= 0) values.put(COL_EVENT_ID, -1L)
                     val syncId = SyncIds.newId()
                     values.put(COL_SYNC_ID, syncId)
                     val rowId = db.insert(TABLE, null, values)
@@ -171,6 +190,9 @@ class TodoStore(context: Context) {
             } finally {
                 db.endTransaction()
             }
+        } catch (e: SyncWriteRejectedException) {
+            // 冲突未选 / 版本写失败：账本事务已回滚，把失败如实抛给调用处（H3 / M5）
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "写本地账本失败", e)
         }
@@ -178,7 +200,7 @@ class TodoStore(context: Context) {
 
     /** 编辑页改了某条事件，按 eventId 同步本地账。 */
     @Synchronized
-    fun updateByEventId(eventId: Long, spec: TodoSpec) {
+    fun updateByEventId(eventId: Long, spec: TodoSpec) = SyncGate.withLock<Unit> {
         if (eventId <= 0) return
         try {
             val db = helper.writableDatabase
@@ -206,6 +228,8 @@ class TodoStore(context: Context) {
             } finally {
                 db.endTransaction()
             }
+        } catch (e: SyncWriteRejectedException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "按 eventId 更新本地账失败", e)
         }
@@ -213,14 +237,20 @@ class TodoStore(context: Context) {
 
     /** 补齐缺失后把新 eventId 回写到本地账。eventId 不进同步范围，所以不产生版本。 */
     @Synchronized
-    fun attachEventId(localId: Long, eventId: Long) {
+    fun attachEventId(localId: Long, eventId: Long) = SyncGate.withLock<Unit> {
         if (localId <= 0 || eventId <= 0) return
         try {
+            val db = helper.writableDatabase
+            // M1：这个事件号若已属于另一条活跃账本行，就不绑（保持「活跃行 eventId 唯一」）
+            if (otherActiveUsesEventId(db, eventId, localId)) {
+                Log.w(TAG, "attachEventId 跳过：eventId 已被其它活跃账本行占用")
+                return
+            }
             val values = ContentValues().apply {
                 put(COL_EVENT_ID, eventId)
                 put(COL_UPDATED, System.currentTimeMillis())
             }
-            helper.writableDatabase.update(TABLE, values, "$COL_ID = ?", arrayOf(localId.toString()))
+            db.update(TABLE, values, "$COL_ID = ?", arrayOf(localId.toString()))
         } catch (e: Exception) {
             Log.w(TAG, "回写 eventId 失败", e)
         }
@@ -231,20 +261,22 @@ class TodoStore(context: Context) {
      * 同步版本表（sync_versions）里的墓碑版本不受影响 —— 它不在这张表里。
      */
     @Synchronized
-    fun pruneDeleted(olderThanMillis: Long): Int = try {
-        val cutoff = System.currentTimeMillis() - olderThanMillis
-        helper.writableDatabase.delete(
-            TABLE,
-            "$COL_STATUS = ? AND $COL_UPDATED < ?",
-            arrayOf(STATUS_DELETED, cutoff.toString())
-        )
-    } catch (e: Exception) {
-        Log.w(TAG, "清理旧账失败", e)
-        0
+    fun pruneDeleted(olderThanMillis: Long): Int = SyncGate.withLock<Int> {
+        try {
+            val cutoff = System.currentTimeMillis() - olderThanMillis
+            helper.writableDatabase.delete(
+                TABLE,
+                "$COL_STATUS = ? AND $COL_UPDATED < ?",
+                arrayOf(STATUS_DELETED, cutoff.toString())
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "清理旧账失败", e)
+            0
+        }
     }
 
     @Synchronized
-    fun markDeletedByIds(localIds: Collection<Long>) {
+    fun markDeletedByIds(localIds: Collection<Long>) = SyncGate.withLock<Unit> {
         val ids = localIds.filter { it > 0 }
         if (ids.isEmpty()) return
         try {
@@ -261,19 +293,21 @@ class TodoStore(context: Context) {
                 db.update(TABLE, values, "$COL_ID IN ($placeholders)", args)
                 for (row in rows) {
                     val syncId = ensureSyncId(db, row.id, row.syncId)
-                    SyncLocalHook.onDelete(appContext, db, syncId)
+                    SyncLocalHook.onDelete(appContext, db, syncId, contentOf(row))
                 }
                 db.setTransactionSuccessful()
             } finally {
                 db.endTransaction()
             }
+        } catch (e: SyncWriteRejectedException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "按 id 标记删除失败", e)
         }
     }
 
     @Synchronized
-    fun markDeletedByEventIds(eventIds: Collection<Long>) {
+    fun markDeletedByEventIds(eventIds: Collection<Long>) = SyncGate.withLock<Unit> {
         val ids = eventIds.filter { it > 0 }
         if (ids.isEmpty()) return
         try {
@@ -295,12 +329,14 @@ class TodoStore(context: Context) {
                 )
                 for (row in rows) {
                     val syncId = ensureSyncId(db, row.id, row.syncId)
-                    SyncLocalHook.onDelete(appContext, db, syncId)
+                    SyncLocalHook.onDelete(appContext, db, syncId, contentOf(row))
                 }
                 db.setTransactionSuccessful()
             } finally {
                 db.endTransaction()
             }
+        } catch (e: SyncWriteRejectedException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "按 eventId 标记删除失败", e)
         }
@@ -315,7 +351,7 @@ class TodoStore(context: Context) {
      * 没有这道闸的话，一条三天前的删除指令会把老师昨天手工建的同名事件也删掉。
      */
     @Synchronized
-    fun markDeletedByTitle(title: String, dayMillis: Long?, notAfterMillis: Long? = null) {
+    fun markDeletedByTitle(title: String, dayMillis: Long?, notAfterMillis: Long? = null) = SyncGate.withLock<Unit> {
         val wanted = title.trim()
         if (wanted.isEmpty()) return
         try {
@@ -343,12 +379,14 @@ class TodoStore(context: Context) {
                 db.update(TABLE, values, selection.toString(), args.toTypedArray())
                 for (row in rows) {
                     val syncId = ensureSyncId(db, row.id, row.syncId)
-                    SyncLocalHook.onDelete(appContext, db, syncId)
+                    SyncLocalHook.onDelete(appContext, db, syncId, contentOf(row))
                 }
                 db.setTransactionSuccessful()
             } finally {
                 db.endTransaction()
             }
+        } catch (e: SyncWriteRejectedException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "按标题标记删除失败", e)
         }
@@ -388,14 +426,20 @@ class TodoStore(context: Context) {
     /**
      * 远端版本落到本机账本：按 syncId 新建或更新，不生成新的同步版本（不回写版本表 → 不产生回声）。
      * 日历由同步适配层先走 CalendarRepository 写完，再把新的 eventId 传进来。
+     * M1：传入的 eventId 若已属于另一条活跃账本行，这里不绑（宁可不绑，也不共用）。
      */
     @Synchronized
-    fun applyRemoteUpsert(syncId: String, spec: TodoSpec, eventId: Long): Long {
+    fun applyRemoteUpsert(syncId: String, spec: TodoSpec, eventId: Long): Long = SyncGate.withLock<Long> {
         if (syncId.isBlank()) return -1L
         try {
             val db = helper.writableDatabase
             val now = System.currentTimeMillis()
             val existing = findBySyncId(syncId)
+            val safeEventId = if (eventId > 0 && otherActiveUsesEventId(db, eventId, existing?.id ?: -1L)) {
+                -1L
+            } else {
+                eventId
+            }
             if (existing != null) {
                 val values = ContentValues().apply {
                     put(COL_TITLE, spec.title)
@@ -405,36 +449,37 @@ class TodoStore(context: Context) {
                     put(COL_REPEAT, spec.repeat.name)
                     put(COL_STATUS, STATUS_ACTIVE)
                     put(COL_UPDATED, now)
-                    if (eventId > 0) put(COL_EVENT_ID, eventId)
+                    if (safeEventId > 0) put(COL_EVENT_ID, safeEventId)
                 }
                 db.update(TABLE, values, "$COL_ID = ?", arrayOf(existing.id.toString()))
-                return existing.id
+                existing.id
+            } else {
+                val values = ContentValues().apply {
+                    put(COL_TITLE, spec.title)
+                    put(COL_START, spec.startMillis)
+                    put(COL_DURATION, spec.durationMinutes)
+                    put(COL_NOTE, spec.note)
+                    put(COL_REPEAT, spec.repeat.name)
+                    put(COL_STATUS, STATUS_ACTIVE)
+                    put(COL_SOURCE, SOURCE_SYNC)
+                    put(COL_CREATED, now)
+                    put(COL_UPDATED, now)
+                    put(COL_EVENT_ID, if (safeEventId > 0) safeEventId else -1L)
+                    put(COL_SYNC_ID, syncId)
+                }
+                db.insert(TABLE, null, values)
             }
-            val values = ContentValues().apply {
-                put(COL_TITLE, spec.title)
-                put(COL_START, spec.startMillis)
-                put(COL_DURATION, spec.durationMinutes)
-                put(COL_NOTE, spec.note)
-                put(COL_REPEAT, spec.repeat.name)
-                put(COL_STATUS, STATUS_ACTIVE)
-                put(COL_SOURCE, SOURCE_SYNC)
-                put(COL_CREATED, now)
-                put(COL_UPDATED, now)
-                put(COL_EVENT_ID, if (eventId > 0) eventId else -1L)
-                put(COL_SYNC_ID, syncId)
-            }
-            return db.insert(TABLE, null, values)
         } catch (e: Exception) {
             Log.w(TAG, "同步落账失败", e)
-            return -1L
+            -1L
         }
     }
 
     /** 远端版本说「删了」：把本机账本行标成已删除，不产生回声版本。 */
     @Synchronized
-    fun applyRemoteDelete(syncId: String): Int {
+    fun applyRemoteDelete(syncId: String): Int = SyncGate.withLock<Int> {
         if (syncId.isBlank()) return 0
-        return try {
+        try {
             val values = ContentValues().apply {
                 put(COL_STATUS, STATUS_DELETED)
                 put(COL_UPDATED, System.currentTimeMillis())
@@ -448,8 +493,92 @@ class TodoStore(context: Context) {
         }
     }
 
+    /** 活跃账本行已经绑定的全部 eventId（M1：活跃行之间绝不能共用）。 */
+    @Synchronized
+    fun activeEventIds(): Set<Long> = try {
+        val out = HashSet<Long>()
+        helper.readableDatabase.rawQuery(
+            "SELECT $COL_EVENT_ID FROM $TABLE WHERE $COL_STATUS = ? AND $COL_EVENT_ID > 0",
+            arrayOf(STATUS_ACTIVE)
+        ).use { c -> while (c.moveToNext()) out.add(c.getLong(0)) }
+        out
+    } catch (e: Exception) {
+        Log.w(TAG, "读活跃 eventId 失败", e)
+        emptySet()
+    }
+
+    /** 同步层专用：把某条的 eventId 清成 -1（复活前清旧号），返回旧号。 */
+    @Synchronized
+    fun clearEventIdForSync(syncId: String): Long = SyncGate.withLock<Long> {
+        try {
+            val row = findBySyncId(syncId) ?: return 0L
+            val old = row.eventId
+            if (old > 0) {
+                val values = ContentValues().apply {
+                    put(COL_EVENT_ID, -1L)
+                    put(COL_UPDATED, System.currentTimeMillis())
+                }
+                helper.writableDatabase.update(TABLE, values, "$COL_ID = ?", arrayOf(row.id.toString()))
+            }
+            old
+        } catch (e: Exception) {
+            Log.w(TAG, "清 eventId 失败", e)
+            0L
+        }
+    }
+
+    /** 同步日历写成功后回写新 eventId（不产版本）；已被别的活跃行占用则拒绑并返回 false。 */
+    @Synchronized
+    fun setEventIdForSync(syncId: String, eventId: Long): Boolean = SyncGate.withLock<Boolean> {
+        if (eventId <= 0) return false
+        try {
+            val db = helper.writableDatabase
+            val row = findBySyncId(syncId) ?: return false
+            if (otherActiveUsesEventId(db, eventId, row.id)) return false
+            val values = ContentValues().apply {
+                put(COL_EVENT_ID, eventId)
+                put(COL_UPDATED, System.currentTimeMillis())
+            }
+            db.update(TABLE, values, "$COL_ID = ?", arrayOf(row.id.toString()))
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "回写 eventId 失败", e)
+            false
+        }
+    }
+
+    /** 某条活跃账本行当前是不是「同步冲突未选」——给 UI/收件处做前置提示用。 */
+    @Synchronized
+    fun syncConflictForEvent(eventId: Long): Boolean = SyncGate.withLock {
+        try {
+            val ids = findLocalIdsByEventId(helper.readableDatabase, eventId)
+            ids.any { id -> com.bellnote.sync.SyncConflictQuery.isConflicting(this, id) }
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun findLocalIdsByEventId(db: SQLiteDatabase, eventId: Long): List<Long> {
+        val out = ArrayList<Long>()
+        db.rawQuery(
+            "SELECT $COL_ID FROM $TABLE WHERE $COL_EVENT_ID = ? AND $COL_STATUS = ?",
+            arrayOf(eventId.toString(), STATUS_ACTIVE)
+        ).use { c -> while (c.moveToNext()) out.add(c.getLong(0)) }
+        return out
+    }
+
     /** 同步层与账本共用同一个 SQLite 库/事务。仅模块内使用。 */
     internal fun syncWritableDatabase(): SQLiteDatabase = helper.writableDatabase
+
+    /** 某条账本行（本机自增 id）对应的稳定编号；找不到返回 null。 */
+    @Synchronized
+    fun syncIdOf(localId: Long): String? = try {
+        helper.readableDatabase.rawQuery(
+            "SELECT $COL_SYNC_ID FROM $TABLE WHERE $COL_ID = ?", arrayOf(localId.toString())
+        ).use { c -> if (c.moveToFirst()) c.getString(0).orEmpty().ifBlank { null } else null }
+    } catch (e: Exception) {
+        null
+    }
 
     // ---------------- 内部实现 ----------------
 
@@ -466,6 +595,22 @@ class TodoStore(context: Context) {
         Log.w(TAG, "查重失败", e)
         null
     }
+
+    /** 这个 eventId 是否已经被「除 exceptLocalId 之外」的活跃账本行绑着（M1）。 */
+    private fun otherActiveUsesEventId(db: SQLiteDatabase, eventId: Long, exceptLocalId: Long): Boolean {
+        if (eventId <= 0) return false
+        return try {
+            db.rawQuery(
+                "SELECT COUNT(*) FROM $TABLE WHERE $COL_EVENT_ID = ? AND $COL_STATUS = ? AND $COL_ID <> ?",
+                arrayOf(eventId.toString(), STATUS_ACTIVE, exceptLocalId.toString())
+            ).use { c -> c.moveToFirst() && c.getInt(0) > 0 }
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun contentOf(row: LocalTodo): TodoContent =
+        TodoContent(row.title, row.startMillis, row.durationMinutes, row.note, row.repeat.name, true).normalized()
 
     /** 老账行没有同步编号时补一个稳定编号（只写 sync_id，不改别的字段）。 */
     private fun ensureSyncId(db: SQLiteDatabase, localId: Long, current: String): String {
@@ -565,6 +710,10 @@ class TodoStore(context: Context) {
                         Log.w(TAG, "迁移：补同步编号失败", e)
                     }
                 }
+            }
+            if (oldVersion < 3) {
+                // v3：日历待重试队列 + 复活孤儿事件队列（H4 / M3），只加表不动已有数据。
+                SyncSchema.apply(db)
             }
         }
     }

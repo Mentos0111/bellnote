@@ -64,8 +64,17 @@ object Reconciler {
 
     private val TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
 
-    /** 纯比对：返回三类差异，按时间升序。 */
-    fun compare(local: List<LocalTodo>, calendar: List<TodoItem>): List<DiffItem> {
+    /**
+     * 纯比对：返回三类差异，按时间升序。
+     * pendingSyncIds：同步的「日历待重试」待办（账本内容已改、系统日历还没写成功）。
+     * 这类即使带旧 eventId、日历里暂时查不到，也只算「缺」而不是「用户删的」，
+     * 免得一键清掉把远端待办当用户删除删了（M3）。
+     */
+    fun compare(
+        local: List<LocalTodo>,
+        calendar: List<TodoItem>,
+        pendingSyncIds: Set<String> = emptySet()
+    ): List<DiffItem> {
         val diffs = mutableListOf<DiffItem>()
         val calById = calendar.associateBy { it.id }
         val usedCal = HashSet<Long>()
@@ -123,7 +132,7 @@ object Reconciler {
         }
 
         for (item in stillMissing) {
-            if (item.eventId > 0) {
+            if (item.eventId > 0 && item.syncId !in pendingSyncIds) {
                 // 曾写进日历、现在没了：多半是用户在系统日历里手动删掉的，
                 // 报「缺」再让用户补齐会显得 App 在跟他较劲，单列一类。
                 diffs.add(
@@ -154,7 +163,12 @@ object Reconciler {
         val calendar = repository.queryOwnEvents()
         val imported = importBaselineIfNeeded(context, store, calendar)
         val local = store.all()
-        val diffs = compare(local, calendar)
+        val pendingIds = try {
+            com.bellnote.sync.SyncRepository(context).pendingIds().toSet()
+        } catch (e: Exception) {
+            emptySet()
+        }
+        val diffs = compare(local, calendar, pendingIds)
         Log.i(TAG, "对账：清单 ${local.size} 条，日历 ${calendar.size} 条，差异 ${diffs.size} 条")
         return ReconcileReport(local.size, calendar.size, diffs, imported)
     }
@@ -186,12 +200,20 @@ object Reconciler {
         val removed = mutableListOf<Long>()
         for (diff in diffs) {
             val cal = diff.calendar ?: continue
+            // H3：冲突未选时不动日历、不删账本（否则本地写入口会静默选边）
+            if (com.bellnote.sync.SyncConflictQuery.isConflictingEvent(context, cal.id)) continue
             if (repository.deleteEvent(cal.id)) {
                 removed.add(cal.id)
                 done++
             }
         }
-        if (removed.isNotEmpty()) store.markDeletedByEventIds(removed)
+        if (removed.isNotEmpty()) {
+            try {
+                store.markDeletedByEventIds(removed)
+            } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
+                Log.i(TAG, "清理多余：有同步冲突未选，账本没有改")
+            }
+        }
         Log.i(TAG, "清理多余 $done 条")
         return done
     }
@@ -217,12 +239,19 @@ object Reconciler {
     /**
      * 清掉「之前写过、现在日历里已经被删」的条目：从本地清单移除。
      * 不清的话每次对账都会再报一遍，用户还得反复忽略。
+     * H3：冲突未选的待办不在这里删（抛 SyncWriteRejectedException 的会被跳过）。
      */
     fun applyRemoved(context: Context, diffs: List<DiffItem>): Int {
         val store = TodoStore(context)
         val ids = diffs.mapNotNull { it.local?.id }.filter { it > 0 }
+            .filter { !com.bellnote.sync.SyncConflictQuery.isConflicting(store, it) }
         if (ids.isEmpty()) return 0
-        store.markDeletedByIds(ids)
+        try {
+            store.markDeletedByIds(ids)
+        } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
+            Log.i(TAG, "从清单移除：有同步冲突未选，账本没有改")
+            return 0
+        }
         Log.i(TAG, "从清单移除 ${ids.size} 条（日历里已被删）")
         return ids.size
     }
@@ -241,8 +270,12 @@ object Reconciler {
         if (Prefs.baselineDone(context)) return 0
         var imported = 0
         for (item in calendar) {
-            store.record(item.toSpec(), item.id, SOURCE_BASELINE)
-            imported++
+            try {
+                store.record(item.toSpec(), item.id, SOURCE_BASELINE)
+                imported++
+            } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
+                Log.i(TAG, "首次对账：有同步冲突未选 / 版本写入失败，这条基线没有导入")
+            }
         }
         Prefs.setBaselineDone(context, true)
         if (imported > 0) Log.i(TAG, "首次对账：把现有 $imported 条日历待办导入为基线")

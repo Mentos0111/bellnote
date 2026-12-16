@@ -123,13 +123,25 @@ class CalendarRepository(private val context: Context) {
     }
 
     fun insertEvent(spec: TodoSpec, calendarId: Long): Long {
-        // 同标题+同开始时间已经存在就不重复写：ntfy 重发、用户连点保存都不该多出一条
+        // 同标题+同开始时间已经存在就不重复写：ntfy 重发、用户连点保存都不该多出一条。
+        // M1：但绝不能把「已经绑在另一条活跃账本行上」的 eventId 拿来绑新行
+        // （同步后不同 todoId 可以有同标题同时间的待办）；这种情况改成新插一条。
+        val bound = try {
+            TodoStore(context).activeEventIds()
+        } catch (e: Exception) {
+            emptySet()
+        }
         val duplicate = findOwnEvents(spec.title, spec.startMillis)
-            .firstOrNull { it.startMillis == spec.startMillis }
+            .firstOrNull { it.startMillis == spec.startMillis && it.id !in bound }
         if (duplicate != null) {
             Log.i(TAG, "同类待办已存在 eventId=${duplicate.id}，跳过重复写入")
             return duplicate.id
         }
+        return insertEventFresh(spec, calendarId)
+    }
+
+    /** 不查重、直接新插一条（同步的日历队列用它，保证不复用别人的 eventId）。 */
+    fun insertEventFresh(spec: TodoSpec, calendarId: Long): Long {
         val id = insertWithFallback(spec, calendarId)
         if (id > 0) addReminders(id, Prefs.remindMinutes(context))
         return id

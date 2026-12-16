@@ -338,17 +338,43 @@ class EditActivity : AppCompatActivity() {
 
         Thread {
             val store = TodoStore(this)
-            val ok: Boolean
-            if (eventId > 0) {
-                ok = repository.updateEvent(eventId, spec, targetCalendar)
-                if (ok) store.updateByEventId(eventId, spec)
-            } else {
-                val newId = repository.insertEvent(spec, targetCalendar)
-                if (newId > 0) store.record(spec, newId, SOURCE_MANUAL)
-                ok = newId > 0
+            var ok = false
+            var blocked = false
+            com.bellnote.sync.SyncGate.withLock {
+                if (eventId > 0 && com.bellnote.sync.SyncConflictQuery.isConflictingEvent(this, eventId)) {
+                    blocked = true
+                    return@withLock
+                }
+                if (eventId > 0) {
+                    ok = repository.updateEvent(eventId, spec, targetCalendar)
+                    if (ok) {
+                        try {
+                            store.updateByEventId(eventId, spec)
+                        } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
+                            // 冲突未选 / 版本写失败：账本事务已回滚，明确告诉用户（H3/M5）
+                            blocked = true
+                            ok = false
+                        }
+                    }
+                } else {
+                    val newId = repository.insertEvent(spec, targetCalendar)
+                    if (newId > 0) {
+                        try {
+                            store.record(spec, newId, SOURCE_MANUAL)
+                            ok = true
+                        } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
+                            // 版本写失败：把刚写的日历事件补偿删掉，别留孤儿
+                            repository.deleteEvent(newId)
+                            blocked = true
+                            ok = false
+                        }
+                    }
+                }
             }
             runOnUiThread {
-                if (ok) {
+                if (blocked) {
+                    toast("没保存：这条待办有同步冲突还没选，先去「跨设备同步 → 处理冲突」")
+                } else if (ok) {
                     toast(if (eventId > 0) "已更新" else "已写入日历，双提醒已设置")
                     finish()
                 } else {
@@ -366,10 +392,28 @@ class EditActivity : AppCompatActivity() {
                 val id = eventId
                 if (id <= 0) return@setPositiveButton
                 Thread {
-                    val ok = repository.deleteEvent(id)
-                    if (ok) TodoStore(this).markDeletedByEventIds(listOf(id))
+                    var ok = false
+                    var blocked = false
+                    com.bellnote.sync.SyncGate.withLock {
+                        if (com.bellnote.sync.SyncConflictQuery.isConflictingEvent(this, id)) {
+                            blocked = true
+                            return@withLock
+                        }
+                        ok = repository.deleteEvent(id)
+                        if (ok) {
+                            try {
+                                TodoStore(this).markDeletedByEventIds(listOf(id))
+                            } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
+                                blocked = true
+                                ok = false
+                            }
+                        }
+                    }
                     runOnUiThread {
-                        toast(if (ok) "已删除" else "删除失败")
+                        toast(
+                            if (blocked) "没删成：这条待办有同步冲突还没选，先去「跨设备同步 → 处理冲突」"
+                            else if (ok) "已删除" else "删除失败"
+                        )
                         if (ok) finish()
                     }
                 }.start()

@@ -35,6 +35,12 @@ object SyncLimits {
 /** 格式/校验错误。code 只用于界面和回执，绝不包含待办正文或钥匙。 */
 class SyncFormatException(val code: String, message: String = code) : Exception(message)
 
+/**
+ * 本地写账被同步层拒绝（冲突未选 / 版本写入失败）。
+ * TodoStore 会回滚自己的账本事务并把它抛给调用处，由界面/收件处给出明确提示（H3 / M5）。
+ */
+class SyncWriteRejectedException(val code: String) : Exception(code)
+
 /** 一条待办在某个版本里的全部可同步字段。来源、eventId、日历账号不在此列。 */
 data class TodoContent(
     val title: String,
@@ -111,28 +117,32 @@ object SyncValidate {
     val REPEATS = setOf("NONE", "DAILY", "WEEKLY", "MONTHLY", "YEARLY")
 
     fun content(content: TodoContent): String? {
-        if (!content.present) {
-            // 墓碑只表示「删掉」，不携带内容；但仍要求是规范形状，避免借墓碑夹带东西。
-            if (content.title.isNotEmpty() || content.startMillis != 0L || content.durationMinutes != 0 ||
-                content.note != null || content.repeat != "NONE"
-            ) return "bad-tombstone"
-            return null
-        }
         val title = content.title
-        if (title.isBlank()) return "bad-title"
         if (title.length > SyncLimits.MAX_TITLE_CHARS) return "bad-title"
         if (title != title.trim()) return "bad-title"
         if (title.any { it == '\u0000' }) return "bad-title"
-        if (content.startMillis !in SyncLimits.MIN_START_MILLIS..SyncLimits.MAX_START_MILLIS) return "bad-start"
-        if (content.durationMinutes < 1 || content.durationMinutes > SyncLimits.MAX_DURATION_MINUTES) {
-            return "bad-duration"
-        }
         val note = content.note
         if (note != null) {
             if (note.length > SyncLimits.MAX_NOTE_CHARS) return "bad-note"
             if (note.any { it == '\u0000' }) return "bad-note"
         }
         if (content.repeat !in REPEATS) return "bad-repeat"
+        if (content.present) {
+            if (title.isBlank()) return "bad-title"
+            if (content.startMillis !in SyncLimits.MIN_START_MILLIS..SyncLimits.MAX_START_MILLIS) return "bad-start"
+            if (content.durationMinutes < 1 || content.durationMinutes > SyncLimits.MAX_DURATION_MINUTES) {
+                return "bad-duration"
+            }
+            return null
+        }
+        // 墓碑（present=false）保留被删那一条的原字段：首次相遇时才能按「标题 + 开始时间」exact 口径
+        // 认成同一条（M6），不会因为旧墓碑没带标题而让对方的旧版本复活。也允许零值的老式空墓碑。
+        if (content.startMillis != 0L &&
+            content.startMillis !in SyncLimits.MIN_START_MILLIS..SyncLimits.MAX_START_MILLIS
+        ) return "bad-start"
+        if (content.durationMinutes < 0 || content.durationMinutes > SyncLimits.MAX_DURATION_MINUTES) {
+            return "bad-duration"
+        }
         return null
     }
 

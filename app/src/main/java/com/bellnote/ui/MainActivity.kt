@@ -661,6 +661,8 @@ class MainActivity : AppCompatActivity() {
             focusQuick(getString(R.string.quick_hint))
         }
         refresh()
+        // 同步的幂等恢复：打开 App / 回首页就补齐（H4），在后台线程里跑
+        com.bellnote.sync.SyncRecovery.schedule(this)
         runReconcileIfDue()
         runCatchUpIfDue()
     }
@@ -895,10 +897,29 @@ class MainActivity : AppCompatActivity() {
             .setMessage("确定删除「${item.title}」？日历里的这条事件会被删除。")
             .setPositiveButton("删除") { _, _ ->
                 Thread {
-                    val ok = repository.deleteEvent(item.id)
-                    if (ok) TodoStore(this).markDeletedByEventIds(listOf(item.id))
+                    var ok = false
+                    var blocked = false
+                    com.bellnote.sync.SyncGate.withLock {
+                        if (com.bellnote.sync.SyncConflictQuery.isConflictingEvent(this, item.id)) {
+                            blocked = true
+                            return@withLock
+                        }
+                        ok = repository.deleteEvent(item.id)
+                        if (ok) {
+                            try {
+                                TodoStore(this).markDeletedByEventIds(listOf(item.id))
+                            } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
+                                // 冲突在最后一刻出现 / 版本写失败：账本事务已回滚，明确告诉用户（H3/M5）
+                                blocked = true
+                                ok = false
+                            }
+                        }
+                    }
                     runOnUiThread {
-                        toast(if (ok) "已删除" else "删除失败")
+                        toast(
+                            if (blocked) "没删成：这条待办有同步冲突还没选，先去「跨设备同步 → 处理冲突」"
+                            else if (ok) "已删除" else "删除失败"
+                        )
                         refresh()
                     }
                 }.start()

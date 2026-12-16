@@ -633,19 +633,34 @@ class ImportActivity : AppCompatActivity() {
                 return@Thread
             }
             var done = 0
+            var blockedCount = 0
             for (spec in specs) {
                 val eventId = repository.insertEvent(spec, calendarId)
                 if (eventId > 0) {
-                    store.record(spec, eventId, SOURCE_SHOT)
-                    done++
+                    try {
+                        store.record(spec, eventId, SOURCE_SHOT)
+                        done++
+                    } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
+                        // 账本事务已回滚：把刚写的日历事件补偿删掉，明确告诉用户没有保存
+                        repository.deleteEvent(eventId)
+                        blockedCount++
+                    }
                 }
             }
             val saved = done
+            val blocked = blockedCount
             ui.post {
                 if (isFinishing || isDestroyed) return@post
                 if (saved > 0) Prefs.clearPendingImport(this@ImportActivity)
-                toast("已写入 $saved / ${specs.size} 条")
-                tvStatus.text = "已写入 $saved 条，可在主页查看、点开修改或长按删除"
+                toast(
+                    if (blocked > 0) "已写入 $saved / ${specs.size} 条（$blocked 条有同步冲突没选或版本写入失败，没保存）"
+                    else "已写入 $saved / ${specs.size} 条"
+                )
+                tvStatus.text = if (blocked > 0) {
+                    "已写入 $saved 条；$blocked 条没保存（有同步冲突没选 / 版本写入失败），先到「跨设备同步 → 处理冲突」"
+                } else {
+                    "已写入 $saved 条，可在主页查看、点开修改或长按删除"
+                }
             }
         }.start()
     }

@@ -113,10 +113,17 @@ class AllEventsActivity : AppCompatActivity() {
     /** 把别人建的事件纳入 Bellnote 账本：以后对账、主页都会管它，但事件本身不动。 */
     private fun adopt(info: EventInfo) {
         Thread {
-            store.record(info.toSpec(), info.id, SOURCE_BASELINE)
-            ui.post {
-                if (isFinishing || isDestroyed) return@post
-                toast(getString(R.string.all_events_adopted, info.title))
+            try {
+                store.record(info.toSpec(), info.id, SOURCE_BASELINE)
+                ui.post {
+                    if (isFinishing || isDestroyed) return@post
+                    toast(getString(R.string.all_events_adopted, info.title))
+                }
+            } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
+                ui.post {
+                    if (isFinishing || isDestroyed) return@post
+                    toast("没纳入：这条待办有同步冲突还没选，先去「跨设备同步 → 处理冲突」")
+                }
             }
         }.start()
     }
@@ -127,11 +134,30 @@ class AllEventsActivity : AppCompatActivity() {
             .setMessage(getString(R.string.all_events_delete_message, info.title))
             .setPositiveButton(getString(R.string.btn_delete)) { _, _ ->
                 Thread {
-                    val ok = repository.deleteEvent(info.id)
-                    if (ok) store.markDeletedByEventIds(listOf(info.id))
+                    var ok = false
+                    var blocked = false
+                    com.bellnote.sync.SyncGate.withLock {
+                        if (com.bellnote.sync.SyncConflictQuery.isConflictingEvent(this, info.id)) {
+                            blocked = true
+                            return@withLock
+                        }
+                        ok = repository.deleteEvent(info.id)
+                        if (ok) {
+                            try {
+                                store.markDeletedByEventIds(listOf(info.id))
+                            } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
+                                blocked = true
+                                ok = false
+                            }
+                        }
+                    }
                     ui.post {
                         if (isFinishing || isDestroyed) return@post
-                        toast(if (ok) getString(R.string.all_events_deleted) else getString(R.string.all_events_delete_failed))
+                        toast(
+                            if (blocked) "没删成：这条待办有同步冲突还没选，先去「跨设备同步 → 处理冲突」"
+                            else if (ok) getString(R.string.all_events_deleted)
+                            else getString(R.string.all_events_delete_failed)
+                        )
                         load()
                     }
                 }.start()

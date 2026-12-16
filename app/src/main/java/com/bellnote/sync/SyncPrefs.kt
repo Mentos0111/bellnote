@@ -20,6 +20,8 @@ object SyncPrefs {
     private const val KEY_NEXT_SEQ = "next_seq"
     private const val KEY_LAST_RESULT = "last_result"
     private const val KEY_LAST_RESULT_AT = "last_result_at"
+    private const val KEY_CACHED_CONFLICTS = "cached_conflicts"
+    private const val KEY_BOOTSTRAP_SKIPPED = "bootstrap_skipped"
 
     private fun sp(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -72,6 +74,18 @@ object SyncPrefs {
 
     fun lastResult(context: Context): String = sp(context).getString(KEY_LAST_RESULT, "") ?: ""
     fun lastResultAt(context: Context): Long = sp(context).getLong(KEY_LAST_RESULT_AT, 0L)
+
+    /** 冲突数缓存：给设置页摘要用，避免主线程每次把 5 万条版本全表读出来算（M4）。 */
+    fun cachedConflictCount(context: Context): Int = sp(context).getInt(KEY_CACHED_CONFLICTS, 0)
+    fun setCachedConflictCount(context: Context, count: Int) {
+        sp(context).edit().putInt(KEY_CACHED_CONFLICTS, count).apply()
+    }
+
+    /** bootstrap 时因为字段不合法被跳过的旧待办条数（M5：要在状态里可见）。 */
+    fun bootstrapSkipped(context: Context): Int = sp(context).getInt(KEY_BOOTSTRAP_SKIPPED, 0)
+    fun setBootstrapSkipped(context: Context, count: Int) {
+        sp(context).edit().putInt(KEY_BOOTSTRAP_SKIPPED, count).apply()
+    }
 
     fun setLastResult(context: Context, text: String) {
         sp(context).edit()

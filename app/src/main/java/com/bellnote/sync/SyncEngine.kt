@@ -2,21 +2,30 @@ package com.bellnote.sync
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.util.Log
 import com.bellnote.data.CalendarRepository
 import com.bellnote.data.LocalTodo
 import com.bellnote.data.Prefs
 import com.bellnote.data.RepeatRule
 import com.bellnote.data.STATUS_ACTIVE
+import com.bellnote.data.STATUS_DELETED
 import com.bellnote.data.TodoEvents
 import com.bellnote.data.TodoSpec
 import com.bellnote.data.TodoStore
 import com.bellnote.util.NtfyEndpoint
 
 /**
- * Android 侧的同步协调器：配置、房间引导、导出/导入、冲突选定与实际落库。
+ * Android 侧的同步协调器：配置、空间引导、导出/导入、冲突选定与实际落库。
  * 合并数学、加解密、文件格式全部在纯 JVM 的 SyncLedger / SyncCrypto / SyncSnapshot / PairCode 里。
  *
  * 本卡不发任何网络请求：只读写本机配置、本机版本表、本机账本、系统日历和 SAF 文件。
+ *
+ * 结构（返工后）：
+ *  - 所有入口都在 [SyncGate] 里（与 TodoStore 本地写同一把可重入门闩）；
+ *  - 版本表 / rekey / todos 行改在同一个 SQLite 事务里提交（H4）；
+ *  - 系统日历的写在外面做：失败的待办进 `sync_pending_calendar` 队列，启动 / 对账 / 再次导入时重试（H4/M3）；
+ *  - 预览只记包 + 摘要；确认时重读本机状态重算，摘要不一致拒绝 preview-stale（H2）。
  */
 class SyncEngine(context: Context) {
     private val app = context.applicationContext
@@ -31,33 +40,45 @@ class SyncEngine(context: Context) {
         val versionCount: Int,
         val conflictCount: Int,
         val lastResult: String,
-        val lastResultAt: Long
+        val lastResultAt: Long,
+        val skippedBootstrap: Int = 0,
+        val pendingCalendar: Int = 0
     )
 
     data class ExportResult(val bytes: ByteArray, val versionCount: Int)
 
-    data class ImportInspection(val incomingCount: Int, val plan: ImportPlan)
+    /** 预览结果：只保留原始包 + 当时算出的计划（含状态摘要 fingerprint）。 */
+    data class ImportInspection(val bytes: ByteArray, val plan: ImportPlan)
 
     data class ApplyReport(val diff: ImportDiff, val calendarFailures: Int)
 
-    data class MaterializeReport(val added: Int, val changed: Int, val deleted: Int, val calendarFailures: Int)
+    data class MaterializeReport(
+        val added: Int,
+        val changed: Int,
+        val deleted: Int,
+        val calendarFailures: Int
+    )
 
-    fun status(): Status {
+    fun status(): Status = SyncGate.withLock {
         val space = SyncPrefs.space(app)
         val versions = repo.loadVersions()
         val conflicts = SyncLedger(versions).conflicts().size
-        return Status(
+        Status(
             enabled = space != null,
             spaceId = space?.spaceId ?: "",
             server = space?.server ?: "",
             versionCount = versions.size,
             conflictCount = conflicts,
             lastResult = SyncPrefs.lastResult(app),
-            lastResultAt = SyncPrefs.lastResultAt(app)
+            lastResultAt = SyncPrefs.lastResultAt(app),
+            skippedBootstrap = SyncPrefs.bootstrapSkipped(app),
+            pendingCalendar = SyncDb.pendingIds(repo.database()).size
         )
     }
 
-    fun conflictOutcomes(): List<TodoOutcome> = SyncLedger(repo.loadVersions()).conflicts()
+    fun conflictOutcomes(): List<TodoOutcome> = SyncGate.withLock {
+        SyncLedger(repo.loadVersions()).conflicts()
+    }
 
     fun space(): SyncSpace? = SyncPrefs.space(app)
 
@@ -84,52 +105,80 @@ class SyncEngine(context: Context) {
 
     /** 新建同步空间（完全离线）。默认关闭 → 用户点「新建」才会走到这里。 */
     @Synchronized
-    fun createSpace(serverInput: String): SyncSpace {
+    fun createSpace(serverInput: String): SyncSpace = SyncGate.withLock {
         if (SyncPrefs.isEnabled(app)) throw SyncFormatException("already-enabled")
         val check = NtfyEndpoint.check(serverInput)
         if (!check.ok) throw SyncFormatException("bad-server")
         val space = PairCode.newSpace(check.normalized, receiveTopics())
-        repo.clearVersions()
+        clearStagingLocked()
         SyncPrefs.clear(app)
         SyncPrefs.saveNewSpace(app, space, SyncIds.newId())
         bootstrapVersions()
+        refreshSummaryCacheLocked()
         SyncPrefs.setLastResult(app, "已新建同步空间（离线，未联网）")
-        return space
+        space
+    }
+
+    private fun clearStagingLocked() {
+        val db = repo.database()
+        db.beginTransaction()
+        try {
+            SyncDb.clear(db)
+            SyncDb.clearPending(db)
+            SyncDb.clearOrphans(db)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     /** 加入已有同步空间：只导入配对码、写本机配置；同步包靠用户稍后手动导入。 */
     @Synchronized
-    fun joinSpace(rawCode: String): SyncSpace {
+    fun joinSpace(rawCode: String): SyncSpace = SyncGate.withLock {
         if (SyncPrefs.isEnabled(app)) throw SyncFormatException("already-enabled")
         val space = PairCode.decode(rawCode)
         if (space.topic in receiveTopics()) throw SyncFormatException("topic-clash")
-        repo.clearVersions()
+        clearStagingLocked()
         SyncPrefs.clear(app)
         SyncPrefs.saveNewSpace(app, space, SyncIds.newId())
         bootstrapVersions()
+        refreshSummaryCacheLocked()
         SyncPrefs.setLastResult(app, "已加入同步空间（离线，未联网）")
-        return space
+        space
     }
 
-    /** 停用：只清同步配置、密钥和同步暂存表；账本 todos、系统日历、首页一概不动。 */
+    /** 停用：只清同步配置、密钥、版本表、日历待重试/孤儿队列；账本 todos 与系统日历一概不动。 */
     @Synchronized
-    fun disable() {
+    fun disable() = SyncGate.withLock {
         SyncPrefs.clear(app)
-        repo.clearVersions()
+        val db = repo.database()
+        db.beginTransaction()
+        try {
+            SyncDb.clear(db)
+            SyncDb.clearPending(db)
+            SyncDb.clearOrphans(db)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     /**
-     * 把当前账本里还在的待办，各自生成第一条版本。
+     * 把当前账本里还在的（以及还留着原字段的已删除）待办，各自生成第一条版本。
      * 新建空间时：这些就是本机账本的全部初始状态。
-     * 加入空间时：先作为本机自己的分支；第一次导入时再按「标题 + 开始时间」精确口径认到对方的编号下。
+     * 加入空间时：先作为本机自己的分支；第一次导入时再按「标题 + 开始时间」精确口径认到规范编号下。
+     * M6：已删除但还没被物理清掉的行也做墓碑版本（保留原字段），加入前删掉的同一条不会因旧版本复活。
+     * M5：字段不合法跳过的条数记进 SyncPrefs.bootstrapSkipped，在状态里可见。
      */
     private fun bootstrapVersions() {
         val deviceId = SyncPrefs.deviceId(app)
         if (!SyncIds.isHexId(deviceId)) return
         val db = repo.database()
-        val rows = store.all()
+        val rows = store.allWithDeleted()
+        var skipped = 0
         db.beginTransaction()
         try {
+            // 新空间：旧的同步暂存表里如果还有东西先清掉（停用会清；这里兜底）
             for (row in rows) {
                 var syncId = row.syncId
                 if (syncId.isBlank()) {
@@ -141,10 +190,14 @@ class SyncEngine(context: Context) {
                     )
                 }
                 if (SyncDb.loadForTodo(db, syncId).isNotEmpty()) continue
+                val active = row.status == STATUS_ACTIVE
                 val content = TodoContent(
-                    row.title, row.startMillis, row.durationMinutes, row.note, row.repeat.name, true
+                    row.title, row.startMillis, row.durationMinutes, row.note, row.repeat.name, active
                 ).normalized()
-                if (SyncValidate.content(content) != null) continue
+                if (SyncValidate.content(content) != null) {
+                    skipped++
+                    continue
+                }
                 var seq = SyncPrefs.allocateSeq(app)
                 val floor = SyncDb.maxDeviceSeq(db, deviceId)
                 while (seq <= floor) seq = SyncPrefs.allocateSeq(app)
@@ -157,20 +210,29 @@ class SyncEngine(context: Context) {
         } finally {
             db.endTransaction()
         }
+        SyncPrefs.setBootstrapSkipped(app, skipped)
     }
 
     /** 导出：全部版本 → 规范快照 → 压缩 → AES-256-GCM 加密。 */
-    fun exportPackage(): ExportResult {
+    fun exportPackage(): ExportResult = SyncGate.withLock {
         val space = SyncPrefs.space(app) ?: throw SyncFormatException("not-enabled")
         val versions = repo.loadVersions()
+        if (versions.size >= SyncLimits.MAX_VERSIONS) throw SyncFormatException("too-many-versions")
         val snapshot = SyncSnapshot.encode(versions)
         val encrypted = SyncCrypto.encrypt(snapshot, space.keyBytes())
         SyncPrefs.setLastResult(app, "已导出同步包：${versions.size} 个版本，${encrypted.size} 字节")
-        return ExportResult(encrypted, versions.size)
+        ExportResult(encrypted, versions.size)
     }
 
-    /** 只读检查一个同步包并算出预览；任何校验失败都在这里抛错，不碰账本。 */
-    fun inspectImport(packageBytes: ByteArray): ImportInspection {
+    /**
+     * 只读检查一个同步包并算出预览（H2）：保存原始字节 + 当时状态摘要。
+     * 任何校验失败都在这里抛错，不碰账本。调用方应在后台线程跑（SyncOps）。
+     */
+    fun inspectImport(packageBytes: ByteArray): ImportInspection = SyncGate.withLock {
+        inspectImportLocked(packageBytes)
+    }
+
+    private fun inspectImportLocked(packageBytes: ByteArray): ImportInspection {
         val space = SyncPrefs.space(app) ?: throw SyncFormatException("not-enabled")
         val snapshot = SyncCrypto.decrypt(packageBytes, space.keyBytes())
         val incoming = SyncSnapshot.decode(snapshot)
@@ -188,34 +250,75 @@ class SyncEngine(context: Context) {
             localVersions, active.entries.map { it.key to it.value }, incoming,
             SyncPrefs.deviceId(app)
         )
-        return ImportInspection(incoming.size, plan)
+        return ImportInspection(packageBytes.copyOf(), plan)
     }
 
-    /** 用户确认后才调：版本表 + rekey 在一个 SQLite 事务里换掉，再按合并结论写账本和日历。 */
-    fun applyImport(inspection: ImportInspection): ApplyReport {
-        val plan = inspection.plan
+    /**
+     * 用户确认后才调（H2）：在 SyncGate 内**重新读取本机状态并重算**；
+     * 摘要与预览时不一致 → 抛 preview-stale，什么都不改，让用户重新预览。
+     * 一致 → 版本表 + rekey + todos 增改删在同一个 SQLite 事务里提交（H4），
+     * 然后把系统日历的写入按待重试队列处理；写失败的条数如实返回。
+     */
+    fun applyImport(inspection: ImportInspection): ApplyReport = SyncGate.withLock {
+        val fresh = inspectImportLocked(inspection.bytes)
+        if (fresh.plan.fingerprint != inspection.plan.fingerprint) {
+            throw SyncFormatException("preview-stale")
+        }
         val db = repo.database()
+        var added = 0
+        var changed = 0
+        var deleted = 0
         db.beginTransaction()
         try {
-            for ((from, to) in plan.rekeys) repo.relinkLedger(db, from, to)
-            SyncDb.replaceAll(db, plan.mergedVersions)
+            for ((from, to) in fresh.plan.rekeys) repo.relinkLedger(db, from, to)
+            SyncDb.replaceAll(db, fresh.plan.mergedVersions)
+            val applied = applyLedgerLocked(db, fresh.plan.outcomes)
+            added = applied.added
+            changed = applied.changed
+            deleted = applied.deleted
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
-        val report = materializeOutcomes(plan.outcomes)
-        val text = "导入：新增 ${report.added} / 修改 ${report.changed} / 删除 ${report.deleted} / 冲突 ${plan.diff.conflicts}"
+        val calendarFailures = processPendingCalendarLocked()
+        refreshSummaryCacheLocked()
+        val text = "导入：新增 $added / 修改 $changed / 删除 $deleted / 冲突 ${fresh.plan.diff.conflicts}"
         SyncPrefs.setLastResult(app, text)
-        return ApplyReport(plan.diff.copy(added = report.added, changed = report.changed, deleted = report.deleted),
-            report.calendarFailures)
+        ApplyReport(
+            diff = ImportDiff(added, changed, deleted, fresh.plan.diff.conflicts, fresh.plan.diff.conflictIds),
+            calendarFailures = calendarFailures
+        )
     }
 
-    /** 把账本重新对齐到版本表的合并结论（幂等；打开同步页时顺手补一次，防中途被打断）。 */
-    fun materializeAll(): MaterializeReport = materializeOutcomes(SyncLedger(repo.loadVersions()).outcomes())
+    /** 打开 App / 首页时调用的幂等恢复：重算账本 + 重试日历队列（H4）。 */
+    fun recoverAll(): MaterializeReport = SyncGate.withLock<MaterializeReport> {
+        if (SyncPrefs.space(app) == null) return MaterializeReport(0, 0, 0, 0)
+        val db = repo.database()
+        var added = 0
+        var changed = 0
+        var deleted = 0
+        db.beginTransaction()
+        try {
+            val outcomes = SyncLedger(SyncDb.loadAll(db)).outcomes()
+            val applied = applyLedgerLocked(db, outcomes)
+            added = applied.added
+            changed = applied.changed
+            deleted = applied.deleted
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        val failures = processPendingCalendarLocked()
+        refreshSummaryCacheLocked()
+        MaterializeReport(added, changed, deleted, failures)
+    }
 
-    /** 用户选定了某个 head：生成覆盖所有旧分支的新版本 → 写回账本与日历。 */
+    /** 兼容旧名字：等价于 recoverAll()（幂等）。 */
+    fun materializeAll(): MaterializeReport = recoverAll()
+
+    /** 用户选定了某个 head：生成覆盖所有旧分支的新版本 → 写回账本与日历（同事务 + 队列）。 */
     @Synchronized
-    fun resolveConflict(todoId: String, chosenKey: String): Boolean {
+    fun resolveConflict(todoId: String, chosenKey: String): Boolean = SyncGate.withLock<Boolean> {
         val deviceId = SyncPrefs.deviceId(app)
         if (!SyncIds.isHexId(deviceId)) return false
         val versions = repo.loadVersions()
@@ -226,83 +329,225 @@ class SyncEngine(context: Context) {
         var seq = SyncPrefs.allocateSeq(app)
         while (seq <= floor) seq = SyncPrefs.allocateSeq(app)
         ledger.resolve(todoId, chosenKey, deviceId, seq)
-        repo.replaceVersions(ledger.all())
-        materializeOutcomes(listOf(ledger.outcome(todoId)))
+        val db = repo.database()
+        db.beginTransaction()
+        try {
+            SyncDb.replaceAll(db, ledger.all())
+            applyLedgerLocked(db, listOf(ledger.outcome(todoId)))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        processPendingCalendarLocked()
+        refreshSummaryCacheLocked()
         SyncPrefs.setLastResult(app, "已选定冲突版本，并生成覆盖所有旧分支的新版本")
-        return true
+        true
     }
 
+    // ---------------- 账本（纯 DB，事务内） ----------------
+
+    private data class LedgerApplyCounts(val added: Int, val changed: Int, val deleted: Int)
+
     /**
-     * 按合并结论改本机账本 + 系统日历。
-     * 内容不变就不动（保证重复导入 / 重开页面不重复写日历）。
-     * 没日历权限时：账本照写，日历这步失败只计数降级，不崩；授权后定时对账会补齐。
+     * 把合并结论写进 todos 账本行（只改行，不写版本、不碰系统日历）。
+     * 必须在调用方已开的 SQLite 事务里调；同步层写行一律走 applyRemote*（不产回声版本）。
      */
-    private fun materializeOutcomes(outcomes: List<TodoOutcome>): MaterializeReport {
+    private fun applyLedgerLocked(db: SQLiteDatabase, outcomes: List<TodoOutcome>): LedgerApplyCounts {
         var added = 0
         var changed = 0
         var deleted = 0
-        var calendarFailures = 0
-        val activeBySync = HashMap<String, LocalTodo>()
+        val activeById = HashMap<String, LocalTodo>()
         for (row in store.all()) {
-            if (row.syncId.isNotBlank()) activeBySync.putIfAbsent(row.syncId, row)
+            if (row.syncId.isNotBlank()) activeById.putIfAbsent(row.syncId, row)
         }
         for (o in outcomes) {
-            val desired = o.content?.normalized()
-            val row = activeBySync[o.todoId] ?: store.findBySyncId(o.todoId)
-            if (desired != null && desired.present) {
-                val current = row?.takeIf { it.status == STATUS_ACTIVE }?.let {
-                    TodoContent(it.title, it.startMillis, it.durationMinutes, it.note, it.repeat.name, true).normalized()
-                }
+            val desired = o.content?.normalized()?.takeIf { it.present }
+            val activeRow = activeById[o.todoId]
+            val current = activeRow?.let { contentOf(it) }
+            if (desired != null) {
                 if (current != null && current == desired) continue
-                val spec = TodoSpec(
-                    title = desired.title,
-                    startMillis = desired.startMillis,
-                    durationMinutes = desired.durationMinutes,
-                    note = desired.note,
-                    repeat = RepeatRule.values().firstOrNull { it.name == desired.repeat } ?: RepeatRule.NONE
-                )
-                var eventId = -1L
-                try {
-                    val calendarId = calendars.defaultCalendarId()
-                    eventId = if (row != null && row.status == STATUS_ACTIVE && row.eventId > 0) {
-                        val ok = calendars.updateEvent(row.eventId, spec, calendarId)
-                        if (ok) row.eventId else calendars.insertEvent(spec, calendarId)
-                    } else {
-                        calendars.insertEvent(spec, calendarId)
+                if (activeRow == null) {
+                    val stale = store.findBySyncId(o.todoId)
+                    if (stale != null && stale.status == STATUS_DELETED) {
+                        // 复活：旧 eventId 不能残留；先清掉并把旧事件排队删掉（防止两份）
+                        val oldEvent = store.clearEventIdForSync(o.todoId)
+                        if (oldEvent > 0) SyncDb.addOrphan(db, oldEvent)
                     }
-                } catch (e: Exception) {
-                    eventId = -1L
                 }
-                if (eventId <= 0) calendarFailures++
-                store.applyRemoteUpsert(o.todoId, spec, eventId)
-                if (row != null && row.status == STATUS_ACTIVE) changed++ else added++
-                TodoEvents.notifyChanged("sync")
+                store.applyRemoteUpsert(o.todoId, toSpec(desired), -1L)
+                if (activeRow != null) changed++ else added++
+                SyncDb.addPending(db, o.todoId)
             } else {
-                if (row == null || row.status != STATUS_ACTIVE) continue
-                try {
-                    if (row.eventId > 0) calendars.deleteEvent(row.eventId)
-                } catch (e: Exception) {
-                    calendarFailures++
-                }
+                if (activeRow == null) continue
                 store.applyRemoteDelete(o.todoId)
                 deleted++
-                TodoEvents.notifyChanged("sync")
+                SyncDb.addPending(db, o.todoId)
             }
         }
-        return MaterializeReport(added, changed, deleted, calendarFailures)
+        return LedgerApplyCounts(added, changed, deleted)
+    }
+
+    /**
+     * 处理「日历待重试」与「孤儿事件」队列（H4 / M3）。
+     * 幂等：内容已一致就不会再写；失败留在队列里下次再试；成功才清 eventId / 队列。
+     * 返回处理完仍失败的条数。
+     */
+    private fun processPendingCalendarLocked(): Int {
+        val db = repo.database()
+        var failures = 0
+        val readable = Prefs.hasCalendarReadPermission(app)
+
+        // 1) 复活时清掉的旧事件号：能删就删；确认已经不存在也算完成。
+        for (evId in SyncDb.orphanIds(db)) {
+            try {
+                if (readable && calendars.loadEvent(evId) == null) {
+                    SyncDb.removeOrphan(db, evId)
+                    continue
+                }
+                val ok = calendars.deleteEvent(evId)
+                if (ok) {
+                    SyncDb.removeOrphan(db, evId)
+                } else if (readable && calendars.loadEvent(evId) == null) {
+                    SyncDb.removeOrphan(db, evId)
+                } else {
+                    failures++
+                }
+            } catch (e: Exception) {
+                failures++
+            }
+        }
+
+        // 2) 待重试的待办。
+        for (todoId in SyncDb.pendingIds(db)) {
+            try {
+                val row = store.findBySyncId(todoId)
+                if (row == null) {
+                    SyncDb.removePending(db, todoId)
+                    continue
+                }
+                val desired = if (row.status == STATUS_ACTIVE) contentOf(row) else null
+                if (desired != null && desired.present) {
+                    val spec = toSpec(desired)
+                    val calId = try {
+                        calendars.defaultCalendarId()
+                    } catch (e: Exception) {
+                        -1L
+                    }
+                    if (calId <= 0 && row.eventId <= 0) {
+                        failures++
+                        continue
+                    }
+                    var done = false
+                    val evId = row.eventId
+                    if (evId > 0 && readable) {
+                        val exists = try {
+                            calendars.loadEvent(evId) != null
+                        } catch (e: Exception) {
+                            true // 读不到就当还在，别盲插
+                        }
+                        if (exists) {
+                            done = calendars.updateEvent(evId, spec, calId)
+                            // update 失败：不盲插（M2），留在队列里等重试。
+                        } else {
+                            done = insertFreshAndBind(todoId, spec, calId)
+                        }
+                    } else if (evId > 0) {
+                        done = calendars.updateEvent(evId, spec, calId)
+                    } else {
+                        done = insertFreshAndBind(todoId, spec, calId)
+                    }
+                    if (done) SyncDb.removePending(db, todoId) else failures++
+                } else {
+                    // 账本里不存在了：删掉日历事件；先确认旧事件是否还在。
+                    val evId = row.eventId
+                    if (evId <= 0) {
+                        SyncDb.removePending(db, todoId)
+                        continue
+                    }
+                    val exists = if (readable) {
+                        try {
+                            calendars.loadEvent(evId) != null
+                        } catch (e: Exception) {
+                            true
+                        }
+                    } else {
+                        true
+                    }
+                    if (!exists) {
+                        store.clearEventIdForSync(todoId)
+                        SyncDb.removePending(db, todoId)
+                        continue
+                    }
+                    val ok = try {
+                        calendars.deleteEvent(evId)
+                    } catch (e: Exception) {
+                        false
+                    }
+                    if (ok) {
+                        store.clearEventIdForSync(todoId)
+                        SyncDb.removePending(db, todoId)
+                    } else if (readable && calendars.loadEvent(evId) == null) {
+                        store.clearEventIdForSync(todoId)
+                        SyncDb.removePending(db, todoId)
+                    } else {
+                        failures++
+                    }
+                }
+            } catch (e: Exception) {
+                failures++
+            }
+        }
+        return failures
+    }
+
+    private fun insertFreshAndBind(todoId: String, spec: TodoSpec, calId: Long): Boolean {
+        if (calId <= 0) return false
+        val newId = try {
+            calendars.insertEventFresh(spec, calId)
+        } catch (e: Exception) {
+            -1L
+        }
+        if (newId <= 0) return false
+        return store.setEventIdForSync(todoId, newId)
+    }
+
+    // ---------------- 小工具 ----------------
+
+    private fun contentOf(row: LocalTodo): TodoContent =
+        TodoContent(row.title, row.startMillis, row.durationMinutes, row.note, row.repeat.name, true).normalized()
+
+    private fun toSpec(c: TodoContent): TodoSpec = TodoSpec(
+        title = c.title,
+        startMillis = c.startMillis,
+        durationMinutes = c.durationMinutes,
+        note = c.note,
+        repeat = RepeatRule.values().firstOrNull { it.name == c.repeat } ?: RepeatRule.NONE
+    )
+
+    /** 冲突数缓存（设置页摘要读它，主线程不再全表读 5 万版本）。 */
+    private fun refreshSummaryCacheLocked() {
+        try {
+            val versions = SyncDb.loadAll(repo.database())
+            SyncPrefs.setCachedConflictCount(app, SyncLedger(versions).conflicts().size)
+        } catch (e: Exception) {
+            Log.w(TAG, "刷新同步摘要失败：${e.javaClass.simpleName}")
+        }
     }
 
     companion object {
-        /** 设置页那一行状态摘要（给 SettingsActivity 用）。 */
+        private const val TAG = "SyncEngine"
+
+        /** 设置页那一行状态摘要：只读 SharedPreferences 缓存，不扫版本表（M4）。 */
         fun summaryText(context: Context): String {
             val space = SyncPrefs.space(context)
             if (space == null) {
                 return "未开启（默认关闭）。只同步 Bellnote 自己的待办账本；不会同步日历账号、设置、AI Key、ntfy 收件设置和日志。"
             }
-            val versions = SyncRepository(context).loadVersions()
-            val conflicts = SyncLedger(versions).conflicts().size
+            val conflicts = SyncPrefs.cachedConflictCount(context)
+            val skipped = SyncPrefs.bootstrapSkipped(context)
             val lines = StringBuilder("已开启 · 只在本机保存配置，本版不联网（离线包手动导入导出）")
             if (conflicts > 0) lines.append("\n冲突待处理 $conflicts 条，点开去选")
+            if (skipped > 0) lines.append("\n有 $skipped 条旧待办数据不合法，没纳入同步（点开看处理办法）")
             return lines.toString()
         }
 
@@ -313,7 +558,8 @@ class SyncEngine(context: Context) {
             "bad-key-or-tampered", "decrypt-failed" ->
                 "打不开：钥匙不对，或者同步包被改过 / 坏了"
             "truncated" -> "文件不完整（被截断了）"
-            "too-large", "too-many-versions" -> "文件太大了，超出允许的大小上限"
+            "too-large", "too-many-versions" ->
+                "同步包太大了（超过大小/版本数上限）。可以停用同步后重新新建空间来清掉旧版本历史；本机待办不会丢"
             "corrupt-compressed" -> "同步包内容坏了（解压失败）"
             "trailing-bytes", "bad-order" -> "同步包数据乱序或有重复，已拒绝"
             "bad-title", "bad-start", "bad-duration", "bad-note", "bad-repeat", "bad-tombstone",
@@ -327,7 +573,28 @@ class SyncEngine(context: Context) {
             "bad-space" -> "空间号不对"
             "already-enabled" -> "这个手机已经开启同步了，先停用再换新空间"
             "not-enabled" -> "同步还没开启"
+            "preview-stale" -> "预览之后本机数据又变了，这次没有导入；请重新选一次同步包预览后再确认"
+            "conflict-pending" -> "这条待办有同步冲突还没选，先用「跨设备同步 → 处理冲突」选一个版本"
+            "invalid-content" -> "这条待办的数据不合法，同步版本没写成（本机账本已回滚）"
+            "version-write-failed", "version-read-failed" -> "同步版本写入失败（本机账本已回滚，请重试）"
+            "sync-not-ready" -> "同步还没准备好（缺设备号），请停用后重新新建 / 加入同步空间"
+            "bad-choice" -> "选中的版本已经不在当前冲突里，请返回后重新选"
             else -> "同步包验证失败（$code），没有改动本机数据"
+        }
+    }
+}
+
+/** 打开 App / 回首页时在后台触发幂等恢复（不阻塞主线程）。 */
+object SyncRecovery {
+    fun schedule(context: Context) {
+        val app = context.applicationContext
+        if (!SyncPrefs.isEnabled(app)) return
+        SyncOps.run {
+            try {
+                SyncEngine(app).recoverAll()
+            } catch (e: Exception) {
+                Log.w("SyncRecovery", "recover failed: ${e.javaClass.simpleName}")
+            }
         }
     }
 }
