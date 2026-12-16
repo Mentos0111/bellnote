@@ -1,0 +1,137 @@
+package com.bellnote.sync
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import com.bellnote.data.TodoStore
+
+/**
+ * sync_versions 表的读写（与 todos 在同一个 SQLite 库里，共用 TodoStore 的连接与事务）。
+ * 这个表是「同步暂存表」：停用同步时清空它，账本 todos 和日历不受影响。
+ */
+internal object SyncDb {
+    private const val TABLE = SyncSchema.TABLE
+
+    fun loadAll(db: SQLiteDatabase): List<SyncVersion> {
+        val out = ArrayList<SyncVersion>()
+        db.rawQuery("SELECT * FROM $TABLE", null).use { c -> readAll(c, out) }
+        out.sortWith(compareBy({ it.todoId }, { it.deviceId }, { it.seq }))
+        return out
+    }
+
+    fun loadForTodo(db: SQLiteDatabase, todoId: String): List<SyncVersion> {
+        val out = ArrayList<SyncVersion>()
+        db.rawQuery("SELECT * FROM $TABLE WHERE ${SyncSchema.COL_TODO_ID} = ?", arrayOf(todoId)).use { c ->
+            readAll(c, out)
+        }
+        out.sortWith(compareBy({ it.deviceId }, { it.seq }))
+        return out
+    }
+
+    private fun readAll(c: android.database.Cursor, out: MutableList<SyncVersion>) {
+        while (c.moveToNext()) {
+            try {
+                val vector = VectorCodec.decode(c.getString(c.getColumnIndexOrThrow(SyncSchema.COL_VECTOR)))
+                val content = TodoContent(
+                    title = c.getString(c.getColumnIndexOrThrow(SyncSchema.COL_TITLE)) ?: "",
+                    startMillis = c.getLong(c.getColumnIndexOrThrow(SyncSchema.COL_START)),
+                    durationMinutes = c.getInt(c.getColumnIndexOrThrow(SyncSchema.COL_DURATION)),
+                    note = if (c.isNull(c.getColumnIndexOrThrow(SyncSchema.COL_NOTE))) null
+                    else c.getString(c.getColumnIndexOrThrow(SyncSchema.COL_NOTE)),
+                    repeat = c.getString(c.getColumnIndexOrThrow(SyncSchema.COL_REPEAT)) ?: "NONE",
+                    present = c.getInt(c.getColumnIndexOrThrow(SyncSchema.COL_PRESENT)) == 1
+                )
+                out.add(
+                    SyncVersion(
+                        todoId = c.getString(c.getColumnIndexOrThrow(SyncSchema.COL_TODO_ID)),
+                        deviceId = c.getString(c.getColumnIndexOrThrow(SyncSchema.COL_DEVICE_ID)),
+                        seq = c.getLong(c.getColumnIndexOrThrow(SyncSchema.COL_SEQ)),
+                        vector = vector,
+                        content = content
+                    )
+                )
+            } catch (e: Exception) {
+                // 单行坏了不阻止读其它行（不打印内容）
+            }
+        }
+    }
+
+    fun insert(db: SQLiteDatabase, v: SyncVersion) {
+        val values = ContentValues().apply {
+            put(SyncSchema.COL_TODO_ID, v.todoId)
+            put(SyncSchema.COL_DEVICE_ID, v.deviceId)
+            put(SyncSchema.COL_SEQ, v.seq)
+            put(SyncSchema.COL_VECTOR, VectorCodec.encode(v.vector))
+            put(SyncSchema.COL_PRESENT, if (v.content.present) 1 else 0)
+            put(SyncSchema.COL_TITLE, v.content.title)
+            put(SyncSchema.COL_START, v.content.startMillis)
+            put(SyncSchema.COL_DURATION, v.content.durationMinutes)
+            put(SyncSchema.COL_NOTE, v.content.note)
+            put(SyncSchema.COL_REPEAT, v.content.repeat)
+        }
+        db.insertOrThrow(TABLE, null, values)
+    }
+
+    fun replaceAll(db: SQLiteDatabase, versions: List<SyncVersion>) {
+        db.delete(TABLE, null, null)
+        for (v in versions) insert(db, v)
+    }
+
+    fun count(db: SQLiteDatabase): Int =
+        db.rawQuery("SELECT COUNT(*) FROM $TABLE", null).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+
+    /** 本设备已经用过的最大序号（保证全局单调、不撞号）。 */
+    fun maxDeviceSeq(db: SQLiteDatabase, deviceId: String): Long =
+        db.rawQuery(
+            "SELECT MAX(${SyncSchema.COL_SEQ}) FROM $TABLE WHERE ${SyncSchema.COL_DEVICE_ID} = ?",
+            arrayOf(deviceId)
+        ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L }
+
+    fun clear(db: SQLiteDatabase) {
+        db.delete(TABLE, null, null)
+    }
+}
+
+/** Android 侧的版本持久化入口（使用 TodoStore 的库文件）。 */
+class SyncRepository(context: Context) {
+    private val store = TodoStore(context)
+
+    fun database(): SQLiteDatabase = store.syncWritableDatabase()
+
+    fun loadVersions(): List<SyncVersion> = SyncDb.loadAll(database())
+
+    /** 用一份完整、已验证的版本集合原子替换暂存表。 */
+    fun replaceVersions(versions: List<SyncVersion>) {
+        val db = database()
+        db.beginTransaction()
+        try {
+            SyncDb.replaceAll(db, versions)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun versionCount(): Int = SyncDb.count(database())
+
+    fun clearVersions() {
+        val db = database()
+        db.beginTransaction()
+        try {
+            SyncDb.clear(db)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** 首次加入空间：把本机账本行的 sync_id 换成对方的待办号（同时版本号也重映射）。 */
+    fun relinkLedger(db: SQLiteDatabase, from: String, to: String) {
+        db.update(
+            "todos",
+            ContentValues().apply { put("sync_id", to) },
+            "sync_id = ?",
+            arrayOf(from)
+        )
+    }
+}

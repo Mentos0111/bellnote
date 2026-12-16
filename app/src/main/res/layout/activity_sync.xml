@@ -1,0 +1,164 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/syncScroll"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="?attr/bnWindowBg">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingLeft="20dp"
+        android:paddingRight="20dp"
+        android:paddingTop="10dp"
+        android:paddingBottom="28dp">
+
+        <TextView
+            android:id="@+id/tvSyncIntro"
+            style="@style/HintText"
+            android:layout_marginTop="6dp"
+            android:text="默认关闭。开启后只同步 Bellnote 自己的待办账本：标题、开始时间、时长、备注、重复规则、是否删除。不同步本机 eventId、日历账号、设置、AI Key、ntfy 收件设置和日志。" />
+
+        <!-- 未开启 -->
+        <LinearLayout
+            android:id="@+id/groupDisabled"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <TextView
+                style="@style/FormLabel"
+                android:text="ntfy 服务器地址（本卡只保存配置，不会联网）" />
+
+            <EditText
+                android:id="@+id/etServer"
+                style="@style/FormInput"
+                android:hint="https://ntfy.sh"
+                android:inputType="textUri"
+                android:singleLine="true" />
+
+            <Button
+                android:id="@+id/btnCreateSpace"
+                style="@style/BtnPrimary"
+                android:layout_marginTop="14dp"
+                android:text="新建同步空间" />
+
+            <Button
+                android:id="@+id/btnJoinSpace"
+                style="@style/BtnTonal"
+                android:layout_marginTop="10dp"
+                android:text="加入同步空间" />
+
+            <TextView
+                style="@style/HintText"
+                android:layout_marginTop="10dp"
+                android:text="新建：用 SecureRandom 生成 256 位随机钥匙、随机空间号和一个专用的随机 ntfy 主题。加入：粘贴对方当面给的配对码（BNSYNC1. 开头）。创建和加入都可以完全断网完成；本卡不会向同步主题发请求。" />
+        </LinearLayout>
+
+        <!-- 已开启 -->
+        <LinearLayout
+            android:id="@+id/groupEnabled"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                style="@style/SectionLabel"
+                android:text="只在本机" />
+
+            <TextView
+                android:id="@+id/tvSyncState"
+                style="@style/HintText" />
+
+            <TextView
+                android:id="@+id/tvLastSync"
+                style="@style/HintText"
+                android:layout_marginTop="6dp" />
+
+            <TextView
+                android:id="@+id/tvConflictCount"
+                style="@style/HintText"
+                android:layout_marginTop="6dp" />
+
+            <Button
+                android:id="@+id/btnConflicts"
+                style="@style/BtnTonal"
+                android:layout_marginTop="10dp"
+                android:text="处理冲突" />
+
+            <TextView
+                style="@style/SectionLabel"
+                android:text="配对码（就是钥匙）" />
+
+            <TextView
+                android:id="@+id/tvPairCode"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_card"
+                android:fontFamily="monospace"
+                android:lineSpacingExtra="3dp"
+                android:padding="14dp"
+                android:textColor="?attr/bnTextPrimary"
+                android:textIsSelectable="true"
+                android:textSize="12sp" />
+
+            <TextView
+                style="@style/HintText"
+                android:layout_marginTop="6dp"
+                android:text="配对码就是钥匙：只当面给信任的设备，不要发群里；谁拿到它就能解开同步包。丢了就停用同步后新建同步空间。" />
+
+            <Button
+                android:id="@+id/btnCopyCode"
+                style="@style/BtnTonal"
+                android:layout_marginTop="10dp"
+                android:text="复制配对码" />
+
+            <Button
+                android:id="@+id/btnShareCode"
+                style="@style/BtnTonal"
+                android:layout_marginTop="10dp"
+                android:text="分享配对码" />
+
+            <TextView
+                style="@style/SectionLabel"
+                android:text="离线同步包" />
+
+            <Button
+                android:id="@+id/btnExportPackage"
+                style="@style/BtnTonal"
+                android:text="导出同步包（.bnsync）" />
+
+            <Button
+                android:id="@+id/btnImportPackage"
+                style="@style/BtnTonal"
+                android:layout_marginTop="10dp"
+                android:text="导入同步包（.bnsync）" />
+
+            <TextView
+                style="@style/HintText"
+                android:layout_marginTop="8dp"
+                android:text="同步包是压缩后加密的版本快照，要用这把钥匙打开；导入前会先显示「新增 / 修改 / 删除 / 冲突」预览，确认后才动账本和日历。导入同一个包两次不会重复新增。" />
+
+            <TextView
+                style="@style/SectionLabel"
+                android:text="停用" />
+
+            <Button
+                android:id="@+id/btnDisableSync"
+                style="@style/BtnDanger"
+                android:text="停用同步" />
+
+            <TextView
+                style="@style/HintText"
+                android:layout_marginTop="4dp"
+                android:text="停用只清这台手机上的同步配置、钥匙、同步版本与冲突暂存；本机待办和日历不动。" />
+        </LinearLayout>
+
+        <TextView
+            style="@style/HintText"
+            android:layout_marginTop="16dp"
+            android:text="隐私：本版只做离线包，不联网。下一版才会经你配置的 ntfy 服务器传送加密后的同步包——服务器只能看到随机主题和密文。它不是云端长期备份。" />
+    </LinearLayout>
+</ScrollView>

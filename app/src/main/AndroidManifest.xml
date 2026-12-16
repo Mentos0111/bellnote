@@ -215,6 +215,18 @@
             android:parentActivityName=".ui.SettingsActivity" />
 
         <activity
+            android:name=".ui.SyncActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:parentActivityName=".ui.SettingsActivity" />
+
+        <activity
+            android:name=".ui.SyncConflictActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:parentActivityName=".ui.SyncActivity" />
+
+        <activity
             android:name=".ui.CloudModelActivity"
             android:exported="false"
             android:launchMode="singleTop"

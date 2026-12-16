@@ -124,6 +124,9 @@ class SettingsActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnImportConfigCode).setOnClickListener {
             startActivity(ConfigCodeActivity.intentFor(this, ConfigCodeActivity.MODE_IMPORT))
         }
+        findViewById<Button>(R.id.btnOpenSync).setOnClickListener {
+            startActivity(Intent(this, SyncActivity::class.java))
+        }
         findViewById<Button>(R.id.btnCrashLog).setOnClickListener { showCrashLog() }
         findViewById<Button>(R.id.btnFeedback).setOnClickListener {
             startActivity(Intent(this, FeedbackActivity::class.java))
@@ -500,6 +503,7 @@ class SettingsActivity : AppCompatActivity() {
         }
         renderNtfyEntry()
         renderEngineCards()
+        renderSyncEntry()
     }
 
 
@@ -513,6 +517,7 @@ class SettingsActivity : AppCompatActivity() {
         bindSection(R.id.headInput, R.id.groupInput, R.id.arrowInput)
         bindSection(R.id.headCalendar, R.id.groupCalendar, R.id.arrowCalendar)
         bindSection(R.id.headBackup, R.id.groupBackup, R.id.arrowBackup)
+        bindSection(R.id.headSync, R.id.groupSync, R.id.arrowSync)
         bindSection(R.id.headAppearance, R.id.groupAppearance, R.id.arrowAppearance)
         bindSection(R.id.headVersion, R.id.groupVersion, R.id.arrowVersion)
         bindSection(R.id.headDiagnostics, R.id.groupDiagnostics, R.id.arrowDiagnostics)
@@ -585,6 +590,16 @@ class SettingsActivity : AppCompatActivity() {
                 .setMessage(message)
                 .setPositiveButton("知道了", null)
                 .show()
+        }
+    }
+
+    /** 设置页的跨设备同步状态摘要（默认关闭，或已开启 + 冲突数）。 */
+    private fun renderSyncEntry() {
+        val line = findViewById<TextView>(R.id.tvSyncSummary)
+        line.text = try {
+            com.bellnote.sync.SyncEngine.summaryText(this)
+        } catch (e: Exception) {
+            "未开启（默认关闭）。只同步 Bellnote 自己的待办账本。"
         }
     }
 

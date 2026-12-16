@@ -1,0 +1,337 @@
+package com.bellnote.sync
+
+/**
+ * 因果合并数学（纯 JVM）。
+ *
+ * 规则只有三条：
+ * 1. 每个版本是一条「整条记录」的因果事件：设备号 + 序号 + 版本向量。
+ * 2. 同一待办下，向量覆盖（component-wise ≥）别人的版本把旧版本盖住；互相都不覆盖 = 并发。
+ * 3. 并发的 head 内容相同 → 没有歧义（来源不参与比较）；内容不同 → 冲突，一个都不丢。
+ *    冲突未选之前，本机账本停在所有 head 的共同祖先（没有共同祖先就不显示），绝不猜一方。
+ * 4. 用户选定后产生一个向量覆盖所有旧分支的新版本；之后再合并自然收敛。
+ *
+ * 决定因果关系只看版本向量，不看手机时钟。
+ */
+object VersionMath {
+
+    fun covers(a: Map<String, Long>, b: Map<String, Long>): Boolean {
+        for ((k, v) in b) {
+            if ((a[k] ?: 0L) < v) return false
+        }
+        return true
+    }
+
+    fun join(a: Map<String, Long>, b: Map<String, Long>): Map<String, Long> {
+        val out = LinkedHashMap<String, Long>(a)
+        for ((k, v) in b) {
+            val old = out[k] ?: 0L
+            if (v > old) out[k] = v
+        }
+        return out
+    }
+
+    fun joinAll(vectors: List<Map<String, Long>>): Map<String, Long> {
+        var out = LinkedHashMap<String, Long>()
+        for (v in vectors) out = LinkedHashMap(join(out, v))
+        return out
+    }
+
+    /** 新版本自己的向量：所有已知版本的并集，再把自己的序号写进去。 */
+    fun extendVector(versions: List<SyncVersion>, deviceId: String, seq: Long): Map<String, Long> {
+        val out = LinkedHashMap(joinAll(versions.map { it.vector }))
+        val old = out[deviceId] ?: 0L
+        out[deviceId] = maxOf(old, seq)
+        return out
+    }
+
+    /** 陈旧的版本、被删除的版本都不会复活：旧向量不会覆盖新向量。 */
+    fun supersedes(candidate: SyncVersion, existing: SyncVersion): Boolean =
+        candidate.key != existing.key && candidate.vector != existing.vector &&
+            covers(candidate.vector, existing.vector)
+}
+
+/**
+ * 合并时的账本视图：按待办号保存所有版本。
+ * 不变式：key（deviceId:seq）全局唯一，重复的同 key 同内容视为幂等，同 key 不同内容直接拒绝。
+ */
+class SyncLedger(initial: Collection<SyncVersion> = emptyList()) {
+
+    private val versions = LinkedHashMap<String, SyncVersion>()
+
+    init {
+        for (v in initial) add(v)
+    }
+
+    fun add(version: SyncVersion): Boolean {
+        SyncValidate.version(version)?.let { throw SyncFormatException(it, "invalid version: $it") }
+        val existing = versions[version.key]
+        if (existing != null) {
+            if (existing == version) return false
+            throw SyncFormatException("version-collision", "same device/seq with different payload")
+        }
+        versions[version.key] = version
+        return true
+    }
+
+    fun addAll(incoming: Collection<SyncVersion>): Int {
+        var added = 0
+        for (v in incoming) if (add(v)) added++
+        return added
+    }
+
+    fun all(): List<SyncVersion> =
+        versions.values.sortedWith(compareBy({ it.todoId }, { it.deviceId }, { it.seq }))
+
+    fun versionsOf(todoId: String): List<SyncVersion> =
+        versions.values.filter { it.todoId == todoId }
+            .sortedWith(compareBy({ it.deviceId }, { it.seq }))
+
+    fun todoIds(): List<String> = versions.values.map { it.todoId }.distinct().sorted()
+
+    /** 没被任何别的版本覆盖（且向量不同）的版本 = 并发分支的 head。 */
+    fun headsOf(todoId: String): List<SyncVersion> {
+        val vs = versionsOf(todoId)
+        return vs.filter { a ->
+            vs.none { b -> VersionMath.supersedes(b, a) }
+        }
+    }
+
+    fun heads(): Map<String, List<SyncVersion>> =
+        todoIds().associateWith { headsOf(it) }
+
+    /**
+     * 共同祖先：被所有 head 覆盖、自己不是 head 的版本里，向量权重最大的那个（并列时按 key 确定性选）。
+     * 没有共同祖先时返回 null —— 此时冲突未选前材料化为「不存在」，不猜。
+     */
+    fun commonBase(todoId: String, heads: List<SyncVersion> = headsOf(todoId)): SyncVersion? {
+        if (heads.size <= 1) return null
+        val headKeys = heads.map { it.key }.toSet()
+        var best: SyncVersion? = null
+        var bestWeight = -1L
+        for (v in versionsOf(todoId)) {
+            if (v.key in headKeys) continue
+            if (!heads.all { VersionMath.covers(it.vector, v.vector) }) continue
+            val weight = v.vector.values.sum()
+            if (weight > bestWeight || (weight == bestWeight && best != null && v.key < best.key)) {
+                best = v
+                bestWeight = weight
+            }
+        }
+        return best
+    }
+
+    fun outcome(todoId: String): TodoOutcome {
+        val heads = headsOf(todoId)
+        if (heads.isEmpty()) return TodoOutcome(todoId, emptyList(), null, false, null)
+        val distinct = heads.map { it.content.normalized() }.distinct()
+        if (distinct.size == 1) {
+            val content = distinct[0]
+            return TodoOutcome(
+                todoId = todoId,
+                heads = heads,
+                content = if (content.present) content else null,
+                conflict = false,
+                base = null
+            )
+        }
+        val base = commonBase(todoId, heads)
+        return TodoOutcome(
+            todoId = todoId,
+            heads = heads,
+            content = base?.content?.normalized()?.takeIf { it.present },
+            conflict = true,
+            base = base?.content?.normalized()
+        )
+    }
+
+    fun outcomes(): List<TodoOutcome> = todoIds().map { outcome(it) }
+
+    fun conflicts(): List<TodoOutcome> = outcomes().filter { it.conflict }
+
+    /** 把一组版本放进账本（返回新账本；原账本不动）。 */
+    fun merged(incoming: Collection<SyncVersion>): SyncLedger {
+        val copies = all() + incoming
+        return SyncLedger(copies)
+    }
+
+    /** 换 todoId（首次加入空间时把本机同一件事认到对方编号下）。 */
+    fun rekey(from: String, to: String): SyncLedger {
+        if (from == to) return this
+        val copies = all().map { if (it.todoId == from) it.withTodoId(to) else it }
+        return SyncLedger(copies)
+    }
+
+    /** 用户选定了某个 head：生成覆盖所有旧分支的新版本并加入账本。 */
+    fun resolve(todoId: String, chosenKey: String, deviceId: String, seq: Long): SyncVersion {
+        val outcome = outcome(todoId)
+        require(outcome.conflict) { "todo is not in conflict" }
+        val chosen = outcome.heads.firstOrNull { it.key == chosenKey }
+            ?: throw SyncFormatException("bad-choice", "chosen version is not a current head")
+        val version = SyncVersion(
+            todoId = todoId,
+            deviceId = deviceId,
+            seq = seq,
+            vector = VersionMath.extendVector(versionsOf(todoId), deviceId, seq),
+            content = chosen.content.normalized()
+        )
+        add(version)
+        return version
+    }
+
+    /** 本地新增/修改/删除：生成一条覆盖当前所有 head 的新版本。 */
+    fun localVersion(todoId: String, content: TodoContent, deviceId: String, seq: Long): SyncVersion {
+        val version = SyncVersion(
+            todoId = todoId,
+            deviceId = deviceId,
+            seq = seq,
+            vector = VersionMath.extendVector(versionsOf(todoId), deviceId, seq),
+            content = content.normalized()
+        )
+        add(version)
+        return version
+    }
+}
+
+/**
+ * 一个待办号合并后的结论。
+ * - [content]：现在本机账本应呈现的内容（null = 不应存在）；
+ * - [conflict]：并发 head 内容不同、还没人选；
+ * - [base]：冲突时所有 head 的共同祖先（可能为 null 或墓碑）。
+ */
+data class TodoOutcome(
+    val todoId: String,
+    val heads: List<SyncVersion>,
+    val content: TodoContent?,
+    val conflict: Boolean,
+    val base: TodoContent?
+)
+
+/** 账本层的增改删计数；预览与真正应用共用同一份计算结果。 */
+data class ImportDiff(
+    val added: Int,
+    val changed: Int,
+    val deleted: Int,
+    val conflicts: Int,
+    val conflictIds: List<String> = emptyList()
+)
+
+object LedgerDiff {
+    /**
+     * @param before 当前本机「还在的」待办：todoId → 规范化内容（present=true）
+     * @param after 合并后的 outcomes
+     */
+    fun diff(before: Map<String, TodoContent>, after: List<TodoOutcome>): ImportDiff {
+        val afterById = after.associateBy { it.todoId }
+        val ids = LinkedHashSet<String>()
+        ids.addAll(before.keys)
+        ids.addAll(afterById.keys)
+        var added = 0
+        var changed = 0
+        var deleted = 0
+        for (id in ids) {
+            val b = before[id]?.normalized()?.takeIf { it.present }
+            val a = afterById[id]?.content?.normalized()?.takeIf { it.present }
+            when {
+                b == null && a != null -> added++
+                b != null && a == null -> deleted++
+                b != null && a != null && b != a -> changed++
+            }
+        }
+        val conflicts = after.filter { it.conflict }
+        return ImportDiff(added, changed, deleted, conflicts.size, conflicts.map { it.todoId })
+    }
+}
+
+/** 一次导入的完整计划：先算好，给用户预览；确认后原样应用。 */
+data class ImportPlan(
+    /** 当前本机还在的待办（已按 rekey 映射到合并后的 todoId） */
+    val before: Map<String, TodoContent>,
+    val outcomes: List<TodoOutcome>,
+    val diff: ImportDiff,
+    /** 本机旧 todoId → 采用的对方 todoId（只按「标题 + 开始时间」精确相同匹配） */
+    val rekeys: Map<String, String>,
+    /** 合并后应当落盘的完整版本集合 */
+    val mergedVersions: List<SyncVersion>
+)
+
+/**
+ * 导入计划器（纯 JVM）：
+ *  - 先把本机「第一次见面」的待办按现有去重口径接到对方同一编号下；
+ *    「标题（去首尾空白）+ 开始时间完全相等」才认同一件事，不做模糊相似；
+ *  - 再合并全部版本，材料化、算增改删与冲突数。
+ */
+object ImportPlanner {
+
+    /** 现有账本 / 日历的去重口径：标题去首尾空白、开始时间精确相等。 */
+    fun dedupeKey(content: TodoContent): String =
+        content.title.trim() + "\u0000" + content.startMillis
+
+    fun plan(
+        localVersions: Collection<SyncVersion>,
+        localActive: List<Pair<String, TodoContent>>,
+        incoming: Collection<SyncVersion>,
+        deviceId: String
+    ): ImportPlan {
+        SyncValidate.versions(localVersions.toList())?.let { throw SyncFormatException(it) }
+        SyncValidate.versions(incoming.toList())?.let { throw SyncFormatException(it) }
+
+        val local = SyncLedger(localVersions)
+        val remote = SyncLedger(incoming)
+
+        // 本机「从未与别人合过」的待办：全部版本都是本机设备产生的。
+        val localSolo = LinkedHashMap<String, String>() // dedupeKey -> todoId
+        val localSoloDuplicates = HashSet<String>()
+        for (id in local.todoIds()) {
+            val vs = local.versionsOf(id)
+            if (vs.any { it.deviceId != deviceId }) continue
+            val o = local.outcome(id)
+            if (o.conflict || o.content == null) continue
+            val key = dedupeKey(o.content)
+            if (localSolo.containsKey(key)) localSoloDuplicates.add(key) else localSolo[key] = id
+        }
+        for (key in localSoloDuplicates) localSolo.remove(key)
+
+        // 对方包里、不含本机版本的待办。
+        val remoteCandidates = LinkedHashMap<String, MutableList<String>>() // dedupeKey -> todoIds
+        for (id in remote.todoIds()) {
+            val vs = remote.versionsOf(id)
+            if (vs.any { it.deviceId == deviceId }) continue
+            val o = remote.outcome(id)
+            if (o.conflict || o.content == null) continue
+            remoteCandidates.getOrPut(dedupeKey(o.content)) { ArrayList() }.add(id)
+        }
+
+        val rekeys = LinkedHashMap<String, String>()
+        val usedTargets = HashSet<String>()
+        for ((key, localId) in localSolo) {
+            val matches = remoteCandidates[key] ?: continue
+            if (matches.size != 1) continue
+            val target = matches[0]
+            if (!usedTargets.add(target)) continue
+            rekeys[localId] = target
+        }
+
+        // 重新编号后合并（all() 已按 todoId/deviceId/seq 排序，结果是确定的）。
+        val relabeled = local.all().map { v ->
+            val target = rekeys[v.todoId]
+            if (target != null) v.withTodoId(target) else v
+        }
+        val merged = SyncLedger(relabeled + incoming)
+        val outcomes = merged.outcomes()
+
+        // before：当前本机还在的待办；映射到 rekey 后的编号。
+        val before = LinkedHashMap<String, TodoContent>()
+        for ((syncId, content) in localActive) {
+            val mapped = rekeys[syncId] ?: syncId
+            before[mapped] = content.normalized()
+        }
+
+        return ImportPlan(
+            before = before,
+            outcomes = outcomes,
+            diff = LedgerDiff.diff(before, outcomes),
+            rekeys = rekeys,
+            mergedVersions = merged.all()
+        )
+    }
+}

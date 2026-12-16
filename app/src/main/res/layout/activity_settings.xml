@@ -491,6 +491,49 @@
                 android:text="配置码只带配色主题和 ntfy 主题，方便把手机借给家人朋友用；不含 API Key，也不含待办。" />
         </LinearLayout>
 
+        <!-- ================= 跨设备同步 ================= -->
+        <LinearLayout
+            android:id="@+id/headSync"
+            style="@style/SettingsGroupHead">
+
+            <TextView
+                style="@style/SectionLabel"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="0dp"
+                android:layout_marginBottom="0dp"
+                android:layout_weight="1"
+                android:text="跨设备同步" />
+
+            <ImageView
+                android:id="@+id/arrowSync"
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:contentDescription="展开或收起"
+                android:src="@drawable/ic_chevron_right"
+                android:tint="?attr/bnTextSecondary" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/groupSync"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/tvSyncSummary"
+                style="@style/HintText"
+                android:layout_marginTop="8dp"
+                android:text="未开启（默认关闭）。只同步 Bellnote 自己的待办账本。" />
+
+            <Button
+                android:id="@+id/btnOpenSync"
+                style="@style/BtnTonal"
+                android:layout_marginTop="10dp"
+                android:text="打开跨设备同步" />
+        </LinearLayout>
+
         <!-- ================= 外观 ================= -->
         <LinearLayout
             android:id="@+id/headAppearance"
