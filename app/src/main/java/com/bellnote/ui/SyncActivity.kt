@@ -32,7 +32,7 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * 跨设备同步页（本卡：共同底座 + 离线同步包；不联网）。
+ * 跨设备同步页（联网中转 + 离线同步包）。
  * 沿用设置页的主题/按钮/字体/间距，不改首页视觉。
  *
  * M4：数据库 / 日历 / 加密等重活全部丢给 SyncOps（单一后台线程 + 串行）；
@@ -42,6 +42,7 @@ class SyncActivity : AppCompatActivity() {
 
     private lateinit var engine: SyncEngine
     private var busy = false
+    private var syncing = false
     private var status: SyncEngine.Status? = null
     private var pairCode: String? = null
 
@@ -78,6 +79,7 @@ class SyncActivity : AppCompatActivity() {
             openDocument.launch(arrayOf("*/*"))
         }
         findViewById<Button>(R.id.btnDisableSync).setOnClickListener { confirmDisable() }
+        findViewById<Button>(R.id.btnSyncNow).setOnClickListener { startNetSync() }
     }
 
     override fun onResume() {
@@ -126,17 +128,35 @@ class SyncActivity : AppCompatActivity() {
         findViewById<View>(R.id.groupEnabled).visibility = if (st.enabled) View.VISIBLE else View.GONE
         if (!st.enabled) return
         findViewById<TextView>(R.id.tvSyncState).text = buildString {
-            append("已开启 · 只在本机保存配置，本版不联网（ntfy 联网在下一版）")
+            append("联网同步已开启 · 端到端加密，经 ntfy 专用主题中转")
             append("\n空间号：").append(st.spaceId.take(8)).append("…")
             append("\n服务器：").append(st.server)
             append("\n同步版本：").append(st.versionCount).append(" 个")
         }
         val last = findViewById<TextView>(R.id.tvLastSync)
         last.text = if (st.lastResult.isBlank()) {
-            "上次同步：还没有（本卡只支持手动导入 / 导出离线包）"
+            "上次操作：还没有"
         } else {
-            "上次同步：${formatTime(st.lastResultAt)} ${st.lastResult}"
+            "上次操作：${formatTime(st.lastResultAt)} ${st.lastResult}"
         }
+        val net = findViewById<TextView>(R.id.tvNetStatus)
+        val sb = StringBuilder()
+        if (syncing) sb.append("正在联网同步…")
+        if (!syncing && st.lastNetError.isNotBlank()) {
+            sb.append("上次联网同步失败：").append(com.bellnote.sync.SyncNetErrors.describe(st.lastNetError))
+            if (st.lastNetErrorAt > 0) sb.append("（${formatTime(st.lastNetErrorAt)}）")
+        }
+        if (st.lastNetSuccessAt > 0) {
+            if (sb.isNotEmpty()) sb.append('\n')
+            sb.append("上次成功：").append(formatTime(st.lastNetSuccessAt)).append(' ').append(st.lastNetSummary)
+        }
+        if (sb.isEmpty()) sb.append("联网同步已开启：打开 App / 本地保存后会自动同步，也可以点「立即同步」。")
+        sb.append("\n只在你触发时经 ntfy 短期中转端到端加密的账本快照；不是云端长期备份。")
+        net.text = sb.toString()
+        val syncBtn = findViewById<Button>(R.id.btnSyncNow)
+        syncBtn.isEnabled = !syncing
+        syncBtn.alpha = if (syncing) 0.45f else 1f
+        syncBtn.text = if (syncing) "正在同步…" else "立即同步"
         val conflict = findViewById<TextView>(R.id.tvConflictCount)
         conflict.text = if (st.conflictCount > 0) {
             "冲突待处理：${st.conflictCount} 条（未选之前不猜，也不丢任何一份）"
@@ -171,6 +191,39 @@ class SyncActivity : AppCompatActivity() {
         val warning = findViewById<TextView>(R.id.tvSyncWarning)
         warning.visibility = if (warnings.isEmpty()) View.GONE else View.VISIBLE
         warning.text = warnings.joinToString("\n")
+    }
+
+    // ---------------- 立即同步（联网中转，手动入口） ----------------
+
+    private fun startNetSync() {
+        if (syncing) return
+        if (status?.enabled != true) {
+            toast("同步还没开启")
+            return
+        }
+        syncing = true
+        render()
+        SyncOps.run {
+            val result: SyncEngine.NetSyncResult? = try {
+                engine.syncNow()
+            } catch (e: Exception) {
+                null
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                syncing = false
+                if (result == null) {
+                    toast("同步失败：内部错误（本机数据没动）")
+                } else if (result.ok) {
+                    toast(
+                        "同步完成：新增 ${result.added} / 修改 ${result.changed} / 删除 ${result.deleted} / 冲突 ${result.conflicts}"
+                    )
+                } else {
+                    toast("同步失败：" + com.bellnote.sync.SyncNetErrors.describe(result.error))
+                }
+                reloadOnBackground()
+            }
+        }
     }
 
     // ---------------- 新建 / 加入 ----------------
@@ -209,11 +262,12 @@ class SyncActivity : AppCompatActivity() {
 
     private fun showCreatedDialog() {
         AlertDialog.Builder(this)
-            .setTitle("已新建同步空间（离线，未联网）")
+            .setTitle("已新建同步空间")
             .setMessage(
                 "配对码已经生成在本页——它就是钥匙，只当面给信任的设备，不要发群里。\n\n" +
-                    "下一步：点「导出同步包」，用系统文件管理器或分享面板传给另一台设备；" +
-                    "对方粘贴配对码「加入同步空间」后再导入这个包。"
+                    "下一步：另一台设备粘贴配对码「加入同步空间」。两台都开着 App 时会经 ntfy 自动加密同步，" +
+                    "也可以点「立即同步」。没网时仍可点「导出同步包」，用系统文件管理器或分享面板传给另一台，" +
+                    "对方加入后再导入这个包。"
             )
             .setPositiveButton("复制配对码") { _, _ -> copyCode() }
             .setNegativeButton("知道了", null)
@@ -228,8 +282,9 @@ class SyncActivity : AppCompatActivity() {
             minLines = 3
         }
         val hint = TextView(this).apply {
-            text = "加入会把本机配置换成对方的空间（本机待办和日历先不动）。" +
-                "之后导入对方导出的同步包；本机已有的「同标题 + 同开始时间」待办会按同一件事合并。\n\n" +
+            text = "加入会开启同一个同步空间（本机待办和日历先不动）。" +
+                "之后打开 App / 保存后会自动经 ntfy 加密同步，也可点「立即同步」；没网时导入对方导出的同步包也能传。" +
+                "本机已有的「同标题 + 同开始时间」待办会按同一件事合并。\n\n" +
                 "配对码就是钥匙：只当面给信任的设备，不要发群里。"
             textSize = 12f
             setPadding(0, 0, 0, dp(8))
@@ -258,7 +313,7 @@ class SyncActivity : AppCompatActivity() {
                         busy = false
                         if (isFinishing || isDestroyed) return@runOnUiThread
                         dialog.dismiss()
-                        reloadOnBackground { toast("已加入同步空间（离线）。下一步：导入对方导出的同步包") }
+                        reloadOnBackground { toast("已加入同步空间。打开 App / 保存后会自动联网同步，也可点「立即同步」或导入离线包") }
                     }
                 } catch (e: SyncFormatException) {
                     runOnUiThread {

@@ -56,6 +56,8 @@ class App : Application() {
         // 同步底座幂等恢复（H4）：上次导入/冲突选定如果中途被打断（版本表换了、账本/日历没落完），
         // 打开 App 就在后台补齐；同步没开时直接返回，不多做任何事。
         SyncRecovery.schedule(this)
+        // 冷启动也算「打开 App」：同步开启时自动联网同步一次（后台执行器 / 单飞）
+        com.bellnote.sync.SyncAutoSync.request(this)
 
         // 换桌面图标会禁用旧的 activity-alias，正在用的任务会被系统收掉；
         // 所以等所有页面都退到后台再换，用户看不到这一下。

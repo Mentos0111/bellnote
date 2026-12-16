@@ -663,6 +663,8 @@ class MainActivity : AppCompatActivity() {
         refresh()
         // 同步的幂等恢复：打开 App / 回首页就补齐（H4），在后台线程里跑
         com.bellnote.sync.SyncRecovery.schedule(this)
+        // 打开 App / 回首页：同步已开启就自动联网同步一次（SyncAutoSync 单飞 + 并回一轮）
+        com.bellnote.sync.SyncAutoSync.request(this)
         runReconcileIfDue()
         runCatchUpIfDue()
     }

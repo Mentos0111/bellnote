@@ -29,7 +29,7 @@
 
             <TextView
                 style="@style/FormLabel"
-                android:text="ntfy 服务器地址（本卡只保存配置，不会联网）" />
+                android:text="ntfy 服务器地址（新建/加入后，只在打开 App、保存或点「立即同步」时加密中转）" />
 
             <EditText
                 android:id="@+id/etServer"
@@ -53,7 +53,7 @@
             <TextView
                 style="@style/HintText"
                 android:layout_marginTop="10dp"
-                android:text="新建：用 SecureRandom 生成 256 位随机钥匙、随机空间号和一个专用的随机 ntfy 主题。加入：粘贴对方当面给的配对码（BNSYNC1. 开头）。创建和加入都可以完全断网完成；本卡不会向同步主题发请求。" />
+                android:text="新建：随机生成 256 位钥匙、空间号和一个专用 ntfy 主题；加入：粘贴对方当面给的配对码（BNSYNC1. 开头）。配对可以不联网完成；加入后打开 App / 保存时自动同步，也可点「立即同步」或离线传同步包。" />
         </LinearLayout>
 
         <!-- 已开启 -->
@@ -66,7 +66,7 @@
 
             <TextView
                 style="@style/SectionLabel"
-                android:text="只在本机" />
+                android:text="同步状态" />
 
             <TextView
                 android:id="@+id/tvSyncState"
@@ -88,6 +88,18 @@
                 android:id="@+id/tvConflictCount"
                 style="@style/HintText"
                 android:layout_marginTop="6dp" />
+
+            <Button
+                android:id="@+id/btnSyncNow"
+                style="@style/BtnPrimary"
+                android:layout_marginTop="10dp"
+                android:text="立即同步" />
+
+            <TextView
+                android:id="@+id/tvNetStatus"
+                style="@style/HintText"
+                android:layout_marginTop="6dp"
+                android:text="联网同步已开启：打开 App / 本地保存后会自动同步，也可以点上面的「立即同步」。" />
 
             <Button
                 android:id="@+id/btnConflicts"
@@ -166,6 +178,6 @@
         <TextView
             style="@style/HintText"
             android:layout_marginTop="16dp"
-            android:text="隐私：本版只做离线包，不联网。下一版才会经你配置的 ntfy 服务器传送加密后的同步包——服务器只能看到随机主题和密文。它不是云端长期备份。" />
+            android:text="隐私：默认关闭。开启后只在你打开 App / 保存后自动触发或点「立即同步」时，把端到端加密的账本快照经你选的 ntfy 服务器短期中转（服务器只看到随机主题和密文，看不到标题、备注和钥匙）；它不是云端长期备份，设备都离线或清掉数据时无法找回。不会自动同步设置、AI Key、外部日历。离线同步包照旧可用。" />
     </LinearLayout>
 </ScrollView>

@@ -148,6 +148,7 @@ class TodoStore(context: Context) {
     /** 写日历成功后记一笔；同标题同时间视为同一条，重复推送不会变成两条。 */
     @Synchronized
     fun record(spec: TodoSpec, eventId: Long, source: String) = SyncGate.withLock<Unit> {
+        var wroteVersion = false
         try {
             val db = helper.writableDatabase
             val now = System.currentTimeMillis()
@@ -177,19 +178,21 @@ class TodoStore(context: Context) {
                 if (existing != null) {
                     db.update(TABLE, values, "$COL_ID = ?", arrayOf(existing.id.toString()))
                     val syncId = ensureSyncId(db, existing.id, existing.syncId)
-                    SyncLocalHook.onUpsert(appContext, db, syncId, content)
+                    wroteVersion = SyncLocalHook.onUpsert(appContext, db, syncId, content) || wroteVersion
                 } else {
                     values.put(COL_CREATED, now)
                     if (safeEventId <= 0) values.put(COL_EVENT_ID, -1L)
                     val syncId = SyncIds.newId()
                     values.put(COL_SYNC_ID, syncId)
                     val rowId = db.insert(TABLE, null, values)
-                    if (rowId > 0) SyncLocalHook.onUpsert(appContext, db, syncId, content)
+                    if (rowId > 0) wroteVersion = SyncLocalHook.onUpsert(appContext, db, syncId, content) || wroteVersion
                 }
                 db.setTransactionSuccessful()
             } finally {
                 db.endTransaction()
             }
+            // 只有本地写事务真的提交且生成了新版本，才自动请求一次联网同步（远端落库不回声）
+            if (wroteVersion) com.bellnote.sync.SyncAutoSync.request(appContext)
         } catch (e: SyncWriteRejectedException) {
             // 冲突未选 / 版本写失败：账本事务已回滚，把失败如实抛给调用处（H3 / M5）
             throw e
@@ -202,6 +205,7 @@ class TodoStore(context: Context) {
     @Synchronized
     fun updateByEventId(eventId: Long, spec: TodoSpec) = SyncGate.withLock<Unit> {
         if (eventId <= 0) return
+        var wroteVersion = false
         try {
             val db = helper.writableDatabase
             val content = TodoContent(
@@ -222,12 +226,13 @@ class TodoStore(context: Context) {
                 for (row in rows) {
                     if (row.status != STATUS_ACTIVE) continue
                     val syncId = ensureSyncId(db, row.id, row.syncId)
-                    SyncLocalHook.onUpsert(appContext, db, syncId, content)
+                    wroteVersion = SyncLocalHook.onUpsert(appContext, db, syncId, content) || wroteVersion
                 }
                 db.setTransactionSuccessful()
             } finally {
                 db.endTransaction()
             }
+            if (wroteVersion) com.bellnote.sync.SyncAutoSync.request(appContext)
         } catch (e: SyncWriteRejectedException) {
             throw e
         } catch (e: Exception) {
@@ -279,6 +284,7 @@ class TodoStore(context: Context) {
     fun markDeletedByIds(localIds: Collection<Long>) = SyncGate.withLock<Unit> {
         val ids = localIds.filter { it > 0 }
         if (ids.isEmpty()) return
+        var wroteVersion = false
         try {
             val db = helper.writableDatabase
             val args = ids.map { it.toString() }.toTypedArray()
@@ -293,12 +299,13 @@ class TodoStore(context: Context) {
                 db.update(TABLE, values, "$COL_ID IN ($placeholders)", args)
                 for (row in rows) {
                     val syncId = ensureSyncId(db, row.id, row.syncId)
-                    SyncLocalHook.onDelete(appContext, db, syncId, contentOf(row))
+                    wroteVersion = SyncLocalHook.onDelete(appContext, db, syncId, contentOf(row)) || wroteVersion
                 }
                 db.setTransactionSuccessful()
             } finally {
                 db.endTransaction()
             }
+            if (wroteVersion) com.bellnote.sync.SyncAutoSync.request(appContext)
         } catch (e: SyncWriteRejectedException) {
             throw e
         } catch (e: Exception) {
@@ -310,6 +317,7 @@ class TodoStore(context: Context) {
     fun markDeletedByEventIds(eventIds: Collection<Long>) = SyncGate.withLock<Unit> {
         val ids = eventIds.filter { it > 0 }
         if (ids.isEmpty()) return
+        var wroteVersion = false
         try {
             val db = helper.writableDatabase
             val args = ids.map { it.toString() }.toTypedArray()
@@ -329,12 +337,13 @@ class TodoStore(context: Context) {
                 )
                 for (row in rows) {
                     val syncId = ensureSyncId(db, row.id, row.syncId)
-                    SyncLocalHook.onDelete(appContext, db, syncId, contentOf(row))
+                    wroteVersion = SyncLocalHook.onDelete(appContext, db, syncId, contentOf(row)) || wroteVersion
                 }
                 db.setTransactionSuccessful()
             } finally {
                 db.endTransaction()
             }
+            if (wroteVersion) com.bellnote.sync.SyncAutoSync.request(appContext)
         } catch (e: SyncWriteRejectedException) {
             throw e
         } catch (e: Exception) {
@@ -354,6 +363,7 @@ class TodoStore(context: Context) {
     fun markDeletedByTitle(title: String, dayMillis: Long?, notAfterMillis: Long? = null) = SyncGate.withLock<Unit> {
         val wanted = title.trim()
         if (wanted.isEmpty()) return
+        var wroteVersion = false
         try {
             val db = helper.writableDatabase
             val args = mutableListOf(wanted)
@@ -379,12 +389,13 @@ class TodoStore(context: Context) {
                 db.update(TABLE, values, selection.toString(), args.toTypedArray())
                 for (row in rows) {
                     val syncId = ensureSyncId(db, row.id, row.syncId)
-                    SyncLocalHook.onDelete(appContext, db, syncId, contentOf(row))
+                    wroteVersion = SyncLocalHook.onDelete(appContext, db, syncId, contentOf(row)) || wroteVersion
                 }
                 db.setTransactionSuccessful()
             } finally {
                 db.endTransaction()
             }
+            if (wroteVersion) com.bellnote.sync.SyncAutoSync.request(appContext)
         } catch (e: SyncWriteRejectedException) {
             throw e
         } catch (e: Exception) {

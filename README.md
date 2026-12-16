@@ -65,17 +65,23 @@ default, and needs no account.
   for good — the app will not try to put it back.
 - **No duplicate events**: the same title + start time is never written twice, so ntfy retries or
   reconnects cannot pile up copies.
-- **Cross-device sync, off by default (this version: offline packages only)**: the sync foundation
-  keeps one whole-record version per local add / edit / delete, with a device sequence number and a
-  causal version vector. Concurrent edits are kept as conflicts (版本 A / 版本 B) until you pick one —
-  nothing is guessed or lost. Settings → 跨设备同步 can create a space (256-bit random key, space id
-  and a dedicated random ntfy topic — no request is sent to it yet) or join with a pair code, then
-  export / import a `.bnsync` package through the system file picker. Only Bellnote’s own todo ledger
-  is synced (title, start time, duration, note, repeat rule, presence); calendar account, eventId,
-  settings, AI keys, ntfy receive settings and logs never leave the phone. The package is a compressed
-  snapshot encrypted with AES-256-GCM using an HKDF-derived file key, and the import preview shows
-  added / changed / deleted / conflicts before anything is written. The pair code is the key: hand it
-  over in person only. It is not a cloud backup.
+- **Cross-device sync, off by default (end-to-end encrypted ntfy relay + offline packages)**: the
+  sync foundation keeps one whole-record version per local add / edit / delete, with a device sequence
+  number and a causal version vector. Concurrent edits are kept as conflicts (版本 A / 版本 B) until
+  you pick one — nothing is guessed or lost. Settings → 跨设备同步 can create a space (256-bit random
+  key, space id and a dedicated random ntfy topic) or join with a pair code. The encrypted snapshot is
+  cut into <4 KB text chunks published to the space’s own random ntfy topic, and cached messages are
+  pulled back incrementally. A full snapshot is only sent when local state changed, a peer is missing
+  local versions, or the short-lived cache is refreshed after an hour of device use (no ping-pong).
+  Sync runs only when you trigger it — opening the app, after a successful local save / import /
+  conflict choice, or the 「立即同步」 button (no background service or timer).
+  Only Bellnote’s own todo ledger is synced (title, start time, duration, note, repeat rule,
+  presence); calendar account, eventId, settings, AI keys, ntfy receive settings and logs never leave
+  the phone. The package is a compressed snapshot encrypted with AES-256-GCM using an HKDF-derived
+  file key, and the import preview shows added / changed / deleted / conflicts before anything is
+  written. Offline `.bnsync` export / import through the system file picker is still available. The
+  pair code is the key: hand it over in person only. ntfy is a short-lived relay / cache, not a
+  permanent cloud backup.
 - **Grouped list**: the home screen groups todos by 今天 / 明天 / 后天 / 已过期 / date.
 - **One tap home**: every child screen is `singleTop` and has an up arrow in the app bar that clears
   straight back to the list, so you never dig through a pile of stacked activities.
@@ -244,15 +250,17 @@ unit tests, builds the release APK (`assembleRelease` with R8 enabled), re-reads
   backup or a phone migration. Use the in-app exports if you want to carry data over.
 - **Cross-device sync is off by default and syncs only Bellnote’s own todo ledger** (title, start
   time, duration, note, repeat rule, presence). It does not sync the calendar account, eventId,
-  settings, AI keys, ntfy receive settings or logs. In this version it is offline only: no network
-  request is made for sync; a `.bnsync` package is a compressed snapshot encrypted end-to-end with
-  AES-256-GCM (file key derived via HKDF from the 256-bit key in the pair code) and you move it with
-  the system file picker / share sheet. Whoever gets the pair code or package + key can decrypt it,
-  so hand the pair code over in person only; if lost, disable sync and create a new space. Sync
-  versions, the sync key and sync config live in the app’s private storage; disabling sync clears
-  them but leaves the local ledger and calendar untouched. A future ntfy transport would carry only
-  the encrypted package to the dedicated random topic — the server sees ciphertext and topic, not
-  titles, notes or the key — and it is **not** a long-term cloud backup.
+  settings, AI keys, ntfy receive settings or logs. When enabled, it talks to the ntfy server you
+  chose (default ntfy.sh or your own) only when you trigger it — opening the app, a successful local
+  save / import / conflict choice, or the 「立即同步」 button — to publish / read chunks of the
+  end-to-end encrypted snapshot on the space’s dedicated random topic; the server sees only ciphertext
+  and that random topic, never titles, notes or the key. Messages are split to stay under 4 KB. This
+  is a short-lived relay / cache, not a permanent cloud backup: the server may expire old messages, so
+  if every device is offline or cleared the latest state can be lost. A `.bnsync` package file can
+  still be moved manually via the system file picker. Whoever gets the pair code or package + key can
+  decrypt it, so hand the pair code over in person only; if lost, disable sync and create a new space.
+  Sync versions, the sync key and sync config live in the app’s private storage; disabling sync clears
+  them but leaves the local ledger and calendar untouched and stops further sync network requests.
 
 ## Limitations
 
@@ -353,9 +361,9 @@ MIT — see [LICENSE](LICENSE). Third-party components, models and their license
 单测 → `assembleRelease`（已开 R8）→ 用 aapt2 复核包里的真实版本号 → 把 `bellnote-<版本>.apk`
 和 CHANGELOG 里对应小节一起挂到 Release 上。
 
-跨设备同步（默认关闭）：只同步 Bellnote 自己的待办账本（标题、开始时间、时长、备注、重复规则、是否删除），不同步日历账号、eventId、设置、AI Key、ntfy 收件设置和日志。本版只有离线同步包 `.bnsync`：压缩后用 256 位钥匙经 HKDF 派生的独立密钥做 AES-256-GCM 认证加密，由你用系统文件管理器 / 分享面板交给另一台设备；开启同步也不联网。配对码就是钥匙，只当面给信任的设备，不要发群里；丢了就停用同步新建空间。后续 ntfy 传输只会把加密后的同步包发到专用随机主题，服务器只能看到密文，不承诺云端长期备份。
+跨设备同步（默认关闭）：只同步 Bellnote 自己的待办账本（标题、开始时间、时长、备注、重复规则、是否删除），不同步日历账号、eventId、设置、AI Key、ntfy 收件设置和日志。开启后只在你打开 App / 保存 / 选定冲突后自动触发或点「立即同步」时，把端到端加密的账本快照切成 <4KB 的密文分片，经你自己选的 ntfy 服务器短期中转（专用随机主题）：服务器只看到密文和随机主题，看不到标题、备注和钥匙；不读写你收待办用的 ntfy 主题/游标，也不自动同步设置/Key/外部日历。它只是短期中转，不是永久云备份（服务器会清旧消息，设备都离线/清数据时可能找不回）；离线 `.bnsync` 同步包照旧可用。配对码就是钥匙，只当面给信任的设备，不要发群里；丢了就停用同步新建空间。
 
-隐私：不收集任何数据。诊断包（反馈用）不含待办标题、正文与自由文本，也不再收集 logcat，崩溃记录只留异常类名与堆栈帧；API Key 与 ntfy 主题只报「已配置、多少位」；这个包只发给可信的人。联网只有五处：你主动点的云端截图识别、读云端模型列表、发一条 ntfy 测试消息、下载本地模型，以及开启 ntfy 模式后的后台拉取。API Key 以明文存在本机私有目录，云端识别时会作为认证信息发给你自己配置的云服务。系统自动备份与换机迁移已关闭。完整说明见 `app/src/main/java/com/bellnote/util/PrivacyText.kt`。
+隐私：不收集任何数据。诊断包（反馈用）不含待办标题、正文与自由文本，也不再收集 logcat，崩溃记录只留异常类名与堆栈帧；API Key 与 ntfy 主题只报「已配置、多少位」；这个包只发给可信的人。联网只有六处：你主动点的云端截图识别、读云端模型列表、发一条 ntfy 测试消息、下载本地模型、开启 ntfy 模式后的后台拉取，以及开启跨设备同步后的加密账本中转（只在打开 App / 本地保存 / 立即同步等触发时）。API Key 以明文存在本机私有目录，云端识别时会作为认证信息发给你自己配置的云服务。系统自动备份与换机迁移已关闭。完整说明见 `app/src/main/java/com/bellnote/util/PrivacyText.kt`。
 
 协议：MIT。第三方组件、模型与字体许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 

@@ -22,6 +22,15 @@ object SyncPrefs {
     private const val KEY_LAST_RESULT_AT = "last_result_at"
     private const val KEY_CACHED_CONFLICTS = "cached_conflicts"
     private const val KEY_BOOTSTRAP_SKIPPED = "bootstrap_skipped"
+    private const val KEY_PUBLISHED_DIGEST = "published_digest"
+    private const val KEY_LAST_PUBLISHED_AT = "last_published_at"
+    private const val KEY_LAST_FETCH_SECONDS = "last_fetch_seconds"
+    private const val KEY_SEEN_SNAPSHOTS = "seen_snapshots"
+    private const val KEY_BACKFILL_PENDING = "backfill_pending"
+    private const val KEY_LAST_NET_SUCCESS_AT = "net_last_success_at"
+    private const val KEY_LAST_NET_ERROR_AT = "net_last_error_at"
+    private const val KEY_LAST_NET_ERROR = "net_last_error"
+    private const val KEY_LAST_NET_SUMMARY = "net_last_summary"
 
     private fun sp(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -74,6 +83,59 @@ object SyncPrefs {
 
     fun lastResult(context: Context): String = sp(context).getString(KEY_LAST_RESULT, "") ?: ""
     fun lastResultAt(context: Context): Long = sp(context).getLong(KEY_LAST_RESULT_AT, 0L)
+
+    // ---------------- 联网中转的状态（停用随整个文件清掉） ----------------
+
+    fun publishedDigest(context: Context): String = sp(context).getString(KEY_PUBLISHED_DIGEST, "") ?: ""
+    fun setPublishedDigest(context: Context, digest: String) {
+        sp(context).edit().putString(KEY_PUBLISHED_DIGEST, digest).apply()
+    }
+
+    fun lastPublishedAt(context: Context): Long = sp(context).getLong(KEY_LAST_PUBLISHED_AT, 0L)
+    fun setLastPublishedAt(context: Context, at: Long) {
+        sp(context).edit().putLong(KEY_LAST_PUBLISHED_AT, at).apply()
+    }
+
+    /** 已见过的最大 ntfy 服务器消息时间（秒）；0 = 还没拉过，下次用 since=all。 */
+    fun lastFetchSeconds(context: Context): Long = sp(context).getLong(KEY_LAST_FETCH_SECONDS, 0L)
+    fun setLastFetchSeconds(context: Context, seconds: Long) {
+        sp(context).edit().putLong(KEY_LAST_FETCH_SECONDS, seconds).apply()
+    }
+
+    fun seenSnapshotIds(context: Context): Set<String> {
+        val raw = sp(context).getString(KEY_SEEN_SNAPSHOTS, "") ?: ""
+        if (raw.isBlank()) return emptySet()
+        return raw.split(',').filter { it.isNotBlank() }.toSet()
+    }
+
+    fun setSeenSnapshotIds(context: Context, ids: Collection<String>) {
+        sp(context).edit().putString(KEY_SEEN_SNAPSHOTS, ids.joinToString(",")).apply()
+    }
+
+    fun backfillPending(context: Context): Boolean = sp(context).getBoolean(KEY_BACKFILL_PENDING, false)
+    fun setBackfillPending(context: Context, pending: Boolean) {
+        sp(context).edit().putBoolean(KEY_BACKFILL_PENDING, pending).apply()
+    }
+
+    fun lastNetSuccessAt(context: Context): Long = sp(context).getLong(KEY_LAST_NET_SUCCESS_AT, 0L)
+    fun setLastNetSuccessAt(context: Context, at: Long) {
+        sp(context).edit().putLong(KEY_LAST_NET_SUCCESS_AT, at).apply()
+    }
+
+    fun lastNetError(context: Context): String = sp(context).getString(KEY_LAST_NET_ERROR, "") ?: ""
+    fun setLastNetError(context: Context, error: String) {
+        sp(context).edit().putString(KEY_LAST_NET_ERROR, error).apply()
+    }
+
+    fun lastNetErrorAt(context: Context): Long = sp(context).getLong(KEY_LAST_NET_ERROR_AT, 0L)
+    fun setLastNetErrorAt(context: Context, at: Long) {
+        sp(context).edit().putLong(KEY_LAST_NET_ERROR_AT, at).apply()
+    }
+
+    fun lastNetSummary(context: Context): String = sp(context).getString(KEY_LAST_NET_SUMMARY, "") ?: ""
+    fun setLastNetSummary(context: Context, summary: String) {
+        sp(context).edit().putString(KEY_LAST_NET_SUMMARY, summary).apply()
+    }
 
     /** 冲突数缓存：给设置页摘要用，避免主线程每次把 5 万条版本全表读出来算（M4）。 */
     fun cachedConflictCount(context: Context): Int = sp(context).getInt(KEY_CACHED_CONFLICTS, 0)

@@ -19,7 +19,7 @@ import com.bellnote.util.NtfyEndpoint
  * Android 侧的同步协调器：配置、空间引导、导出/导入、冲突选定与实际落库。
  * 合并数学、加解密、文件格式全部在纯 JVM 的 SyncLedger / SyncCrypto / SyncSnapshot / PairCode 里。
  *
- * 本卡不发任何网络请求：只读写本机配置、本机版本表、本机账本、系统日历和 SAF 文件。
+ * 本类负责配置、版本合并、离线包/冲突与落账；联网收发在 [syncNow] 里走独立的专用 ntfy 主题。
  *
  * 结构（返工后）：
  *  - 所有入口都在 [SyncGate] 里（与 TodoStore 本地写同一把可重入门闩）；
@@ -42,7 +42,23 @@ class SyncEngine(context: Context) {
         val lastResult: String,
         val lastResultAt: Long,
         val skippedBootstrap: Int = 0,
-        val pendingCalendar: Int = 0
+        val pendingCalendar: Int = 0,
+        val lastNetSuccessAt: Long = 0L,
+        val lastNetError: String = "",
+        val lastNetSummary: String = "",
+        val lastNetErrorAt: Long = 0L
+    )
+
+    /** 一次联网同步的结果（计数用于 UI/toast；不含正文）。 */
+    data class NetSyncResult(
+        val ok: Boolean,
+        val added: Int = 0,
+        val changed: Int = 0,
+        val deleted: Int = 0,
+        val conflicts: Int = 0,
+        val received: Int = 0,
+        val sent: Int = 0,
+        val error: String? = null
     )
 
     data class ExportResult(val bytes: ByteArray, val versionCount: Int)
@@ -72,7 +88,11 @@ class SyncEngine(context: Context) {
             lastResult = SyncPrefs.lastResult(app),
             lastResultAt = SyncPrefs.lastResultAt(app),
             skippedBootstrap = SyncPrefs.bootstrapSkipped(app),
-            pendingCalendar = SyncDb.pendingIds(repo.database()).size
+            pendingCalendar = SyncDb.pendingIds(repo.database()).size,
+            lastNetSuccessAt = SyncPrefs.lastNetSuccessAt(app),
+            lastNetError = SyncPrefs.lastNetError(app),
+            lastNetSummary = SyncPrefs.lastNetSummary(app),
+            lastNetErrorAt = SyncPrefs.lastNetErrorAt(app)
         )
     }
 
@@ -115,7 +135,8 @@ class SyncEngine(context: Context) {
         SyncPrefs.saveNewSpace(app, space, SyncIds.newId())
         bootstrapVersions()
         refreshSummaryCacheLocked()
-        SyncPrefs.setLastResult(app, "已新建同步空间（离线，未联网）")
+        SyncPrefs.setLastResult(app, "已新建同步空间")
+        SyncAutoSync.request(app)
         space
     }
 
@@ -143,7 +164,8 @@ class SyncEngine(context: Context) {
         SyncPrefs.saveNewSpace(app, space, SyncIds.newId())
         bootstrapVersions()
         refreshSummaryCacheLocked()
-        SyncPrefs.setLastResult(app, "已加入同步空间（离线，未联网）")
+        SyncPrefs.setLastResult(app, "已加入同步空间")
+        SyncAutoSync.request(app)
         space
     }
 
@@ -259,7 +281,7 @@ class SyncEngine(context: Context) {
      * 一致 → 版本表 + rekey + todos 增改删在同一个 SQLite 事务里提交（H4），
      * 然后把系统日历的写入按待重试队列处理；写失败的条数如实返回。
      */
-    fun applyImport(inspection: ImportInspection): ApplyReport = SyncGate.withLock {
+    fun applyImport(inspection: ImportInspection, requestAutoSync: Boolean = true): ApplyReport = SyncGate.withLock {
         val fresh = inspectImportLocked(inspection.bytes)
         if (fresh.plan.fingerprint != inspection.plan.fingerprint) {
             throw SyncFormatException("preview-stale")
@@ -284,6 +306,9 @@ class SyncEngine(context: Context) {
         refreshSummaryCacheLocked()
         val text = "导入：新增 $added / 修改 $changed / 删除 $deleted / 冲突 ${fresh.plan.diff.conflicts}"
         SyncPrefs.setLastResult(app, text)
+        // 离线导入 / 用户确认后（事务已提交）→ 自动联网一次；在线收回来的包在 syncNow 末尾
+        // 统一按“状态是否还要回发”决定，不再从远端落库反过来触发一轮。
+        if (requestAutoSync) SyncAutoSync.request(app)
         ApplyReport(
             diff = ImportDiff(added, changed, deleted, fresh.plan.diff.conflicts, fresh.plan.diff.conflictIds),
             calendarFailures = calendarFailures
@@ -341,7 +366,186 @@ class SyncEngine(context: Context) {
         processPendingCalendarLocked()
         refreshSummaryCacheLocked()
         SyncPrefs.setLastResult(app, "已选定冲突版本，并生成覆盖所有旧分支的新版本")
+        SyncAutoSync.request(app)
         true
+    }
+
+    // ---------------- 联网中转（ntfy 专用随机主题，只搬 AES-GCM 密文分片） ----------------
+
+    private fun stateDigestLocked(): String =
+        SyncDigest.sha256Hex(SyncSnapshot.encode(repo.loadVersions()))
+
+    private fun persistTrackerLocked(tracker: RemoteSyncTracker) {
+        SyncPrefs.setPublishedDigest(app, tracker.publishedDigest())
+        SyncPrefs.setLastPublishedAt(app, tracker.publishedAt())
+        SyncPrefs.setSeenSnapshotIds(app, tracker.seenSnapshotIds())
+        SyncPrefs.setBackfillPending(app, tracker.backfillPending())
+    }
+
+    /**
+     * 一次联网同步（必须在 SyncOps 后台线程调；网络 IO 在 SyncGate 外，DB/加解密/应用在门闩内串行）：
+     * ① GET 专用 topic 的缓存 NDJSON → 按 snapshotId 组完整密文包 → 没见过的快照逐个
+     *    inspectImport → applyImport（沿用已有指纹复核 / 冲突保留 / pending 队列，不产回声）；
+     * ② 只有「本地状态变了 / 还没发布过」「收到的新快照缺本机版本（要回补）」或缓存短期刷新时间到了，
+     *    才发自己的整份密文快照。首次之后按服务器消息时间做增量游标（重叠 2 分钟防漏边），
+     *    不每次都下载整份缓存（缓存可能超过响应上限）；重复/旧快照靠已验证的 snapshotId 忽略。
+     * 发布中途失败不写 published_digest / last_published_at，下次会重新导出新 nonce 的整包重发；不写假成功。
+     */
+    fun syncNow(): NetSyncResult {
+        val space = SyncPrefs.space(app) ?: return NetSyncResult(false, error = "not-enabled")
+        val tracker = RemoteSyncTracker(
+            SyncPrefs.publishedDigest(app),
+            SyncPrefs.seenSnapshotIds(app),
+            SyncPrefs.backfillPending(app),
+            SyncPrefs.lastPublishedAt(app)
+        )
+        val wire = NtfySyncWire(space.server, space.topic)
+        val previousCursor = SyncPrefs.lastFetchSeconds(app)
+        val fetched: List<SyncRemoteMessage> = try {
+            wire.fetchMessages(previousCursor)
+        } catch (e: SyncWireException) {
+            SyncPrefs.setLastNetError(app, e.reason)
+            SyncPrefs.setLastNetErrorAt(app, System.currentTimeMillis())
+            return NetSyncResult(false, error = e.reason)
+        } catch (e: Exception) {
+            val code = "net-" + e.javaClass.simpleName
+            SyncPrefs.setLastNetError(app, code)
+            SyncPrefs.setLastNetErrorAt(app, System.currentTimeMillis())
+            return NetSyncResult(false, error = code)
+        }
+        // 游标只用服务器消息时间且向前重叠 2 分钟（在 NtfySyncWire 里）；同一秒/重复消息靠已验证的 snapshotId 去重。
+        // 拉取失败不改游标；清空缓存后旧游标仍合法（服务器只返回当前还在缓存里的消息）。
+        // 游标要等本批真正处理完并在 persisted tracker 之后才落盘；否则中途崩溃会跳过尚未应用的包。
+
+        var added = 0
+        var changed = 0
+        var deleted = 0
+        var received = 0
+        var ignored = 0
+        var publishLines: List<String>? = null
+        var publishDigest = ""
+        var publishSnapshotId = ""
+        var error: String? = null
+        var advanceCursor = true
+        var pendingChunkTime = 0L
+
+        SyncGate.withLock {
+            if (SyncPrefs.space(app) == null) {
+                error = "not-enabled"
+                return@withLock
+            }
+            val grouper = SyncEnvelopeGrouper()
+            for (m in fetched) grouper.offer(m.body, m.timeSeconds)
+            val newestFetchedSecond = fetched.maxOfOrNull { it.timeSeconds } ?: 0L
+            if (newestFetchedSecond > SyncEnvelopeGrouper.PENDING_CHUNK_GRACE_SECONDS) {
+                grouper.dropPendingOlderThan(newestFetchedSecond - SyncEnvelopeGrouper.PENDING_CHUNK_GRACE_SECONDS)
+            }
+            for ((snapId, pkg) in grouper.completedSnapshots()) {
+                val snapshotBytes = try {
+                    SyncCrypto.decrypt(pkg, space.keyBytes())
+                } catch (e: SyncFormatException) {
+                    // 坏包 / 错钥匙 / 被篡改：安全忽略，不改本地
+                    if (tracker.isNew(snapId)) {
+                        tracker.markSeen(snapId)
+                        ignored++
+                    }
+                    continue
+                }
+                if (!tracker.isNew(snapId)) continue
+                val snapDigest = SyncDigest.sha256Hex(snapshotBytes)
+                try {
+                    val inspection = inspectImport(pkg)
+                    // 远端落库不再从 applyImport 反向排一轮自动同步；本轮末尾统一判断是否回发。
+                    val report = applyImport(inspection, requestAutoSync = false)
+                    added += report.diff.added
+                    changed += report.diff.changed
+                    deleted += report.diff.deleted
+                    received++
+                    tracker.markSeen(snapId)
+                    tracker.onIncomingApplied(snapDigest, stateDigestLocked())
+                } catch (e: SyncFormatException) {
+                    if (e.code == "preview-stale") {
+                        error = "sync-stale"
+                        // 这一份没应用，不能把游标越过它；下一轮会从旧位置重拉，其他已应用/seen 的会幂等跳过。
+                        advanceCursor = false
+                    } else {
+                        tracker.markSeen(snapId)
+                        ignored++
+                    }
+                }
+            }
+            pendingChunkTime = grouper.pendingMinTimeSeconds() ?: 0L
+            val localDigest = stateDigestLocked()
+            if (tracker.shouldPublish(localDigest)) {
+                try {
+                    val snapshot = SyncSnapshot.encode(repo.loadVersions())
+                    val encrypted = SyncCrypto.encrypt(snapshot, space.keyBytes())
+                    val snapshotId = SyncIds.newId()
+                    publishLines = SyncEnvelope.pack(encrypted, snapshotId)
+                    publishDigest = localDigest
+                    publishSnapshotId = snapshotId
+                } catch (e: SyncFormatException) {
+                    error = e.code
+                }
+            }
+            persistTrackerLocked(tracker)
+            // 游标只和“这一批是否处理成”有关，和发布成功/过大无关（远端已应用不能因为本地包太大就每轮重拉）。
+            // seen/摘要先落盘；之后被杀也只会按 seen 幂等跳过。有没拼齐的分片时，游标退到它最早那片
+            // （最多停在旧游标），下一轮重叠拉取还能补齐；超过 10 分钟的旧半包由 grouper 丢掉，不长期卡游标。
+            if (advanceCursor) {
+                var nextCursor = SyncCursor.advance(previousCursor, fetched)
+                if (pendingChunkTime > 0L) {
+                    nextCursor = if (previousCursor > 0L) minOf(nextCursor, maxOf(previousCursor, pendingChunkTime))
+                    else minOf(nextCursor, pendingChunkTime)
+                }
+                if (nextCursor > previousCursor) SyncPrefs.setLastFetchSeconds(app, nextCursor)
+            }
+        }
+        if (error == "not-enabled") return NetSyncResult(false, error = error)
+        var sent = 0
+        val lines = publishLines
+        if (lines != null) {
+            var allOk = true
+            for (line in lines) {
+                val okOne = try {
+                    wire.publish(line)
+                } catch (e: Exception) {
+                    false
+                }
+                if (!okOne) {
+                    allOk = false
+                    break
+                }
+            }
+            if (allOk) {
+                SyncGate.withLock {
+                    tracker.onPublished(publishDigest, publishSnapshotId)
+                    persistTrackerLocked(tracker)
+                }
+                sent = 1
+            } else {
+                error = "publish-failed"
+            }
+        }
+        val conflicts = try {
+            SyncGate.withLock { SyncLedger(repo.loadVersions()).conflicts().size }
+        } catch (e: Exception) {
+            0
+        }
+        val ok = error == null
+        if (ok) {
+            SyncPrefs.setLastNetSuccessAt(app, System.currentTimeMillis())
+            SyncPrefs.setLastNetError(app, "")
+            val summary = StringBuilder("新增 $added / 修改 $changed / 删除 $deleted / 冲突 $conflicts")
+            if (sent > 0) summary.append(" · 已发送")
+            if (received > 0) summary.append(" · 收到 $received 份")
+            if (ignored > 0) summary.append(" · 忽略 $ignored 份坏/旧包")
+            SyncPrefs.setLastNetSummary(app, summary.toString())
+        } else {
+            SyncPrefs.setLastNetError(app, error ?: "unknown")
+            SyncPrefs.setLastNetErrorAt(app, System.currentTimeMillis())
+        }
+        return NetSyncResult(ok, added, changed, deleted, conflicts, received, sent, error)
     }
 
     // ---------------- 账本（纯 DB，事务内） ----------------
@@ -513,8 +717,11 @@ class SyncEngine(context: Context) {
     private fun bindNewEvent(todoId: String, spec: TodoSpec, calId: Long, allowInsertFresh: Boolean): Boolean {
         try {
             val boundIds = store.activeEventIds()
+            // 复核边缘：排队的 orphan 待删事件绝不能被「认领」回活跃行（否则 orphan 清理成功会把活事件删掉）
+            val orphanIds = SyncDb.orphanIds(repo.database()).toSet()
             val orphan = calendars.findOwnEvents(spec.title, spec.startMillis).firstOrNull {
-                it.startMillis == spec.startMillis && it.title == spec.title && it.id !in boundIds
+                it.startMillis == spec.startMillis && it.title == spec.title &&
+                    it.id !in boundIds && it.id !in orphanIds
             }
             if (orphan != null && store.setEventIdForSync(todoId, orphan.id)) {
                 return try {
@@ -586,7 +793,7 @@ class SyncEngine(context: Context) {
             }
             val conflicts = SyncPrefs.cachedConflictCount(context)
             val skipped = SyncPrefs.bootstrapSkipped(context)
-            val lines = StringBuilder("已开启 · 只在本机保存配置，本版不联网（离线包手动导入导出）")
+            val lines = StringBuilder("已开启 · 联网同步（端到端加密，经 ntfy 专用主题中转）")
             if (conflicts > 0) lines.append("\n冲突待处理 $conflicts 条，点开去选")
             if (skipped > 0) lines.append("\n有 $skipped 条旧待办数据不合法，没纳入同步（点开看处理办法）")
             return lines.toString()
@@ -601,6 +808,8 @@ class SyncEngine(context: Context) {
             "truncated" -> "文件不完整（被截断了）"
             "too-large", "too-many-versions" ->
                 "同步包太大了（超过大小/版本数上限）。可以停用同步后重新新建空间来清掉旧版本历史；本机待办不会丢"
+            "too-large-network" ->
+                "同步包太大（联网上限 64KB），请用离线同步包；本机待办不会丢"
             "corrupt-compressed" -> "同步包内容坏了（解压失败）"
             "trailing-bytes", "bad-order" -> "同步包数据乱序或有重复，已拒绝"
             "bad-title", "bad-start", "bad-duration", "bad-note", "bad-repeat", "bad-tombstone",
