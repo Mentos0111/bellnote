@@ -54,7 +54,17 @@ object TodoIngestor {
         source: String = "ntfy"
     ): Outcome {
         val app = context.applicationContext
-        val outcome = handleInternal(app, title, text, messageTime, now)
+        val outcome = try {
+            // B1：整条消息的「预估/预检 → 改日历 → 写账本」都在同一 SyncGate 下，拒绝时日历和账本都不动
+            com.bellnote.sync.SyncGate.withLock { handleInternal(app, title, text, messageTime, now) }
+        } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
+            // B2 兜底：任何没在具体分支里捕获的同步拒绝都不能冲出 handle（补查 for 循环会被打断、游标会卡住）
+            Outcome(
+                noticeTitle = "这条没写成：同步没有接受",
+                noticeBody = com.bellnote.sync.SyncWriteGuard.describe(e.code),
+                dropped = 1
+            )
+        }
         // 每条消息都留一笔：界面上「这条为什么没进日历」全靠它
         MessageLog.log(
             app,
@@ -167,9 +177,11 @@ object TodoIngestor {
                 }
             }
             if (existing != null) {
-                if (com.bellnote.sync.SyncConflictQuery.isConflictingEvent(app, existing.id)) {
-                    // H3：冲突未选时本地写入口必须可靠拒绝并给出可见原因，不能悄悄选边
-                    failed.add("· ${spec.title}（有同步冲突还没选，先处理冲突）")
+                // B1：改日历之前先预检（冲突 / 超长等无效数据都按真实原因拒绝，不动日历、不动账本）
+                val content = com.bellnote.sync.SyncWriteGuard.contentOf(spec)
+                val pre = com.bellnote.sync.SyncWriteGuard.forEventUpsert(app, existing.id, content)
+                if (pre != null) {
+                    failed.add("· ${spec.title}（${com.bellnote.sync.SyncWriteGuard.describe(pre)}）")
                     continue
                 }
                 if (SpecDiff.differs(existing, spec)) {
@@ -181,7 +193,7 @@ object TodoIngestor {
                             updated++
                             lines.add("· ${spec.title}　${TimeFormat.full(spec.startMillis)}（已更新）")
                         } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
-                            failed.add("· ${spec.title}（有同步冲突还没选 / 版本写入失败，先处理冲突）")
+                            failed.add("· ${spec.title}（${com.bellnote.sync.SyncWriteGuard.describe(e.code)}）")
                         }
                     } else {
                         failed.add("· ${spec.title}（更新失败）")
@@ -194,15 +206,22 @@ object TodoIngestor {
                 continue
             }
 
+            // B1：新待办在插日历之前先做纯字段校验（开启同步时标题 ≤200 字、备注 ≤4096 字）
+            val newContent = com.bellnote.sync.SyncWriteGuard.contentOf(spec)
+            val preNew = com.bellnote.sync.SyncWriteGuard.forNew(app, newContent)
+            if (preNew != null) {
+                failed.add("· ${spec.title}（${com.bellnote.sync.SyncWriteGuard.describe(preNew)}）")
+                continue
+            }
             val eventId = repository.insertEvent(spec, calendarId)
             Log.i(TAG, "写入 ${spec.title} -> eventId=$eventId fallback=${result.fallback}")
             // 写成功记 eventId；写失败也记一笔（eventId=-1），对账时才能报「缺」
             try {
                 store.record(spec, eventId, SOURCE_NTFY)
             } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
-                // 新行不需要冲突检查；这里只有版本写失败（M5）：回滚了账本，把刚写的日历事件也补偿删掉
+                // 预检之后极少见的写表失败：回滚了账本，把刚写的日历事件也补偿删掉，如实报原因
                 if (eventId > 0) repository.deleteEvent(eventId)
-                failed.add("· ${spec.title}（同步版本写入失败，已回滚，请重试）")
+                failed.add("· ${spec.title}（${com.bellnote.sync.SyncWriteGuard.describe(e.code)}）")
                 continue
             }
             if (eventId > 0) {
@@ -224,7 +243,11 @@ object TodoIngestor {
         return when {
             okCount == 0 -> Outcome(
                 noticeTitle = "写日历失败",
-                noticeBody = "系统日历拒绝了写入：换一个目标日历再试",
+                noticeBody = if (failed.isNotEmpty()) {
+                    failed.joinToString("\n")
+                } else {
+                    "系统日历拒绝了写入：换一个目标日历再试"
+                },
                 dropped = results.size
             )
 
@@ -291,12 +314,25 @@ object TodoIngestor {
         }
 
         if (matches.isEmpty()) {
-            // 日历里本来就没有（可能早就手动删了），本地账也要跟着清，不然对账会一直报「多」
+            // 日历里本来就没有（可能早就手动删了），本地账也要跟着清，不然对账会一直报「多」。
+            // B2：这里也必须捕获同步拒绝（冲突未选 / 版本写失败），不能让它冲断整批补查、卡住游标。
+            var denied: String? = null
             if (!command.title.isNullOrBlank()) {
-                store.markDeletedByTitle(
-                    command.title,
-                    command.timeMillis,
-                    if (isReplay) messageTime else null
+                try {
+                    store.markDeletedByTitle(
+                        command.title,
+                        command.timeMillis,
+                        if (isReplay) messageTime else null
+                    )
+                } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
+                    denied = e.code
+                }
+            }
+            if (denied != null) {
+                return Outcome(
+                    noticeTitle = "删除没做成：" + if (denied == "conflict-pending") "有同步冲突还没选" else "同步没有接受这次删除",
+                    noticeBody = com.bellnote.sync.SyncWriteGuard.describe(denied),
+                    isDelete = true
                 )
             }
             val what = buildString {
@@ -315,10 +351,12 @@ object TodoIngestor {
 
         val deleted = mutableListOf<String>()
         val deletedIds = mutableListOf<Long>()
-        var blocked = false
+        var blockedCode: String? = null
         for (item in matches) {
-            if (com.bellnote.sync.SyncConflictQuery.isConflictingEvent(context, item.id)) {
-                blocked = true
+            // B1：删日历之前先预检（冲突 / 过长旧字段的墓碑构造也会先算一遍）
+            val pre = com.bellnote.sync.SyncWriteGuard.forEventDelete(context, item.id)
+            if (pre != null) {
+                blockedCode = pre
                 continue
             }
             if (repository.deleteEvent(item.id)) {
@@ -330,7 +368,7 @@ object TodoIngestor {
             try {
                 store.markDeletedByEventIds(deletedIds)
             } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
-                blocked = true
+                blockedCode = blockedCode ?: e.code
             }
         }
         if (!command.title.isNullOrBlank()) {
@@ -341,14 +379,15 @@ object TodoIngestor {
                     if (isReplay) messageTime else null
                 )
             } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
-                blocked = true
+                blockedCode = blockedCode ?: e.code
             }
         }
 
-        if (blocked) {
+        val blocked = blockedCode
+        if (blocked != null) {
             return Outcome(
-                noticeTitle = "删除没做成：有同步冲突还没选",
-                noticeBody = "这条待办有同步冲突还没选，先到「跨设备同步 → 处理冲突」里选一个版本，再删。",
+                noticeTitle = "删除没做成：" + if (blocked == "conflict-pending") "有同步冲突还没选" else "同步没有接受这次删除",
+                noticeBody = com.bellnote.sync.SyncWriteGuard.describe(blocked),
                 isDelete = true
             )
         }
@@ -412,10 +451,12 @@ object TodoIngestor {
 
         val deleted = mutableListOf<String>()
         val deletedIds = mutableListOf<Long>()
-        var blocked = false
+        var blockedCode: String? = null
         for (todo in candidates) {
-            if (com.bellnote.sync.SyncConflictQuery.isConflictingEvent(context, todo.eventId)) {
-                blocked = true
+            // B1：删日历前先预检（冲突 / 超长旧字段的墓碑构造）
+            val pre = com.bellnote.sync.SyncWriteGuard.forEventDelete(context, todo.eventId)
+            if (pre != null) {
+                blockedCode = pre
                 continue
             }
             if (repository.deleteEvent(todo.eventId)) {
@@ -427,7 +468,7 @@ object TodoIngestor {
             try {
                 store.markDeletedByEventIds(deletedIds)
             } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
-                blocked = true
+                blockedCode = blockedCode ?: e.code
             }
         }
         if (!command.title.isNullOrBlank()) {
@@ -438,14 +479,15 @@ object TodoIngestor {
                     if (isReplay) messageTime else null
                 )
             } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
-                blocked = true
+                blockedCode = blockedCode ?: e.code
             }
         }
 
-        if (blocked) {
+        val blocked = blockedCode
+        if (blocked != null) {
             return Outcome(
-                noticeTitle = "删除没做成：有同步冲突还没选",
-                noticeBody = "这条待办有同步冲突还没选，先到「跨设备同步 → 处理冲突」里选一个版本，再删。",
+                noticeTitle = "删除没做成：" + if (blocked == "conflict-pending") "有同步冲突还没选" else "同步没有接受这次删除",
+                noticeBody = com.bellnote.sync.SyncWriteGuard.describe(blocked),
                 isDelete = true
             )
         }
@@ -506,13 +548,8 @@ object TodoIngestor {
 
         val moved = mutableListOf<String>()
         var failedCount = 0
-        var blocked = false
+        var blockedCode: String? = null
         for (item in matches) {
-            if (com.bellnote.sync.SyncConflictQuery.isConflictingEvent(context, item.id)) {
-                blocked = true
-                failedCount++
-                continue
-            }
             val spec = TodoSpec(
                 title = item.title,
                 startMillis = command.newTimeMillis,
@@ -520,6 +557,15 @@ object TodoIngestor {
                 note = item.note,
                 repeat = item.repeat
             )
+            // B1：改日历之前先预检（冲突 / 超出同步限制的旧长字段）
+            val pre = com.bellnote.sync.SyncWriteGuard.forEventUpsert(
+                context, item.id, com.bellnote.sync.SyncWriteGuard.contentOf(spec)
+            )
+            if (pre != null) {
+                blockedCode = pre
+                failedCount++
+                continue
+            }
             if (repository.updateEvent(item.id, spec, item.calendarId)) {
                 try {
                     store.updateByEventId(item.id, spec)
@@ -527,7 +573,7 @@ object TodoIngestor {
                         "· ${item.title}　${TimeFormat.full(item.startMillis)} → ${TimeFormat.full(command.newTimeMillis)}"
                     )
                 } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
-                    blocked = true
+                    blockedCode = blockedCode ?: e.code
                     failedCount++
                 }
             } else {
@@ -535,12 +581,13 @@ object TodoIngestor {
             }
         }
 
+        val blocked = blockedCode
         return if (moved.isEmpty()) {
-            if (blocked) {
-                Prefs.addIgnoredNotice(context, "改期没做成：有同步冲突还没选", command.title)
+            if (blocked != null) {
+                Prefs.addIgnoredNotice(context, "改期没做成：同步没有接受", command.title)
                 Outcome(
-                    noticeTitle = "改期没做成：有同步冲突还没选",
-                    noticeBody = "这条待办有同步冲突还没选，先到「跨设备同步 → 处理冲突」里选一个版本，再改期。",
+                    noticeTitle = "改期没做成：" + if (blocked == "conflict-pending") "有同步冲突还没选" else "同步没有接受",
+                    noticeBody = com.bellnote.sync.SyncWriteGuard.describe(blocked),
                     isDelete = true
                 )
             } else {

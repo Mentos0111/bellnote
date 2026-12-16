@@ -898,10 +898,12 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("删除") { _, _ ->
                 Thread {
                     var ok = false
-                    var blocked = false
+                    var denied: String? = null
                     com.bellnote.sync.SyncGate.withLock {
-                        if (com.bellnote.sync.SyncConflictQuery.isConflictingEvent(this, item.id)) {
-                            blocked = true
+                        // B1：删日历之前先预检（冲突 / 超长旧字段也能删）——拒绝时日历和账本都不动
+                        val pre = com.bellnote.sync.SyncWriteGuard.forEventDelete(this, item.id)
+                        if (pre != null) {
+                            denied = pre
                             return@withLock
                         }
                         ok = repository.deleteEvent(item.id)
@@ -909,16 +911,19 @@ class MainActivity : AppCompatActivity() {
                             try {
                                 TodoStore(this).markDeletedByEventIds(listOf(item.id))
                             } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
-                                // 冲突在最后一刻出现 / 版本写失败：账本事务已回滚，明确告诉用户（H3/M5）
-                                blocked = true
+                                denied = e.code
                                 ok = false
                             }
                         }
                     }
                     runOnUiThread {
+                        val why = denied
                         toast(
-                            if (blocked) "没删成：这条待办有同步冲突还没选，先去「跨设备同步 → 处理冲突」"
-                            else if (ok) "已删除" else "删除失败"
+                            when {
+                                why != null -> "没删成：" + com.bellnote.sync.SyncWriteGuard.describe(why)
+                                ok -> "已删除"
+                                else -> "删除失败"
+                            }
                         )
                         refresh()
                     }

@@ -122,7 +122,7 @@ class AllEventsActivity : AppCompatActivity() {
             } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
                 ui.post {
                     if (isFinishing || isDestroyed) return@post
-                    toast("没纳入：这条待办有同步冲突还没选，先去「跨设备同步 → 处理冲突」")
+                    toast("没纳入：" + com.bellnote.sync.SyncWriteGuard.describe(e.code))
                 }
             }
         }.start()
@@ -135,10 +135,12 @@ class AllEventsActivity : AppCompatActivity() {
             .setPositiveButton(getString(R.string.btn_delete)) { _, _ ->
                 Thread {
                     var ok = false
-                    var blocked = false
+                    var denied: String? = null
                     com.bellnote.sync.SyncGate.withLock {
-                        if (com.bellnote.sync.SyncConflictQuery.isConflictingEvent(this, info.id)) {
-                            blocked = true
+                        // B1：删日历之前先预检
+                        val pre = com.bellnote.sync.SyncWriteGuard.forEventDelete(this, info.id)
+                        if (pre != null) {
+                            denied = pre
                             return@withLock
                         }
                         ok = repository.deleteEvent(info.id)
@@ -146,17 +148,20 @@ class AllEventsActivity : AppCompatActivity() {
                             try {
                                 store.markDeletedByEventIds(listOf(info.id))
                             } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
-                                blocked = true
+                                denied = e.code
                                 ok = false
                             }
                         }
                     }
                     ui.post {
                         if (isFinishing || isDestroyed) return@post
+                        val why = denied
                         toast(
-                            if (blocked) "没删成：这条待办有同步冲突还没选，先去「跨设备同步 → 处理冲突」"
-                            else if (ok) getString(R.string.all_events_deleted)
-                            else getString(R.string.all_events_delete_failed)
+                            when {
+                                why != null -> "没删成：" + com.bellnote.sync.SyncWriteGuard.describe(why)
+                                ok -> getString(R.string.all_events_deleted)
+                                else -> getString(R.string.all_events_delete_failed)
+                            }
                         )
                         load()
                     }

@@ -72,6 +72,24 @@ data class TodoContent(
     }
 }
 
+/**
+ * 删除（墓碑）内容构造（B1）。
+ *
+ * 账本里可能有开启同步之前就存进去的超长标题 / 超长备注（原本合法）。删除时不能让这些大字段
+ * 把墓碑校验卡死：备注丢掉，标题按同步上限截短，时间/时长/重复不合法就归零；但尽量保留
+ * 「标题 + 开始时间」这份首次 exact 匹配用的合法元数据。这样长内容条目也能删得掉。
+ */
+object Tombstone {
+    fun of(old: TodoContent): TodoContent {
+        val t = old.normalized()
+        val title = t.title.replace("\u0000", "").take(SyncLimits.MAX_TITLE_CHARS).trim()
+        val start = if (t.startMillis in SyncLimits.MIN_START_MILLIS..SyncLimits.MAX_START_MILLIS) t.startMillis else 0L
+        val duration = if (t.durationMinutes in 1..SyncLimits.MAX_DURATION_MINUTES) t.durationMinutes else 0
+        val repeat = if (t.repeat in SyncValidate.REPEATS) t.repeat else "NONE"
+        return TodoContent(title, start, duration, null, repeat, false)
+    }
+}
+
 /** 一个整条版本。key = deviceId + ":" + seq 全局唯一。 */
 data class SyncVersion(
     val todoId: String,

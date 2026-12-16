@@ -339,10 +339,17 @@ class EditActivity : AppCompatActivity() {
         Thread {
             val store = TodoStore(this)
             var ok = false
-            var blocked = false
+            var denied: String? = null
             com.bellnote.sync.SyncGate.withLock {
-                if (eventId > 0 && com.bellnote.sync.SyncConflictQuery.isConflictingEvent(this, eventId)) {
-                    blocked = true
+                // B1：改日历之前先在同一 SyncGate 下判定这次同步能不能写（冲突 / 无效数据 / 写表前预检）
+                val content = com.bellnote.sync.SyncWriteGuard.contentOf(spec)
+                val pre = if (eventId > 0) {
+                    com.bellnote.sync.SyncWriteGuard.forEventUpsert(this, eventId, content)
+                } else {
+                    com.bellnote.sync.SyncWriteGuard.forNew(this, content)
+                }
+                if (pre != null) {
+                    denied = pre
                     return@withLock
                 }
                 if (eventId > 0) {
@@ -351,8 +358,8 @@ class EditActivity : AppCompatActivity() {
                         try {
                             store.updateByEventId(eventId, spec)
                         } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
-                            // 冲突未选 / 版本写失败：账本事务已回滚，明确告诉用户（H3/M5）
-                            blocked = true
+                            // 预检之后极少见的写表失败：账本事务已回滚，如实报原因
+                            denied = e.code
                             ok = false
                         }
                     }
@@ -365,15 +372,16 @@ class EditActivity : AppCompatActivity() {
                         } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
                             // 版本写失败：把刚写的日历事件补偿删掉，别留孤儿
                             repository.deleteEvent(newId)
-                            blocked = true
+                            denied = e.code
                             ok = false
                         }
                     }
                 }
             }
             runOnUiThread {
-                if (blocked) {
-                    toast("没保存：这条待办有同步冲突还没选，先去「跨设备同步 → 处理冲突」")
+                val why = denied
+                if (why != null) {
+                    toast("没保存：" + com.bellnote.sync.SyncWriteGuard.describe(why))
                 } else if (ok) {
                     toast(if (eventId > 0) "已更新" else "已写入日历，双提醒已设置")
                     finish()
@@ -393,10 +401,12 @@ class EditActivity : AppCompatActivity() {
                 if (id <= 0) return@setPositiveButton
                 Thread {
                     var ok = false
-                    var blocked = false
+                    var denied: String? = null
                     com.bellnote.sync.SyncGate.withLock {
-                        if (com.bellnote.sync.SyncConflictQuery.isConflictingEvent(this, id)) {
-                            blocked = true
+                        // B1：删日历之前先预检（冲突 / 超长旧字段也能删：墓碑构造会清大字段）
+                        val pre = com.bellnote.sync.SyncWriteGuard.forEventDelete(this, id)
+                        if (pre != null) {
+                            denied = pre
                             return@withLock
                         }
                         ok = repository.deleteEvent(id)
@@ -404,15 +414,19 @@ class EditActivity : AppCompatActivity() {
                             try {
                                 TodoStore(this).markDeletedByEventIds(listOf(id))
                             } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
-                                blocked = true
+                                denied = e.code
                                 ok = false
                             }
                         }
                     }
                     runOnUiThread {
+                        val why = denied
                         toast(
-                            if (blocked) "没删成：这条待办有同步冲突还没选，先去「跨设备同步 → 处理冲突」"
-                            else if (ok) "已删除" else "删除失败"
+                            when {
+                                why != null -> "没删成：" + com.bellnote.sync.SyncWriteGuard.describe(why)
+                                ok -> "已删除"
+                                else -> "删除失败"
+                            }
                         )
                         if (ok) finish()
                     }

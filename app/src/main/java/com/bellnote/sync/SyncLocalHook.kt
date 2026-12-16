@@ -26,7 +26,8 @@ object SyncLocalHook {
      * 首次加入空间遇到同一条的旧版本时才能按「标题 + 开始时间」exact 口径认成同一条、不复活。
      */
     fun onDelete(context: Context, db: SQLiteDatabase, todoId: String, oldContent: TodoContent): Boolean {
-        val tomb = oldContent.copy(present = false).normalized()
+        // 超长旧字段也能删：墓碑丢掉大备注、截短超长标题（B1）
+        val tomb = Tombstone.of(oldContent)
         return writeVersion(context, db, todoId, tomb)
     }
 
@@ -71,6 +72,72 @@ object SyncLocalHook {
             throw SyncWriteRejectedException("version-write-failed")
         }
         return true
+    }
+}
+
+/**
+ * B1：本地入口在改系统日历之前调用的预检（与 hook 用同一套 LocalWritePolicy / 校验）。
+ * 返回 null = 可以写；否则是拒绝码（conflict-pending / invalid-content / sync-not-ready …）。
+ * 调用方应已持有 SyncGate（本对象内部只读版本表，不再加锁）。
+ */
+object SyncWriteGuard {
+    fun forNew(context: Context, content: TodoContent): String? {
+        if (!SyncPrefs.isEnabled(context)) return null
+        return LocalWritePrecheck.create(true, SyncIds.isHexId(SyncPrefs.deviceId(context)), content)
+    }
+
+    fun forContent(context: Context, syncId: String, content: TodoContent): String? {
+        if (!SyncPrefs.isEnabled(context)) return null
+        if (syncId.isBlank()) return forNew(context, content)
+        val deviceOk = SyncIds.isHexId(SyncPrefs.deviceId(context))
+        val store = TodoStore(context)
+        val versions = com.bellnote.sync.SyncDb.loadForTodo(store.syncWritableDatabase(), syncId)
+        return LocalWritePrecheck.upsert(true, deviceOk, SyncLedger(versions), syncId, content)
+    }
+
+    fun forDelete(context: Context, syncId: String, oldContent: TodoContent): String? {
+        if (!SyncPrefs.isEnabled(context)) return null
+        if (syncId.isBlank()) return null
+        val deviceOk = SyncIds.isHexId(SyncPrefs.deviceId(context))
+        val store = TodoStore(context)
+        val versions = SyncDb.loadForTodo(store.syncWritableDatabase(), syncId)
+        return LocalWritePrecheck.delete(true, deviceOk, SyncLedger(versions), syncId, oldContent)
+    }
+
+    /** 用当前活跃账本行（eventId）做修改预检；没有账本行 → 这次不改账本，允许。 */
+    fun forEventUpsert(context: Context, eventId: Long, content: TodoContent): String? {
+        if (!SyncPrefs.isEnabled(context)) return null
+        val row = TodoStore(context).activeByEventId(eventId) ?: return null
+        return forContent(context, row.syncId, content)
+    }
+
+    /** 用当前活跃账本行（eventId）做删除预检；没有账本行 → 这次不改账本，允许。 */
+    fun forEventDelete(context: Context, eventId: Long): String? {
+        if (!SyncPrefs.isEnabled(context)) return null
+        val row = TodoStore(context).activeByEventId(eventId) ?: return null
+        return forDelete(context, row.syncId, contentOf(row))
+    }
+
+    fun forLocalDelete(context: Context, row: com.bellnote.data.LocalTodo): String? =
+        forDelete(context, row.syncId, contentOf(row))
+
+    fun contentOf(row: com.bellnote.data.LocalTodo): TodoContent =
+        TodoContent(row.title, row.startMillis, row.durationMinutes, row.note, row.repeat.name, true).normalized()
+
+    fun contentOf(spec: com.bellnote.data.TodoSpec): TodoContent =
+        TodoContent.of(spec.title, spec.startMillis, spec.durationMinutes, spec.note, spec.repeat.name, true)
+
+    /** 拒绝码 → 人话（冲突 / 无效数据 / 写表失败 各自说清，B1）。 */
+    fun describe(code: String): String = when (code) {
+        "conflict-pending" ->
+            "这条待办有同步冲突还没选，先去「跨设备同步 → 处理冲突」选一个版本"
+        "invalid-content" ->
+            "这条待办的数据不符合同步限制（标题最多 ${SyncLimits.MAX_TITLE_CHARS} 字、备注最多 ${SyncLimits.MAX_NOTE_CHARS} 字），这次没有保存"
+        "version-write-failed", "version-read-failed" ->
+            "同步版本写入失败，这次没有保存（账本已回滚），请重试"
+        "sync-not-ready" ->
+            "同步还没准备好（缺设备号），请停用后重新新建 / 加入同步空间"
+        else -> SyncEngine.userMessage(code)
     }
 }
 

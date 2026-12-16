@@ -216,6 +216,44 @@ object LocalWritePolicy {
 }
 
 /**
+ * 改日历之前的纯逻辑预检（B1）——必须在动系统日历之前、同一 SyncGate 下调用。
+ * 返回 null = 允许继续（不改版本的 no-op 或校验通过）；否则是拒绝码，界面/调用处按码给出真实原因。
+ */
+object LocalWritePrecheck {
+    fun upsert(
+        enabled: Boolean,
+        deviceIdValid: Boolean,
+        ledger: SyncLedger,
+        todoId: String,
+        content: TodoContent
+    ): String? {
+        if (!enabled) return null
+        if (!deviceIdValid) return "sync-not-ready"
+        val c = content.normalized()
+        return when (LocalWritePolicy.decide(ledger, todoId, c)) {
+            LocalWritePolicy.Decision.UNCHANGED -> null
+            LocalWritePolicy.Decision.CONFLICT_BLOCKED -> "conflict-pending"
+            LocalWritePolicy.Decision.WRITE -> if (SyncValidate.content(c) != null) "invalid-content" else null
+        }
+    }
+
+    fun delete(
+        enabled: Boolean,
+        deviceIdValid: Boolean,
+        ledger: SyncLedger,
+        todoId: String,
+        oldContent: TodoContent
+    ): String? = upsert(enabled, deviceIdValid, ledger, todoId, Tombstone.of(oldContent))
+
+    /** 新待办（没有旧版本，不可能冲突）：只做字段校验。 */
+    fun create(enabled: Boolean, deviceIdValid: Boolean, content: TodoContent): String? {
+        if (!enabled) return null
+        if (!deviceIdValid) return "sync-not-ready"
+        return if (SyncValidate.content(content.normalized()) != null) "invalid-content" else null
+    }
+}
+
+/**
  * 一个待办号合并后的结论。
  * - [content]：现在本机账本应呈现的内容（null = 不应存在）；
  * - [conflict]：并发 head 内容不同、还没人选；

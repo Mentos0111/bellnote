@@ -174,7 +174,7 @@ object Reconciler {
     }
 
     /** 补齐缺失：把清单里有、日历里没有的写回日历。 */
-    fun applyMissing(context: Context, diffs: List<DiffItem>): Int {
+    fun applyMissing(context: Context, diffs: List<DiffItem>): Int = com.bellnote.sync.SyncGate.withLock<Int> {
         val store = TodoStore(context)
         val repository = CalendarRepository(context)
         val calendarId = repository.defaultCalendarId()
@@ -193,15 +193,19 @@ object Reconciler {
     }
 
     /** 清理多余：删掉日历里有、清单里没有的本 App 事件。 */
-    fun applyExtra(context: Context, diffs: List<DiffItem>): Int {
+    fun applyExtra(context: Context, diffs: List<DiffItem>): Int = com.bellnote.sync.SyncGate.withLock<Int> {
         val store = TodoStore(context)
         val repository = CalendarRepository(context)
         var done = 0
         val removed = mutableListOf<Long>()
         for (diff in diffs) {
             val cal = diff.calendar ?: continue
-            // H3：冲突未选时不动日历、不删账本（否则本地写入口会静默选边）
-            if (com.bellnote.sync.SyncConflictQuery.isConflictingEvent(context, cal.id)) continue
+            // B1：删日历之前先预检（冲突未选 / 墓碑构造不合法等都不能先删日历）；拒绝就两边都不动
+            val pre = com.bellnote.sync.SyncWriteGuard.forEventDelete(context, cal.id)
+            if (pre != null) {
+                Log.i(TAG, "清理多余：同步预检未通过（${pre}），跳过不动")
+                continue
+            }
             if (repository.deleteEvent(cal.id)) {
                 removed.add(cal.id)
                 done++
@@ -218,7 +222,7 @@ object Reconciler {
         return done
     }
 
-    /** 修正不一致：以本地清单为准，把日历改回来。 */    fun applyChanged(context: Context, diffs: List<DiffItem>): Int {
+    /** 修正不一致：以本地清单为准，把日历改回来。 */    fun applyChanged(context: Context, diffs: List<DiffItem>): Int = com.bellnote.sync.SyncGate.withLock<Int> {
         val store = TodoStore(context)
         val repository = CalendarRepository(context)
         var done = 0
@@ -241,15 +245,17 @@ object Reconciler {
      * 不清的话每次对账都会再报一遍，用户还得反复忽略。
      * H3：冲突未选的待办不在这里删（抛 SyncWriteRejectedException 的会被跳过）。
      */
-    fun applyRemoved(context: Context, diffs: List<DiffItem>): Int {
+    fun applyRemoved(context: Context, diffs: List<DiffItem>): Int = com.bellnote.sync.SyncGate.withLock<Int> {
         val store = TodoStore(context)
-        val ids = diffs.mapNotNull { it.local?.id }.filter { it > 0 }
-            .filter { !com.bellnote.sync.SyncConflictQuery.isConflicting(store, it) }
+        val candidates = diffs.mapNotNull { it.local }.filter { it.id > 0 }
+        // B1：先预检（冲突未选等拒绝的条目不动账本）；墓碑构造能吸收超长旧字段
+        val ids = candidates.filter { com.bellnote.sync.SyncWriteGuard.forLocalDelete(context, it) == null }
+            .map { it.id }
         if (ids.isEmpty()) return 0
         try {
             store.markDeletedByIds(ids)
         } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
-            Log.i(TAG, "从清单移除：有同步冲突未选，账本没有改")
+            Log.i(TAG, "从清单移除：同步拒绝（${e.code}），账本没有改")
             return 0
         }
         Log.i(TAG, "从清单移除 ${ids.size} 条（日历里已被删）")

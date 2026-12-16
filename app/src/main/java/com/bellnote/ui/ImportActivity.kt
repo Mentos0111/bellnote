@@ -634,30 +634,47 @@ class ImportActivity : AppCompatActivity() {
             }
             var done = 0
             var blockedCount = 0
+            val reasons = LinkedHashSet<String>()
             for (spec in specs) {
-                val eventId = repository.insertEvent(spec, calendarId)
-                if (eventId > 0) {
-                    try {
-                        store.record(spec, eventId, SOURCE_SHOT)
-                        done++
-                    } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
-                        // 账本事务已回滚：把刚写的日历事件补偿删掉，明确告诉用户没有保存
-                        repository.deleteEvent(eventId)
-                        blockedCount++
+                var denied: String? = null
+                com.bellnote.sync.SyncGate.withLock {
+                    // B1：插日历之前先在同一个 SyncGate 下预检（冲突 / 无效数据）
+                    val content = com.bellnote.sync.SyncWriteGuard.contentOf(spec)
+                    val pre = com.bellnote.sync.SyncWriteGuard.forNew(this, content)
+                    if (pre != null) {
+                        denied = pre
+                        return@withLock
                     }
+                    val eventId = repository.insertEvent(spec, calendarId)
+                    if (eventId > 0) {
+                        try {
+                            store.record(spec, eventId, SOURCE_SHOT)
+                            done++
+                        } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
+                            // 账本事务已回滚：把刚写的日历事件补偿删掉，明确告诉用户没有保存
+                            repository.deleteEvent(eventId)
+                            denied = e.code
+                        }
+                    }
+                }
+                val code = denied
+                if (code != null) {
+                    blockedCount++
+                    reasons.add(code)
                 }
             }
             val saved = done
             val blocked = blockedCount
+            val reasonText = reasons.joinToString("；") { com.bellnote.sync.SyncWriteGuard.describe(it) }
             ui.post {
                 if (isFinishing || isDestroyed) return@post
                 if (saved > 0) Prefs.clearPendingImport(this@ImportActivity)
                 toast(
-                    if (blocked > 0) "已写入 $saved / ${specs.size} 条（$blocked 条有同步冲突没选或版本写入失败，没保存）"
+                    if (blocked > 0) "已写入 $saved / ${specs.size} 条（$blocked 条没保存：$reasonText）"
                     else "已写入 $saved / ${specs.size} 条"
                 )
                 tvStatus.text = if (blocked > 0) {
-                    "已写入 $saved 条；$blocked 条没保存（有同步冲突没选 / 版本写入失败），先到「跨设备同步 → 处理冲突」"
+                    "已写入 $saved 条；$blocked 条没保存（$reasonText）"
                 } else {
                     "已写入 $saved 条，可在主页查看、点开修改或长按删除"
                 }

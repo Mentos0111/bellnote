@@ -395,6 +395,7 @@ class SyncEngine(context: Context) {
     private fun processPendingCalendarLocked(): Int {
         val db = repo.database()
         var failures = 0
+        var orphanFailures = 0
         val readable = Prefs.hasCalendarReadPermission(app)
 
         // 1) 复活时清掉的旧事件号：能删就删；确认已经不存在也算完成。
@@ -411,11 +412,15 @@ class SyncEngine(context: Context) {
                     SyncDb.removeOrphan(db, evId)
                 } else {
                     failures++
+                    orphanFailures++
                 }
             } catch (e: Exception) {
                 failures++
+                orphanFailures++
             }
         }
+        // R1：孤儿旧事件没清掉之前，不给任何待办再新插事件（否则「旧的一份 + 新的一份」越积越多）
+        val allowInsertFresh = orphanFailures == 0
 
         // 2) 待重试的待办。
         for (todoId in SyncDb.pendingIds(db)) {
@@ -449,12 +454,12 @@ class SyncEngine(context: Context) {
                             done = calendars.updateEvent(evId, spec, calId)
                             // update 失败：不盲插（M2），留在队列里等重试。
                         } else {
-                            done = insertFreshAndBind(todoId, spec, calId)
+                            done = bindNewEvent(todoId, spec, calId, allowInsertFresh)
                         }
                     } else if (evId > 0) {
                         done = calendars.updateEvent(evId, spec, calId)
                     } else {
-                        done = insertFreshAndBind(todoId, spec, calId)
+                        done = bindNewEvent(todoId, spec, calId, allowInsertFresh)
                     }
                     if (done) SyncDb.removePending(db, todoId) else failures++
                 } else {
@@ -500,6 +505,31 @@ class SyncEngine(context: Context) {
         return failures
     }
 
+    /**
+     * R1：先找「崩溃窗口遗留的未绑定自有事件」认领回来；没有才新插。
+     * 新插后绑不上 eventId 时立刻把刚插的事件补偿删掉（不留下一次重试又插一条的孤儿）；
+     * allowInsertFresh=false（有 orphan 没清掉）时只认领不新插。
+     */
+    private fun bindNewEvent(todoId: String, spec: TodoSpec, calId: Long, allowInsertFresh: Boolean): Boolean {
+        try {
+            val boundIds = store.activeEventIds()
+            val orphan = calendars.findOwnEvents(spec.title, spec.startMillis).firstOrNull {
+                it.startMillis == spec.startMillis && it.title == spec.title && it.id !in boundIds
+            }
+            if (orphan != null && store.setEventIdForSync(todoId, orphan.id)) {
+                return try {
+                    calendars.updateEvent(orphan.id, spec, calId)
+                } catch (e: Exception) {
+                    false
+                }
+            }
+        } catch (e: Exception) {
+            // 认领失败不抛：下面按是否允许新插继续
+        }
+        if (!allowInsertFresh) return false
+        return insertFreshAndBind(todoId, spec, calId)
+    }
+
     private fun insertFreshAndBind(todoId: String, spec: TodoSpec, calId: Long): Boolean {
         if (calId <= 0) return false
         val newId = try {
@@ -508,7 +538,18 @@ class SyncEngine(context: Context) {
             -1L
         }
         if (newId <= 0) return false
-        return store.setEventIdForSync(todoId, newId)
+        val bound = store.setEventIdForSync(todoId, newId)
+        if (!bound) {
+            // R1：绑不上 eventId → 把刚插的日历事件补偿删掉，别让每次重试都多一条
+            val cleaned = try {
+                calendars.deleteEvent(newId)
+            } catch (e: Exception) {
+                false
+            }
+            Log.w(TAG, "新插事件绑不上 eventId，补偿删除" + if (cleaned) "成功" else "失败")
+            return false
+        }
+        return true
     }
 
     // ---------------- 小工具 ----------------

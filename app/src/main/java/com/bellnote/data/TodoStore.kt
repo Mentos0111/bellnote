@@ -1,4 +1,4 @@
-﻿package com.bellnote.data
+package com.bellnote.data
 
 import android.content.ContentValues
 import android.content.Context
@@ -569,6 +569,22 @@ class TodoStore(context: Context) {
 
     /** 同步层与账本共用同一个 SQLite 库/事务。仅模块内使用。 */
     internal fun syncWritableDatabase(): SQLiteDatabase = helper.writableDatabase
+
+    /** 某个 eventId 当前绑着的活跃账本行（M1 后最多一条）；找不到返回 null。 */
+    @Synchronized
+    fun activeByEventId(eventId: Long): LocalTodo? = try {
+        if (eventId <= 0) {
+            null
+        } else {
+            helper.readableDatabase.rawQuery(
+                "SELECT * FROM $TABLE WHERE $COL_EVENT_ID = ? AND $COL_STATUS = ? ORDER BY $COL_ID DESC LIMIT 1",
+                arrayOf(eventId.toString(), STATUS_ACTIVE)
+            ).use { cursor -> collect(cursor).firstOrNull() }
+        }
+    } catch (e: Exception) {
+        Log.w(TAG, "按 eventId 找活跃账本行失败", e)
+        null
+    }
 
     /** 某条账本行（本机自增 id）对应的稳定编号；找不到返回 null。 */
     @Synchronized

@@ -172,12 +172,32 @@ class SyncRepository(context: Context) {
 
     /** 首次加入空间：把本机账本行的 sync_id 换成规范待办号（同时版本号也重映射）。 */
     fun relinkLedger(db: SQLiteDatabase, from: String, to: String) {
+        if (from == to || from.isBlank()) return
         db.update(
             "todos",
             ContentValues().apply { put("sync_id", to) },
             "sync_id = ?",
             arrayOf(from)
         )
+        // R2：待重试日历队列里的 todo_id 也要跟着改名（否则首认领后按旧 id 找不到，pending 被静默删掉）。
+        // 目标 id 已经有 pending 时合并去重（保留目标那条，删掉旧名那条），不能丢。
+        val pendingTable = SyncSchema.TABLE_PENDING_CALENDAR
+        val col = SyncSchema.COL_PENDING_TODO_ID
+        val targetExists = try {
+            db.rawQuery("SELECT 1 FROM $pendingTable WHERE $col = ? LIMIT 1", arrayOf(to))
+                .use { it.moveToFirst() }
+        } catch (e: Exception) {
+            false
+        }
+        try {
+            if (targetExists) {
+                db.delete(pendingTable, "$col = ?", arrayOf(from))
+            } else {
+                db.update(pendingTable, ContentValues().apply { put(col, to) }, "$col = ?", arrayOf(from))
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("SyncStore", "rekey pending 失败：${e.javaClass.simpleName}")
+        }
     }
 
     fun pendingIds(): List<String> = SyncDb.pendingIds(database())
