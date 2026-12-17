@@ -39,8 +39,13 @@ data class ExternalCalendarEvent(
     /** 原始 DURATION（RFC5545）。 */
     val durationRaw: String?,
     /** 有参会人（Attendees 非空）→ 只读单向。 */
-    val hasAttendees: Boolean
-)
+    val hasAttendees: Boolean,
+    /** Attendees 表查不到 / 无权限 / 异常 → 不确定；按 fail-closed 当只读（B5）。 */
+    val attendeesUnknown: Boolean = false
+) {
+    /** 只要「有参会人」或「不确定是否没有参会人」，就不许把远端结果写回这个原件。 */
+    val maybeAttendees: Boolean get() = hasAttendees || attendeesUnknown
+}
 
 object CalendarScope {
     const val DEFAULT_DURATION_MINUTES = 60
@@ -397,7 +402,7 @@ object CalendarScope {
             location = event.location?.takeIf { it.isNotEmpty() },
             rrule = rrule,
             durationRaw = if (rrule != null || rawDuration != null) rawDuration else null,
-            readOnly = event.hasAttendees,
+            readOnly = event.maybeAttendees,
             ownerDevice = ownerDevice
         ).normalized()
         if (SyncValidate.content(content) != null) return null
@@ -412,12 +417,18 @@ object CalendarScope {
      * 重新认回同一个同步号。只在 oldEventId 已经不存在时才用，不做模糊匹配。
      */
     fun originKey(event: ExternalCalendarEvent): String {
+        // 不再把 endMillis 放进来：只改时长（DTEND 变）又换了 eventId 时，仍应能按同一原件重认。
+        // DURATION 是原始规则的稳定部分，保留；标题/开始/全天/规则/日历都不变才算「同一个原件」。
         val raw = listOf(
             event.calendarId.toString(), event.startMillis.toString(), if (event.allDay) "1" else "0",
-            event.title.trim(), event.rrule?.trim().orEmpty(), event.endMillis?.toString() ?: ""
+            event.title.trim(), event.rrule?.trim().orEmpty(), event.durationRaw?.trim().orEmpty()
         ).joinToString("\u0000")
         return SyncDigest.sha256Hex(raw.toByteArray(Charsets.UTF_8))
     }
+
+    /** 判断一条事件是不是只读记录时用的保守口径：有参会人 / 不确定 / 上次已标只读，任一为真即只读。 */
+    fun readOnlyRecord(liveMaybeAttendees: Boolean, currentReadOnly: Boolean): Boolean =
+        liveMaybeAttendees || currentReadOnly
 
     /** 「同步日程」镜像读回来与版本内容比较：镜像不带参会人/归属，只比用户可见字段。 */
     fun sameMirrorContent(actual: TodoContent, desired: TodoContent): Boolean =
@@ -425,17 +436,91 @@ object CalendarScope {
             desired.copy(ownerDevice = "", readOnly = false).normalized()
 }
 
-/**
- * 只读单向边界的纯决策：
- *  - 镜像日历（「同步日程」，isLocalOriginal=false）永远不会产生本地版本 —— 在镜像上改/删被忽略，
- *    下次同步按版本内容恢复；绝不回写原账号。
- *  - 本机原件（isLocalOriginal=true）才产生本地版本；含参会人的原件只有归属设备才允许（本机原件
- *    天然是归属设备，另一台没有它的原件）。
- */
+/** 旧接口（引擎重写前过渡用；下个 commit 删除）。 */
 object CalendarWritePolicy {
     fun mayEmitLocalVersion(isLocalOriginal: Boolean, isReadOnly: Boolean, localDeviceIsOwner: Boolean): Boolean {
         if (!isLocalOriginal) return false
         return !isReadOnly || localDeviceIsOwner
+    }
+}
+
+/**
+ * 本机扫描 → 要不要生成新版本的**纯决策**（B4 / B8）。
+ *
+ * 旧实现「所有 mirror 一律不发版本」是错的：无参会人（readOnly=false）的镜像本地改/删也是用户的编辑，
+ * 必须生成版本让归属设备写回原件；只有 readOnly=true（有参会人/不确定）的记录才单向，且只允许**真实
+ * ownerDevice == 本机** 的那一端发布改动（同账号两端各有只读原件时，只有一端是 owner，另一端不发布，
+ * 不会 A→B→A 互相振铃）。归属严格看内容里的 ownerDevice，不能用 map.ownerLocal 常量 true。
+ */
+object CalendarCapturePolicy {
+    enum class Action { EMIT_UPDATE, EMIT_TOMBSTONE, SKIP_UNCHANGED, SKIP_CONFLICT, SKIP_PENDING_REMOTE, SKIP_READONLY_NON_OWNER }
+
+    fun decide(
+        localDeviceId: String,
+        isReadOnlyRecord: Boolean,
+        ownerDevice: String,
+        livePresent: Boolean,
+        headPresent: Boolean,
+        headConflict: Boolean,
+        pendingRemote: Boolean,
+        unchanged: Boolean
+    ): Action {
+        if (headConflict) return Action.SKIP_CONFLICT
+        val owner = ownerDevice.ifEmpty { localDeviceId }
+        if (isReadOnlyRecord) {
+            // 只读：仅真实归属设备发布；非归属（包括同账号另一端的只读原件/镜像）一律不产版本
+            if (owner != localDeviceId) return Action.SKIP_READONLY_NON_OWNER
+            if (!livePresent) return if (headPresent) Action.EMIT_TOMBSTONE else Action.SKIP_UNCHANGED
+            return if (unchanged) Action.SKIP_UNCHANGED else Action.EMIT_UPDATE
+        }
+        // 可编辑（含无参会人的镜像）：远端结果还没写回前，别把旧本地内容当成新改动反盖 → pendingRemote
+        if (pendingRemote) return Action.SKIP_PENDING_REMOTE
+        if (!livePresent) return if (headPresent) Action.EMIT_TOMBSTONE else Action.SKIP_UNCHANGED
+        return if (unchanged) Action.SKIP_UNCHANGED else Action.EMIT_UPDATE
+    }
+}
+
+/**
+ * 合并结论 → 本机落库动作的**纯决策**（B2 / B4 / B5 / B6）。
+ * 冲突未选（有 base/无 base）时任何原件/镜像都不改不删；只读原件绝不写回；本机原件被改成超长/不合法
+ * （localValid=false）时不得用旧值反盖，留给 capture 计数、用户修正后再处理；查询不可用（lookupAvailable=false）
+ * 时不能当 missing 去删。
+ */
+object CalendarApplyPolicy {
+    enum class Action {
+        SKIP_CONFLICT, SKIP_READONLY, SKIP_UNAVAILABLE, SKIP_INVALID_LOCAL, SKIP_MISSING,
+        APPLY_ORIGINAL, APPLY_MIRROR, DELETE_ORIGINAL, DELETE_MIRROR
+    }
+
+    fun decide(
+        conflict: Boolean,
+        desiredPresent: Boolean,
+        rowOwnerLocal: Boolean,
+        desiredReadOnly: Boolean,
+        lookupAvailable: Boolean,
+        existingLocal: Boolean,
+        localValid: Boolean
+    ): Action {
+        if (conflict) return Action.SKIP_CONFLICT
+        if (!lookupAvailable && (rowOwnerLocal || desiredPresent)) return Action.SKIP_UNAVAILABLE
+        if (rowOwnerLocal) {
+            if (desiredPresent) {
+                if (desiredReadOnly) return Action.SKIP_READONLY
+                if (!existingLocal) return Action.SKIP_MISSING
+                if (!localValid) return Action.SKIP_INVALID_LOCAL
+                return Action.APPLY_ORIGINAL
+            }
+            if (desiredReadOnly) return Action.SKIP_READONLY
+            if (!existingLocal) return Action.SKIP_MISSING
+            return Action.DELETE_ORIGINAL
+        }
+        // 镜像（同步日程里的副本）
+        if (desiredPresent) {
+            if (existingLocal && !localValid) return Action.SKIP_INVALID_LOCAL
+            return Action.APPLY_MIRROR
+        }
+        if (!existingLocal) return Action.SKIP_MISSING
+        return Action.DELETE_MIRROR
     }
 }
 

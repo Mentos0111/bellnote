@@ -1020,7 +1020,7 @@ class SyncEngine(context: Context) {
         val raw = listOf(
             c.kind, c.title, c.startMillis.toString(), c.durationMinutes.toString(), c.note ?: "",
             c.repeat, c.present.toString(), c.allDay.toString(), c.location ?: "", c.rrule ?: "",
-            c.durationRaw ?: "", c.readOnly.toString(), c.ownerDevice, c.present.toString()
+            c.durationRaw ?: "", c.readOnly.toString(), c.ownerDevice
         ).joinToString("\u0000")
         return SyncDigest.sha256Hex(raw.toByteArray(Charsets.UTF_8))
     }

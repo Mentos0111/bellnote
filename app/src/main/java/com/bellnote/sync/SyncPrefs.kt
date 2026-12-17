@@ -39,20 +39,17 @@ object SyncPrefs {
 
     fun isEnabled(context: Context): Boolean = sp(context).getBoolean(KEY_ENABLED, false)
 
-    /** 已开启且配置完整时返回空间；否则 null。 */
+    /** 已开启且配置完整时返回空间；否则 null。B1：返回的 SyncSpace 必须带上已存的 scope。 */
     fun space(context: Context): SyncSpace? {
         val s = sp(context)
         if (!s.getBoolean(KEY_ENABLED, false)) return null
-        val server = s.getString(KEY_SERVER, "") ?: ""
-        val spaceId = s.getString(KEY_SPACE, "") ?: ""
-        val topic = s.getString(KEY_TOPIC, "") ?: ""
-        val key = s.getString(KEY_KEY, "") ?: ""
-        if (server.isEmpty() || spaceId.isEmpty() || topic.isEmpty() || key.isEmpty()) return null
-        return try {
-            SyncSpace(server, spaceId, topic, key)
-        } catch (e: Exception) {
-            null
-        }
+        return SyncSpaceStore.restore(
+            server = s.getString(KEY_SERVER, ""),
+            spaceId = s.getString(KEY_SPACE, ""),
+            topic = s.getString(KEY_TOPIC, ""),
+            keyBase64 = s.getString(KEY_KEY, ""),
+            scopeWire = s.getString(KEY_SCOPE, null)
+        )
     }
 
     fun deviceId(context: Context): String = sp(context).getString(KEY_DEVICE, "") ?: ""

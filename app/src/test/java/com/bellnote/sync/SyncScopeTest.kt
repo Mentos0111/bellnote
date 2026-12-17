@@ -350,16 +350,76 @@ class SyncScopeTest {
     }
 
     @Test
-    fun calendarWritePolicyBlocksAllMirrorEditsAndAllowsWritableOwner() {
-        // 镜像（同步日程里）任何本地改删都不产版本
-        assertFalse(CalendarWritePolicy.mayEmitLocalVersion(false, false, true))
-        assertFalse(CalendarWritePolicy.mayEmitLocalVersion(false, true, true))
-        assertFalse(CalendarWritePolicy.mayEmitLocalVersion(false, false, false))
-        // 本机原件：无参会人可双向
-        assertTrue(CalendarWritePolicy.mayEmitLocalVersion(true, false, true))
-        // 含参会人的原件：只有归属设备能产生（远程镜像一律不行）
-        assertTrue(CalendarWritePolicy.mayEmitLocalVersion(true, true, true))
-        assertFalse(CalendarWritePolicy.mayEmitLocalVersion(true, true, false))
+    fun capturePolicy_writableMirrorEditsEmitButReadOnlyNonOwnerNeverDoes() {
+        // 无参会人镜像（readOnly=false）的本地改/删必须能生成版本（B4）
+        assertEquals(CalendarCapturePolicy.Action.EMIT_UPDATE, CalendarCapturePolicy.decide(devB, false, devA, true, true, false, false, false))
+        assertEquals(CalendarCapturePolicy.Action.EMIT_TOMBSTONE, CalendarCapturePolicy.decide(devB, false, devA, false, true, false, false, false))
+        assertEquals(CalendarCapturePolicy.Action.SKIP_UNCHANGED, CalendarCapturePolicy.decide(devB, false, devA, true, true, false, false, true))
+        // 只读 + 归属设备：正常发布自己的改动 / 删除
+        assertEquals(CalendarCapturePolicy.Action.EMIT_UPDATE, CalendarCapturePolicy.decide(devA, true, devA, true, true, false, false, false))
+        assertEquals(CalendarCapturePolicy.Action.EMIT_TOMBSTONE, CalendarCapturePolicy.decide(devA, true, devA, false, true, false, false, false))
+        assertEquals(CalendarCapturePolicy.Action.SKIP_UNCHANGED, CalendarCapturePolicy.decide(devA, true, devA, true, true, false, false, true))
+        // 只读 + 非归属（镜像 / 同账号另一端副本）：改、删都不产版本
+        assertEquals(CalendarCapturePolicy.Action.SKIP_READONLY_NON_OWNER, CalendarCapturePolicy.decide(devB, true, devA, true, true, false, false, false))
+        assertEquals(CalendarCapturePolicy.Action.SKIP_READONLY_NON_OWNER, CalendarCapturePolicy.decide(devB, true, devA, false, true, false, false, false))
+        // 冲突未选：任何一端都不写
+        assertEquals(CalendarCapturePolicy.Action.SKIP_CONFLICT, CalendarCapturePolicy.decide(devA, false, devA, true, true, true, false, false))
+        assertEquals(CalendarCapturePolicy.Action.SKIP_CONFLICT, CalendarCapturePolicy.decide(devB, false, devA, true, true, true, false, false))
+        // 远端 head 还没落库前，旧本地内容不能反盖（writable）
+        assertEquals(CalendarCapturePolicy.Action.SKIP_PENDING_REMOTE, CalendarCapturePolicy.decide(devB, false, devA, true, true, false, true, false))
+    }
+
+    @Test
+    fun capturePolicy_sameAccountTwoReadOnlyOriginalsDoNotPingPong() {
+        // 两个设备各自扫描同一份账号里的含参会人原事件，都记为 ownerDevice=自己（各 1 条版本）；
+        // 交换后合并视图按确定规则只认一个 owner（这里 devA）；之后 B（非归属）不再发布，不会 A→B→A 无限增版本。
+        val a = calendarContent(id1, owner = devA, device = devA)
+        val b = calendarContent(id1, owner = devB, device = devB)
+        val merged = SyncLedger(listOf(a, b))
+        val outcome = merged.outcome(id1)
+        assertFalse(outcome.conflict)
+        assertEquals(devA, outcome.content!!.ownerDevice)
+        // A 是归属：本机内容与合并视图一致 → 不再发
+        assertEquals(CalendarCapturePolicy.Action.SKIP_UNCHANGED, CalendarCapturePolicy.decide(devA, true, devA, true, true, false, false, true))
+        // B 不是归属：即使它的本地副本内容/owner 不同，也不产版本（不漂移、不振铃）
+        assertEquals(CalendarCapturePolicy.Action.SKIP_READONLY_NON_OWNER, CalendarCapturePolicy.decide(devB, true, devA, true, true, false, false, false))
+        // 再多次合并/读视图，owner 始终是 devA（确定性，不随版本追加漂移）
+        val again = SyncLedger(merged.all())
+        assertEquals(devA, again.outcome(id1).content!!.ownerDevice)
+        assertEquals(devA, again.outcome(id1).content!!.ownerDevice)
+    }
+
+    @Test
+    fun applyPolicy_neverTouchesAnythingWhileConflictUnresolvedWithOrWithoutBase() {
+        // 有 base 的冲突：desired=base（present），本机原件在 → 也绝不能在选前改写
+        assertEquals(CalendarApplyPolicy.Action.SKIP_CONFLICT, CalendarApplyPolicy.decide(true, true, true, false, true, true, true))
+        assertEquals(CalendarApplyPolicy.Action.SKIP_CONFLICT, CalendarApplyPolicy.decide(true, false, true, false, true, true, true))
+        // 无 base 的冲突：outcome.content=null（不是真墓碑！）→ 选前不改不删原件/镜像
+        assertEquals(CalendarApplyPolicy.Action.SKIP_CONFLICT, CalendarApplyPolicy.decide(true, false, true, false, true, true, true))
+        assertEquals(CalendarApplyPolicy.Action.SKIP_CONFLICT, CalendarApplyPolicy.decide(true, false, false, false, true, true, true))
+        assertEquals(CalendarApplyPolicy.Action.SKIP_CONFLICT, CalendarApplyPolicy.decide(true, true, false, false, true, true, true))
+        // 选完后可能真的 delete（可双向、无只读、原件在）
+        assertEquals(CalendarApplyPolicy.Action.DELETE_ORIGINAL, CalendarApplyPolicy.decide(false, false, true, false, true, true, true))
+        assertEquals(CalendarApplyPolicy.Action.DELETE_MIRROR, CalendarApplyPolicy.decide(false, false, false, false, true, true, true))
+        assertEquals(CalendarApplyPolicy.Action.APPLY_ORIGINAL, CalendarApplyPolicy.decide(false, true, true, false, true, true, true))
+        assertEquals(CalendarApplyPolicy.Action.APPLY_MIRROR, CalendarApplyPolicy.decide(false, true, false, false, true, true, true))
+    }
+
+    @Test
+    fun applyPolicy_readOnlyNeverWritesBackAndInvalidLocalIsPreserved() {
+        // 只读（有参会人 / 归属不确定）：present 或 tombstone 都不写回本机原件
+        assertEquals(CalendarApplyPolicy.Action.SKIP_READONLY, CalendarApplyPolicy.decide(false, true, true, true, true, true, true))
+        assertEquals(CalendarApplyPolicy.Action.SKIP_READONLY, CalendarApplyPolicy.decide(false, false, true, true, true, true, true))
+        // B6：本机原件被改成超长/不合法（localValid=false）→ 不得用旧值反盖；镜像被改成不合法也不盖
+        assertEquals(CalendarApplyPolicy.Action.SKIP_INVALID_LOCAL, CalendarApplyPolicy.decide(false, true, true, false, true, true, false))
+        assertEquals(CalendarApplyPolicy.Action.SKIP_INVALID_LOCAL, CalendarApplyPolicy.decide(false, true, false, false, true, true, false))
+        // B3：查询不可用（lookupAvailable=false）不能当 missing 去删/写
+        assertEquals(CalendarApplyPolicy.Action.SKIP_UNAVAILABLE, CalendarApplyPolicy.decide(false, true, true, false, false, true, true))
+        assertEquals(CalendarApplyPolicy.Action.SKIP_UNAVAILABLE, CalendarApplyPolicy.decide(false, false, true, false, false, true, true))
+        assertEquals(CalendarApplyPolicy.Action.SKIP_UNAVAILABLE, CalendarApplyPolicy.decide(false, true, false, false, false, true, true))
+        // 原件已经不在（本机用户删了）→ 不往用户账号里重建，等 capture 写墓碑
+        assertEquals(CalendarApplyPolicy.Action.SKIP_MISSING, CalendarApplyPolicy.decide(false, true, true, false, true, false, true))
+        assertEquals(CalendarApplyPolicy.Action.SKIP_MISSING, CalendarApplyPolicy.decide(false, false, true, false, true, false, true))
     }
 
     // ---------------- 合并 / 认领 / 冲突 ----------------
@@ -426,5 +486,92 @@ class SyncScopeTest {
         assertTrue(withUntil.contains("2027-12-31"))
         assertEquals("不重复", CalendarText.repeatLabel(null))
         assertEquals("按原规则重复", CalendarText.repeatLabel("garbage"))
+    }
+
+    // ---------------- 审查返工 B1 / B5 / B7 ----------------
+
+    @Test
+    fun b1_savedPrefsFieldsRestoreAllScopeAndPairCodeStillCarriesIt() {
+        val space = PairCode.newSpace("https://ntfy.sh", scope = SyncScope.ALL_CALENDAR)
+        // 模拟 SyncPrefs.saveNewSpace 存下 server/spaceId/topic/key/scope.wire 五个原始字段
+        val restored = SyncSpaceStore.restore(space.server, space.spaceId, space.topic, space.keyBase64, space.scope.wire)
+        assertNotNull(restored)
+        assertEquals(SyncScope.ALL_CALENDAR, restored!!.scope)
+        val code = PairCode.encode(restored)
+        // 新设备 decode 后必须仍是 all_calendar（B1 前这里会解码出 bellnote / v1）
+        val onNewDevice = PairCode.decode(code)
+        assertEquals(SyncScope.ALL_CALENDAR, onNewDevice.scope)
+        assertEquals(space.spaceId, onNewDevice.spaceId)
+        assertEquals(space.topic, onNewDevice.topic)
+        // 旧 v1 码（仅 Bellnote）仍解成 bellnote；没存 scope 的旧字段也回退 bellnote
+        val oldSpace = PairCode.newSpace("https://ntfy.sh")
+        assertEquals(SyncScope.BELLNOTE, PairCode.decode(PairCode.encode(oldSpace)).scope)
+        assertEquals(SyncScope.BELLNOTE, SyncSpaceStore.restore(space.server, space.spaceId, space.topic, space.keyBase64, null)!!.scope)
+        assertNull(SyncSpaceStore.restore("", space.spaceId, space.topic, space.keyBase64, space.scope.wire))
+    }
+
+    @Test
+    fun b5_unknownAttendeeStateIsTreatedAsReadOnlyAndOrganizerAloneIsNotEnough() {
+        val unknown = calendarEvent(startMillis = todayStart, hasAttendees = false).copy(attendeesUnknown = true)
+        assertTrue(unknown.maybeAttendees)
+        val c = CalendarScope.toContent(unknown, devA)!!
+        assertTrue(c.readOnly)
+        // 没有参会人也「不确定」→ 只读 fail-closed；查询成功且确实没有 → 才可写
+        val clear = calendarEvent(startMillis = todayStart, hasAttendees = false)
+        assertFalse(clear.maybeAttendees)
+        assertFalse(CalendarScope.toContent(clear, devA)!!.readOnly)
+        // 保守只读记录即使 ownerDevice=本机，也只在本机是 owner 时可发布；非归属端一律 SKIP
+        assertEquals(
+            CalendarCapturePolicy.Action.SKIP_READONLY_NON_OWNER,
+            CalendarCapturePolicy.decide(devB, true, devA, true, true, false, false, false)
+        )
+        // 已存的 readOnly=false 记录，后续 readOnly 变 true（Attendees 才可读）→ 视为只读升级（owner 可发新版本）
+        assertTrue(CalendarScope.readOnlyRecord(liveMaybeAttendees = true, currentReadOnly = false))
+        assertTrue(CalendarScope.readOnlyRecord(liveMaybeAttendees = false, currentReadOnly = true))
+        assertFalse(CalendarScope.readOnlyRecord(liveMaybeAttendees = false, currentReadOnly = false))
+    }
+
+    @Test
+    fun b7_longRunningMultiDayEventIsIncludedAndLongEndedOneIsExcluded() {
+        // 3 天前开始、明天结束、无 RRULE 的普通事件 → 必须纳入（旧 SQL 只看 DTSTART>=today-2d 会漏）
+        val longRunning = calendarEvent(
+            startMillis = todayStart - 3 * 86_400_000L,
+            endMillis = todayStart + 86_400_000L,
+            allDay = false, rrule = null
+        )
+        assertTrue(CalendarScope.include(longRunning, todayStart, zone))
+        // 同理，全天跨多天从 3 天前到明天 → 纳入
+        val longAllDay = calendarEvent(
+            startMillis = utcMidnightFor(today.minusDays(3)),
+            endMillis = utcMidnightFor(today.plusDays(1)),
+            allDay = true, rrule = null
+        )
+        assertTrue(CalendarScope.include(longAllDay, todayStart, zone))
+        // 3 天前开始、昨天就结束的长事件 → 排除
+        val longEnded = calendarEvent(
+            startMillis = todayStart - 5 * 86_400_000L,
+            endMillis = todayStart - 86_400_000L,
+            allDay = false, rrule = null
+        )
+        assertFalse(CalendarScope.include(longEnded, todayStart, zone))
+        // DURATION-only 的进行中事件（没有 DTEND）也按 DURATION 判未结束
+        val durationOnly = calendarEvent(
+            startMillis = todayStart - 3 * 86_400_000L, endMillis = null, allDay = false,
+            durationRaw = "P4D"
+        )
+        assertTrue(CalendarScope.include(durationOnly, todayStart, zone))
+    }
+
+    private fun utcMidnightFor(d: LocalDate): Long = d.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+
+    @Test
+    fun originKeyIgnoresEndMillisSoDurationChangePlusNewEventIdCanRebind() {
+        val before = calendarEvent(eventId = 10, startMillis = todayStart, endMillis = todayStart + 3_600_000L)
+        val after = calendarEvent(eventId = 99, startMillis = todayStart, endMillis = todayStart + 7_200_000L)
+        assertEquals(CalendarScope.originKey(before), CalendarScope.originKey(after))
+        // 标题/开始/规则变了就不算同一个原件
+        assertFalse(CalendarScope.originKey(before) == CalendarScope.originKey(before.copy(title = "别的")))
+        assertFalse(CalendarScope.originKey(before) == CalendarScope.originKey(before.copy(startMillis = todayStart + 60_000)))
+        assertFalse(CalendarScope.originKey(before) == CalendarScope.originKey(before.copy(rrule = "FREQ=DAILY")))
     }
 }

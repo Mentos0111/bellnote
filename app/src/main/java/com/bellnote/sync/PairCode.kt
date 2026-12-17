@@ -179,3 +179,26 @@ object PairCode {
         }
     }
 }
+
+/**
+ * 本机 SharedPreferences 里存的原始字段 → SyncSpace（纯 JVM，方便测「新建 all_calendar → 保存 → 读回 → pairCode」）。
+ * B1：还原时必须把已存 scope 一起放回 SyncSpace，否则 PairCode.encode 会退回 v1（丢范围）。
+ */
+object SyncSpaceStore {
+    fun restore(
+        server: String?,
+        spaceId: String?,
+        topic: String?,
+        keyBase64: String?,
+        scopeWire: String?
+    ): SyncSpace? {
+        if (server.isNullOrEmpty() || spaceId.isNullOrEmpty() || topic.isNullOrEmpty() || keyBase64.isNullOrEmpty()) {
+            return null
+        }
+        return try {
+            SyncSpace(server, spaceId, topic, keyBase64, SyncScope.fromWire(scopeWire) ?: SyncScope.BELLNOTE)
+        } catch (e: Exception) {
+            null
+        }
+    }
+}
