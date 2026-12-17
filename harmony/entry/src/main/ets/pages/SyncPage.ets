@@ -1,3 +1,4 @@
+import { T } from '../theme/Theme';
 /**
  * 跨设备同步页（Android 3.22.0 SyncActivity.kt + activity_sync.xml 的 ArkUI 移植）。
  * 结构/文案/按钮顺序照原版；本轮只接「仅 Bellnote 账本」范围：新建/加入/立即同步/导出/导入/停用/复制配对码。
@@ -17,16 +18,6 @@ import { CalendarScopeProbeResult, probeCalendarScope, probeSummaryText } from '
 import { MAX_PACKAGE_BYTES, NTFY_DEFAULT, SyncFormatException, checkEndpoint } from '../sync/SyncModels';
 import { SCOPE_ALL_CALENDAR, SCOPE_BELLNOTE } from '../sync/SyncCodec';
 
-const WINDOW_BG = '#F7F7F6';
-const SURFACE = '#FFFFFF';
-const CARD_STROKE = '#E6EDEB';
-const PRIMARY = '#1F2321';
-const PRIMARY_DARK = '#0E1110';
-const TEXT_PRIMARY = '#15181A';
-const TEXT_SECONDARY = '#6D7375';
-const ON_PRIMARY = '#FFFFFF';
-const DANGER = '#C94848';
-const ACCENT = '#9A7B2E';
 
 const SYNC_INTRO = '默认关闭。可选两种同步范围：① 仅 Bellnote（默认）：只同步 Bellnote 自己的待办账本（标题、开始时间、时长、备注、重复规则、是否删除）；② 系统日历全部待办：另外同步可写日历里今天起未结束的日程（含其他 App 建的全天、重复、带地点/备注的日程）。不同步本机 eventId、日历账号、设置、AI Key、ntfy 收件设置和日志。';
 const SCOPE_LABEL = '同步范围（新建时选；加入时跟随对方配对码）';
@@ -643,7 +634,7 @@ export struct SyncPage {
       Row() {
         Text('←')
           .fontSize(26)
-          .fontColor(ON_PRIMARY)
+          .fontColor(T.actionBarText)
       }
       .width(44)
       .height(44)
@@ -655,13 +646,13 @@ export struct SyncPage {
       Text('跨设备同步')
         .fontSize(20)
         .fontWeight(FontWeight.Bold)
-        .fontColor(ON_PRIMARY)
+        .fontColor(T.actionBarText)
         .margin({ left: 4 })
       Blank()
     }
     .width('100%')
     .height(56)
-    .backgroundColor(PRIMARY_DARK)
+    .backgroundColor(T.primaryDark)
     .alignItems(VerticalAlign.Center)
   }
 
@@ -671,7 +662,7 @@ export struct SyncPage {
       .width('100%')
       .fontSize(12)
       .lineHeight(18)
-      .fontColor(TEXT_SECONDARY)
+      .fontColor(T.textSecondary)
       .margin({ top: marginTop })
   }
 
@@ -684,7 +675,7 @@ export struct SyncPage {
       .width('100%')
       .fontSize(12)
       .lineHeight(18)
-      .fontColor(TEXT_SECONDARY)
+      .fontColor(T.textSecondary)
       .margin({ top: marginTop })
   }
 
@@ -694,7 +685,7 @@ export struct SyncPage {
       .width('100%')
       .fontSize(13)
       .fontWeight(FontWeight.Bold)
-      .fontColor(TEXT_SECONDARY)
+      .fontColor(T.textSecondary)
       .margin({ top: marginTop })
   }
 
@@ -703,7 +694,7 @@ export struct SyncPage {
     Text(text)
       .width('100%')
       .fontSize(12)
-      .fontColor(TEXT_SECONDARY)
+      .fontColor(T.textSecondary)
       .letterSpacing(0.24)
       .margin({ top: marginTop })
   }
@@ -715,8 +706,8 @@ export struct SyncPage {
       .height(44)
       .fontSize(16)
       .fontWeight(FontWeight.Bold)
-      .fontColor(ON_PRIMARY)
-      .backgroundColor(PRIMARY)
+      .fontColor(T.onPrimary)
+      .backgroundColor(T.primary)
       .borderRadius(18)
       .margin({ top: marginTop })
       .opacity(this.primaryDisabled(tap) ? 0.45 : 1)
@@ -756,8 +747,8 @@ export struct SyncPage {
       .height(44)
       .fontSize(16)
       .fontWeight(FontWeight.Bold)
-      .fontColor(ON_PRIMARY)
-      .backgroundColor(PRIMARY)
+      .fontColor(T.onPrimary)
+      .backgroundColor(T.primary)
       .borderRadius(18)
       .margin({ top: 10 })
       .opacity((this.syncing || this.busy) ? 0.45 : 1)
@@ -774,10 +765,10 @@ export struct SyncPage {
       .height(44)
       .fontSize(15)
       .fontWeight(FontWeight.Bold)
-      .fontColor(PRIMARY)
-      .backgroundColor(SURFACE)
+      .fontColor(T.primary)
+      .backgroundColor(T.surface)
       .borderRadius(16)
-      .border({ width: 1, color: CARD_STROKE })
+      .border({ width: 1, color: T.cardStroke })
       .margin({ top: marginTop })
       .opacity(this.tonalDisabled(tap) ? 0.45 : 1)
       .enabled(!this.tonalDisabled(tap))
@@ -808,10 +799,10 @@ export struct SyncPage {
       .width('100%')
       .height(44)
       .fontSize(15)
-      .fontColor(DANGER)
-      .backgroundColor(SURFACE)
+      .fontColor(T.danger)
+      .backgroundColor(T.surface)
       .borderRadius(16)
-      .border({ width: 1, color: CARD_STROKE })
+      .border({ width: 1, color: T.cardStroke })
       .margin({ top: marginTop })
       .opacity((this.busy || this.syncing) ? 0.45 : 1)
       .enabled(!this.busy && !this.syncing)
@@ -832,19 +823,19 @@ export struct SyncPage {
             .width(10)
             .height(10)
             .borderRadius(5)
-            .backgroundColor(ACCENT)
+            .backgroundColor(T.accent)
         }
       }
       .width(20)
       .height(20)
       .borderRadius(10)
-      .border({ width: 1.5, color: this.scopeIndex === index ? ACCENT : TEXT_SECONDARY })
+      .border({ width: 1.5, color: this.scopeIndex === index ? T.accent : T.textSecondary })
       .margin({ right: 8 })
 
       Text(label)
         .layoutWeight(1)
         .fontSize(15)
-        .fontColor(TEXT_PRIMARY)
+        .fontColor(T.textPrimary)
         .lineHeight(22)
     }
     .width('100%')
@@ -870,7 +861,7 @@ export struct SyncPage {
           .width('100%')
           .fontSize(12)
           .lineHeight(18)
-          .fontColor(DANGER)
+          .fontColor(T.danger)
           .margin({ top: 6 })
       }
 
@@ -880,11 +871,11 @@ export struct SyncPage {
         .width('100%')
         .height(48)
         .fontSize(15)
-        .fontColor(TEXT_PRIMARY)
-        .placeholderColor(TEXT_SECONDARY)
-        .backgroundColor(SURFACE)
+        .fontColor(T.textPrimary)
+        .placeholderColor(T.textSecondary)
+        .backgroundColor(T.surface)
         .borderRadius(14)
-        .border({ width: 1, color: CARD_STROKE })
+        .border({ width: 1, color: T.cardStroke })
         .padding({ left: 12, right: 12 })
         .margin({ top: 6 })
         .onChange((value: string) => {
@@ -900,16 +891,16 @@ export struct SyncPage {
             .width('100%')
             .fontSize(12)
             .lineHeight(18)
-            .fontColor(TEXT_SECONDARY)
+            .fontColor(T.textSecondary)
           TextArea({ text: this.joinCode, placeholder: '粘贴对方的配对码（BNSYNC1. 开头）' })
             .width('100%')
             .height(96)
             .fontSize(13)
-            .fontColor(TEXT_PRIMARY)
-            .placeholderColor(TEXT_SECONDARY)
-            .backgroundColor(SURFACE)
+            .fontColor(T.textPrimary)
+            .placeholderColor(T.textSecondary)
+            .backgroundColor(T.surface)
             .borderRadius(12)
-            .border({ width: 1, color: CARD_STROKE })
+            .border({ width: 1, color: T.cardStroke })
             .margin({ top: 8 })
             .onChange((value: string) => {
               this.joinCode = value;
@@ -919,10 +910,10 @@ export struct SyncPage {
               .layoutWeight(1)
               .height(40)
               .fontSize(15)
-              .fontColor(PRIMARY)
-              .backgroundColor(SURFACE)
+              .fontColor(T.primary)
+              .backgroundColor(T.surface)
               .borderRadius(16)
-              .border({ width: 1, color: CARD_STROKE })
+              .border({ width: 1, color: T.cardStroke })
               .onClick(() => {
                 this.joinOpen = false;
                 this.joinCode = '';
@@ -932,8 +923,8 @@ export struct SyncPage {
               .height(40)
               .fontSize(15)
               .fontWeight(FontWeight.Bold)
-              .fontColor(ON_PRIMARY)
-              .backgroundColor(PRIMARY)
+              .fontColor(T.onPrimary)
+              .backgroundColor(T.primary)
               .borderRadius(16)
               .opacity((this.busy || this.syncing) ? 0.45 : 1)
               .enabled(!this.busy && !this.syncing)
@@ -946,9 +937,9 @@ export struct SyncPage {
         }
         .width('100%')
         .padding(12)
-        .backgroundColor(SURFACE)
+        .backgroundColor(T.surface)
         .borderRadius(14)
-        .border({ width: 1, color: CARD_STROKE })
+        .border({ width: 1, color: T.cardStroke })
         .margin({ top: 10 })
       }
 
@@ -970,7 +961,7 @@ export struct SyncPage {
           .width('100%')
           .fontSize(12)
           .lineHeight(18)
-          .fontColor(DANGER)
+          .fontColor(T.danger)
           .margin({ top: 6 })
       }
       this.dynHint(4, 6)
@@ -984,10 +975,10 @@ export struct SyncPage {
         .fontSize(12)
         .lineHeight(18)
         .fontFamily('monospace')
-        .fontColor(TEXT_PRIMARY)
-        .backgroundColor(SURFACE)
+        .fontColor(T.textPrimary)
+        .backgroundColor(T.surface)
         .borderRadius(14)
-        .border({ width: 1, color: CARD_STROKE })
+        .border({ width: 1, color: T.cardStroke })
         .padding(14)
         .margin({ top: 6 })
         .copyOption(CopyOptions.LocalDevice)
@@ -1019,7 +1010,7 @@ export struct SyncPage {
               .width('100%')
               .fontSize(12)
               .lineHeight(18)
-              .fontColor(DANGER)
+              .fontColor(T.danger)
               .margin({ top: 8 })
           } else if (this.loaded && this.syncEnabled) {
             this.enabledGroup()
@@ -1039,6 +1030,6 @@ export struct SyncPage {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(WINDOW_BG)
+    .backgroundColor(T.windowBg)
   }
 }

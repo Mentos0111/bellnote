@@ -1,3 +1,4 @@
+import { T } from '../theme/Theme';
 /**
  * 处理同步冲突页（Android 3.22.0 SyncConflictActivity.kt + activity_sync_conflict.xml + item_sync_version.xml 的 ArkUI 移植）。
  * 同一件事的并发版本按「版本 A / 版本 B …」逐个整条列出（不合并字段）；选定前什么都不改；
@@ -10,14 +11,6 @@ import { SyncFormatException, SyncVersion, TodoContent } from '../sync/SyncModel
 import { TodoOutcome } from '../sync/SyncMath';
 import { requestAutoSync } from '../sync/SyncAuto';
 
-const WINDOW_BG = '#F7F7F6';
-const SURFACE = '#FFFFFF';
-const CARD_STROKE = '#E6EDEB';
-const PRIMARY = '#1F2321';
-const PRIMARY_DARK = '#0E1110';
-const TEXT_PRIMARY = '#15181A';
-const TEXT_SECONDARY = '#6D7375';
-const ON_PRIMARY = '#FFFFFF';
 
 const INTRO = '同一件事出现了分叉的版本。没有选之前不会替你做主，也不会丢任何一份；本机账本先停在两边共同的旧状态。选定后会生成一个覆盖所有旧分支的新版本，并写回本机账本和日历。';
 const EMPTY_TEXT = '没有待处理的冲突。';
@@ -186,7 +179,7 @@ export struct SyncConflictPage {
       Row() {
         Text('←')
           .fontSize(26)
-          .fontColor(ON_PRIMARY)
+          .fontColor(T.actionBarText)
       }
       .width(44)
       .height(44)
@@ -198,13 +191,13 @@ export struct SyncConflictPage {
       Text('处理同步冲突')
         .fontSize(20)
         .fontWeight(FontWeight.Bold)
-        .fontColor(ON_PRIMARY)
+        .fontColor(T.actionBarText)
         .margin({ left: 4 })
       Blank()
     }
     .width('100%')
     .height(56)
-    .backgroundColor(PRIMARY_DARK)
+    .backgroundColor(T.primaryDark)
     .alignItems(VerticalAlign.Center)
   }
 
@@ -215,13 +208,13 @@ export struct SyncConflictPage {
         .width('100%')
         .fontSize(14)
         .fontWeight(FontWeight.Bold)
-        .fontColor(TEXT_PRIMARY)
+        .fontColor(T.textPrimary)
 
       Text(this.describe(version))
         .width('100%')
         .fontSize(12)
         .lineHeight(18)
-        .fontColor(TEXT_SECONDARY)
+        .fontColor(T.textSecondary)
         .margin({ top: 6 })
 
       Button('选「' + this.versionLabel(index) + '」', { type: ButtonType.Normal })
@@ -229,10 +222,10 @@ export struct SyncConflictPage {
         .height(44)
         .fontSize(15)
         .fontWeight(FontWeight.Bold)
-        .fontColor(PRIMARY)
-        .backgroundColor(SURFACE)
+        .fontColor(T.primary)
+        .backgroundColor(T.surface)
         .borderRadius(16)
-        .border({ width: 1, color: CARD_STROKE })
+        .border({ width: 1, color: T.cardStroke })
         .margin({ top: 10 })
         .onClick(() => {
           this.confirmChoose(o, version, this.versionLabel(index));
@@ -240,9 +233,9 @@ export struct SyncConflictPage {
     }
     .width('100%')
     .padding(14)
-    .backgroundColor(SURFACE)
+    .backgroundColor(T.surface)
     .borderRadius(15)
-    .border({ width: 1, color: CARD_STROKE })
+    .border({ width: 1, color: T.cardStroke })
     .margin({ top: 10 })
     .alignItems(HorizontalAlign.Start)
   }
@@ -254,7 +247,7 @@ export struct SyncConflictPage {
         .width('100%')
         .fontSize(14)
         .fontWeight(FontWeight.Bold)
-        .fontColor(TEXT_PRIMARY)
+        .fontColor(T.textPrimary)
         .margin({ top: 18, bottom: 2 })
 
       ForEach(this.sortedHeads(o), (v: SyncVersion, idx: number) => {
@@ -274,7 +267,7 @@ export struct SyncConflictPage {
             .width('100%')
             .fontSize(12)
             .lineHeight(18)
-            .fontColor(TEXT_SECONDARY)
+            .fontColor(T.textSecondary)
             .margin({ top: 6 })
 
           if (this.loaded && this.loadError.length > 0) {
@@ -282,14 +275,14 @@ export struct SyncConflictPage {
               .width('100%')
               .fontSize(12)
               .lineHeight(18)
-              .fontColor('#C94848')
+              .fontColor(T.danger)
               .margin({ top: 16 })
           } else if (this.loaded && this.conflicts.length === 0) {
             Text(EMPTY_TEXT)
               .width('100%')
               .fontSize(12)
               .lineHeight(18)
-              .fontColor(TEXT_SECONDARY)
+              .fontColor(T.textSecondary)
               .margin({ top: 16 })
           } else {
             ForEach(this.conflicts, (o: TodoOutcome) => {
@@ -308,6 +301,6 @@ export struct SyncConflictPage {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(WINDOW_BG)
+    .backgroundColor(T.windowBg)
   }
 }

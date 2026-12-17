@@ -1,3 +1,4 @@
+import { T } from '../theme/Theme';
 import { common } from '@kit.AbilityKit';
 import {
   AllEventInfo, loadAllCalendarEvents
@@ -6,15 +7,6 @@ import { TodoItem } from '../model/TodoModel';
 import { deleteTodoWithLedger, recoverPendingTodoOps } from '../data/TodoOps';
 
 // Android 3.22.0 AllEventsActivity / AllEventsAdapter / activity_all_events.xml / item_all_event.xml / item_day_header.xml
-const WINDOW_BG = '#F7F7F6';
-const SURFACE = '#FFFFFF';
-const CARD_STROKE = '#E6EDEB';
-const PRIMARY = '#1F2321';
-const PRIMARY_DARK = '#0E1110';
-const TEXT_PRIMARY = '#15181A';
-const TEXT_SECONDARY = '#6D7375';
-const DANGER = '#C94848';
-const ON_PRIMARY = '#FFFFFF';
 
 const DAY_WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
@@ -195,7 +187,7 @@ export struct AllEventsPage {
       },
       secondaryButton: {
         value: '删除',
-        fontColor: DANGER,
+        fontColor: T.danger,
         action: () => {
           this.deleteEvent(info);
         }
@@ -243,7 +235,7 @@ export struct AllEventsPage {
       Row() {
         Text('←')
           .fontSize(26)
-          .fontColor(ON_PRIMARY)
+          .fontColor(T.actionBarText)
       }
       .width(44)
       .height(44)
@@ -255,13 +247,13 @@ export struct AllEventsPage {
       Text('全部日程')
         .fontSize(20)
         .fontWeight(FontWeight.Bold)
-        .fontColor(ON_PRIMARY)
+        .fontColor(T.actionBarText)
         .margin({ left: 4 })
       Blank()
     }
     .width('100%')
     .height(56)
-    .backgroundColor(PRIMARY_DARK)
+    .backgroundColor(T.primaryDark)
     .alignItems(VerticalAlign.Center)
   }
 
@@ -272,25 +264,25 @@ export struct AllEventsPage {
         .width('100%')
         .fontSize(16)
         .fontWeight(FontWeight.Bold)
-        .fontColor(TEXT_PRIMARY)
+        .fontColor(T.textPrimary)
         .maxLines(2)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
       Text(this.spanText(info))
         .width('100%')
         .fontSize(13)
-        .fontColor(PRIMARY)
+        .fontColor(T.primary)
         .margin({ top: 4 })
       Text(this.metaText(info))
         .width('100%')
         .fontSize(12)
-        .fontColor(TEXT_SECONDARY)
+        .fontColor(T.textSecondary)
         .margin({ top: 4 })
     }
     .width('100%')
     .padding(14)
-    .backgroundColor(SURFACE)
+    .backgroundColor(T.surface)
     .borderRadius(15)
-    .border({ width: 1, color: CARD_STROKE })
+    .border({ width: 1, color: T.cardStroke })
     .alignItems(HorizontalAlign.Start)
     .margin({ bottom: 10 })
     .onClick(() => {
@@ -305,13 +297,13 @@ export struct AllEventsPage {
         Text(this.summaryText())
           .width('100%')
           .fontSize(13)
-          .fontColor(TEXT_SECONDARY)
+          .fontColor(T.textSecondary)
 
         if (!this.loading && (this.failed || this.events.length === 0)) {
           Column() {
             Text(this.failed ? '读取日历失败，请稍后重试' : '这段时间没有日程')
               .fontSize(14)
-              .fontColor(TEXT_SECONDARY)
+              .fontColor(T.textSecondary)
           }
           .width('100%')
           .layoutWeight(1)
@@ -325,7 +317,7 @@ export struct AllEventsPage {
                   Text(row.label)
                     .width('100%')
                     .fontSize(11)
-                    .fontColor(TEXT_SECONDARY)
+                    .fontColor(T.textSecondary)
                     .letterSpacing(0.88)
                     .padding({ left: 4, top: 20, bottom: 8 })
                 } else {
@@ -347,6 +339,6 @@ export struct AllEventsPage {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(WINDOW_BG)
+    .backgroundColor(T.windowBg)
   }
 }

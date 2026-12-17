@@ -1,3 +1,4 @@
+import { applySystemBars, T } from '../theme/Theme';
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { http } from '@kit.NetworkKit';
@@ -26,20 +27,6 @@ import {
 } from '../data/TodoOps';
 
 // Android 3.22.0 values/colors.xml（默认 Ink 浅色主题）
-const WINDOW_BG = '#F7F7F6';
-const SURFACE = '#FFFFFF';
-const CARD_STROKE = '#E6EDEB';
-const DIVIDER = '#EDF2F0';
-const ICON_BG = '#F1F5F4';
-const PRIMARY = '#1F2321';
-const PRIMARY_DARK = '#0E1110';
-const TEXT_PRIMARY = '#15181A';
-const TEXT_SECONDARY = '#6D7375';
-const OK_COLOR = '#34B37E';
-const WARN_COLOR = '#E8A33C';
-const DANGER = '#C94848';
-const MUTED = '#9AA5A0';
-const ON_PRIMARY = '#FFFFFF';
 const APP_VERSION_LABEL = 'v3.22.0';
 const WIDE_BREAKPOINT = 720;
 const UPDATE_VERSION_JSON_URL = 'https://gitee.com/Mentos0111/bellnote/releases/download/latest/version.json';
@@ -104,6 +91,9 @@ struct Index {
   @State heightVp: number = 0;
   @State showDayProgress: boolean = true;
   @State endedStyle: string = 'wash';
+  /** 换肤信号：Theme.setThemeMode / 系统深浅变化会改它的值；奇偶分支切换 = 整套页面重建（对齐 Android recreate）。 */
+  @StorageLink('bellnoteThemeEpoch') themeEpoch: number = 0;
+  private themeReady: boolean = false;
   private healthFromSettings: boolean = false;
   private reconcileFromSettings: boolean = false;
   // 首次启动的隐私同意（Android PrivacyGate）：gateReady=false 时还没读完偏好，不显示首页可操作态。
@@ -130,6 +120,18 @@ struct Index {
     }
     this.restoreUi();
     this.bootstrap();
+    // 冷启动首帧后补一次系统栏颜色（状态栏/导航栏跟着当前深浅）。
+    try {
+      setTimeout(() => {
+        try {
+          applySystemBars(getContext(this) as common.UIAbilityContext);
+        } catch (e) {
+          // ignore
+        }
+      }, 500);
+    } catch (e) {
+      // ignore
+    }
   }
 
   /** App 回到前台（含首次进首页）：对齐 Android MainActivity.onResume 的 SyncAutoSync.request（防抖/单飞在 SyncAuto）。 */
@@ -847,7 +849,7 @@ struct Index {
       },
       secondaryButton: {
         value: '删除',
-        fontColor: DANGER,
+        fontColor: T.danger,
         action: () => {
           this.deleteTodo(item.id);
         }
@@ -866,7 +868,7 @@ struct Index {
       },
       secondaryButton: {
         value: '删除',
-        fontColor: DANGER,
+        fontColor: T.danger,
         action: () => {
           this.deleteTodo(this.editExistingId);
         }
@@ -1085,6 +1087,7 @@ struct Index {
         Image($r('app.media.ic_menu'))
           .width(22)
           .height(22)
+          .colorFilter(T.textSecondary)
       }
       .width(36)
       .height(36)
@@ -1101,10 +1104,10 @@ struct Index {
         Text('Bellnote')
           .fontSize(15)
           .fontWeight(FontWeight.Bold)
-          .fontColor(TEXT_PRIMARY)
+          .fontColor(T.textPrimary)
         Text(APP_VERSION_LABEL)
           .fontSize(10)
-          .fontColor(TEXT_SECONDARY)
+          .fontColor(T.textSecondary)
           .margin({ left: 6 })
       }
       .alignItems(VerticalAlign.Center)
@@ -1123,11 +1126,11 @@ struct Index {
         .layoutWeight(1)
         .height(44)
         .fontSize(15)
-        .fontColor(TEXT_PRIMARY)
-        .placeholderColor(TEXT_SECONDARY)
-        .backgroundColor(SURFACE)
+        .fontColor(T.textPrimary)
+        .placeholderColor(T.textSecondary)
+        .backgroundColor(T.surface)
         .borderRadius(22)
-        .border({ width: 1, color: PRIMARY })
+        .border({ width: 1, color: T.primary })
         .padding({ left: 16, right: 16 })
         .maxLines(1)
         .enterKeyType(EnterKeyType.Go)
@@ -1147,7 +1150,7 @@ struct Index {
       .width(42)
       .height(42)
       .borderRadius(21)
-      .backgroundColor(PRIMARY_DARK)
+      .backgroundColor(T.primaryDark)
       .margin({ left: 10 })
       .onClick(() => {
         this.submitQuick();
@@ -1157,12 +1160,13 @@ struct Index {
         Image($r('app.media.ic_screenshot'))
           .width(24)
           .height(24)
+          .colorFilter(T.primary)
       }
       .width(46)
       .height(46)
       .borderRadius(23)
-      .backgroundColor(ICON_BG)
-      .border({ width: 1, color: CARD_STROKE })
+      .backgroundColor(T.iconBg)
+      .border({ width: 1, color: T.cardStroke })
       .margin({ left: 8 })
       .onClick(() => {
         this.unimplemented('截图建待办');
@@ -1180,22 +1184,23 @@ struct Index {
         .width(8)
         .height(8)
         .borderRadius(4)
-        .backgroundColor(WARN_COLOR)
+        .backgroundColor(T.warn)
       Text('1 项可优化')
         .fontSize(11)
-        .fontColor(TEXT_SECONDARY)
+        .fontColor(T.textSecondary)
         .margin({ left: 4 })
         .maxLines(1)
       Image($r('app.media.ic_chevron_right'))
         .width(12)
         .height(12)
+        .colorFilter(T.textSecondary)
         .margin({ left: 4 })
     }
     .height(26)
     .padding({ left: 9, right: 7, top: 4, bottom: 4 })
-    .backgroundColor(SURFACE)
+    .backgroundColor(T.surface)
     .borderRadius(100)
-    .border({ width: 1, color: CARD_STROKE })
+    .border({ width: 1, color: T.cardStroke })
     .alignItems(VerticalAlign.Center)
     .onClick(() => {
       this.openHealth(false);
@@ -1209,22 +1214,23 @@ struct Index {
         .width(7)
         .height(7)
         .borderRadius(3.5)
-        .backgroundColor(MUTED)
+        .backgroundColor(T.muted)
       Text('推送未开')
         .fontSize(11)
-        .fontColor(TEXT_SECONDARY)
+        .fontColor(T.textSecondary)
         .margin({ left: 4 })
         .maxLines(1)
       Image($r('app.media.ic_chevron_right'))
         .width(12)
         .height(12)
+        .colorFilter(T.textSecondary)
         .margin({ left: 4 })
     }
     .height(26)
     .padding({ left: 9, right: 7, top: 4, bottom: 4 })
-    .backgroundColor(SURFACE)
+    .backgroundColor(T.surface)
     .borderRadius(100)
-    .border({ width: 1, color: CARD_STROKE })
+    .border({ width: 1, color: T.cardStroke })
     .alignItems(VerticalAlign.Center)
     .margin({ left: 7 })
     .onClick(() => {
@@ -1279,19 +1285,19 @@ struct Index {
       Row() {
         Text(row.collapsed ? row.label + ' · ' + row.count.toString() : row.label)
           .fontSize(11)
-          .fontColor(TEXT_SECONDARY)
+          .fontColor(T.textSecondary)
           .letterSpacing(0.88)
         if (row.label === TODAY_LABEL && this.todayTotal() > 0 && this.showDayProgress) {
           Stack({ alignContent: Alignment.Start }) {
             Row()
               .width('100%')
               .height(3)
-              .backgroundColor(DIVIDER)
+              .backgroundColor(T.divider)
               .borderRadius(2)
             Row()
               .width(this.todayPercent())
               .height(3)
-              .backgroundColor(PRIMARY)
+              .backgroundColor(T.primary)
               .borderRadius(2)
           }
           .layoutWeight(1)
@@ -1306,6 +1312,7 @@ struct Index {
       Image($r('app.media.ic_chevron_right'))
         .width(14)
         .height(14)
+        .colorFilter(T.textSecondary)
         .rotate({ angle: row.collapsed ? 0 : 90 })
     }
     .width('100%')
@@ -1324,18 +1331,18 @@ struct Index {
         Text(clock(it.startMillis))
           .fontSize(16)
           .fontWeight(FontWeight.Bold)
-          .fontColor(PRIMARY)
+          .fontColor(T.primary)
           .letterSpacing(0.32)
           .maxLines(1)
         Text(this.durationLine(it))
           .fontSize(11)
-          .fontColor(TEXT_SECONDARY)
+          .fontColor(T.textSecondary)
           .margin({ top: 2 })
           .maxLines(1)
         if (this.itemProgressLabel(it).length > 0) {
           Text(this.itemProgressLabel(it))
             .fontSize(10)
-            .fontColor(TEXT_SECONDARY)
+            .fontColor(T.textSecondary)
             .margin({ top: 4 })
             .maxLines(2)
         }
@@ -1346,14 +1353,14 @@ struct Index {
       Row()
         .width(1)
         .height(62)
-        .backgroundColor(DIVIDER)
+        .backgroundColor(T.divider)
         .margin({ left: 2, right: 14 })
 
       Column() {
         Text(it.title)
           .fontSize(15)
           .fontWeight(FontWeight.Bold)
-          .fontColor(TEXT_PRIMARY)
+          .fontColor(T.textPrimary)
           .letterSpacing(0.15)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -1361,7 +1368,7 @@ struct Index {
         if (it.note.trim().length > 0) {
           Text(it.note)
             .fontSize(12)
-            .fontColor(TEXT_SECONDARY)
+            .fontColor(T.textSecondary)
             .lineHeight(18)
             .margin({ top: 3 })
             .maxLines(2)
@@ -1375,20 +1382,20 @@ struct Index {
     .width('100%')
     .padding({ left: 15, right: 15, top: 13, bottom: 13 })
     .alignItems(VerticalAlign.Center)
-    .backgroundColor(SURFACE)
+    .backgroundColor(T.surface)
     .linearGradient({
       angle: 90,
       colors: [
         [this.washStart(it), 0.0],
         [this.washStart(it), this.progressFractionValue(it)],
-        ['#001F2321', this.progressFractionValue(it)],
-        ['#001F2321', 1.0]
+        [T.primary00, this.progressFractionValue(it)],
+        [T.primary00, 1.0]
       ]
     })
     .borderRadius(15)
     .border({
       width: this.isWide() && this.editExistingId === it.id ? 2 : 1,
-      color: this.isWide() && this.editExistingId === it.id ? PRIMARY : CARD_STROKE
+      color: this.isWide() && this.editExistingId === it.id ? T.primary : T.cardStroke
     })
     .onClick(() => {
       this.openEditExisting(it);
@@ -1404,14 +1411,14 @@ struct Index {
         Row()
           .width(this.progressPercent(it))
           .height(3)
-          .backgroundColor(this.barEnded(it) ? MUTED : PRIMARY)
+          .backgroundColor(this.barEnded(it) ? T.muted : T.primary)
           .opacity(this.barEnded(it) ? 0.55 : 0.95)
       }
     }
     .width('100%')
     .borderRadius(15)
     .clip(true)
-    .shadow({ radius: 10, color: '#331F2321', offsetX: 0, offsetY: 3 })
+    .shadow({ radius: 10, color: T.primary33, offsetX: 0, offsetY: 3 })
     .margin({ bottom: 10 })
   }
 
@@ -1421,7 +1428,7 @@ struct Index {
 
   /** 整卡铺色模式下卡片进度层的起始色；条状模式下铺色层完全透明。 */
   private washStart(item: TodoItem): string {
-    return this.endedStyle === 'bar' ? '#001F2321' : '#241F2321';
+    return this.endedStyle === 'bar' ? T.primary00 : T.primary24;
   }
 
   /** 条状模式：这条待办是否已经结束（结束的文字显示「已结束」、条转弱色）。 */
@@ -1438,7 +1445,7 @@ struct Index {
         .textAlign(TextAlign.Center)
         .fontSize(14)
         .lineHeight(22)
-        .fontColor(TEXT_SECONDARY)
+        .fontColor(T.textSecondary)
     } else {
       List({ scroller: this.scroller, space: 0 }) {
         ForEach(this.rows(), (row: TodoRow) => {
@@ -1485,16 +1492,17 @@ struct Index {
         Image(icon)
           .width(18)
           .height(18)
+          .colorFilter(T.textSecondary)
       }
       .width(34)
       .height(34)
       .borderRadius(11)
-      .backgroundColor(ICON_BG)
+      .backgroundColor(T.iconBg)
       .justifyContent(FlexAlign.Center)
 
       Text(label)
         .fontSize(15)
-        .fontColor(TEXT_PRIMARY)
+        .fontColor(T.textPrimary)
         .margin({ left: 14 })
     }
     .width('100%')
@@ -1515,12 +1523,12 @@ struct Index {
         Text('Bellnote')
           .fontSize(22)
           .fontWeight(FontWeight.Bold)
-          .fontColor(TEXT_PRIMARY)
+          .fontColor(T.textPrimary)
           .width('100%')
           .padding({ left: 8 })
         Text('截图 · 一句话 · 侧边栏')
           .fontSize(12)
-          .fontColor(TEXT_SECONDARY)
+          .fontColor(T.textSecondary)
           .letterSpacing(0.48)
           .width('100%')
           .padding({ left: 8, top: 4 })
@@ -1528,12 +1536,12 @@ struct Index {
         Row()
           .width('100%')
           .height(1)
-          .backgroundColor(DIVIDER)
+          .backgroundColor(T.divider)
           .margin({ top: 16, bottom: 6, left: 8, right: 8 })
 
         Text('新建')
           .fontSize(11)
-          .fontColor(TEXT_SECONDARY)
+          .fontColor(T.textSecondary)
           .letterSpacing(0.88)
           .width('100%')
           .padding({ left: 14 })
@@ -1546,7 +1554,7 @@ struct Index {
 
         Text('管理')
           .fontSize(11)
-          .fontColor(TEXT_SECONDARY)
+          .fontColor(T.textSecondary)
           .letterSpacing(0.88)
           .width('100%')
           .padding({ left: 14 })
@@ -1559,7 +1567,7 @@ struct Index {
         Row()
           .width('100%')
           .height(1)
-          .backgroundColor(DIVIDER)
+          .backgroundColor(T.divider)
           .margin({ top: 14, bottom: 6, left: 8, right: 8 })
 
         this.navRow($r('app.media.ic_nav_help'), '帮助与引导', 'help')
@@ -1570,9 +1578,9 @@ struct Index {
     }
     .width(286)
     .height('100%')
-    .backgroundColor(SURFACE)
+    .backgroundColor(T.surface)
     .scrollBar(BarState.Off)
-    .shadow({ radius: 24, color: '#3315181A', offsetX: 4, offsetY: 0 })
+    .shadow({ radius: 24, color: T.textPrimary33, offsetX: 4, offsetY: 0 })
   }
 
   // ---------------- 编辑页（activity_edit.xml） ----------------
@@ -1581,7 +1589,7 @@ struct Index {
   caption(text: string) {
     Text(text)
       .fontSize(11)
-      .fontColor(TEXT_SECONDARY)
+      .fontColor(T.textSecondary)
       .letterSpacing(0.88)
       .width('100%')
   }
@@ -1593,10 +1601,10 @@ struct Index {
       .layoutWeight(1)
       .fontSize(15)
       .fontWeight(FontWeight.Bold)
-      .fontColor(PRIMARY)
-      .backgroundColor(SURFACE)
+      .fontColor(T.primary)
+      .backgroundColor(T.surface)
       .borderRadius(16)
-      .border({ width: 1, color: CARD_STROKE })
+      .border({ width: 1, color: T.cardStroke })
       .onClick(() => {
         if (isDate) {
           this.pickDate();
@@ -1612,7 +1620,7 @@ struct Index {
       Row() {
         Text('←')
           .fontSize(26)
-          .fontColor(ON_PRIMARY)
+          .fontColor(T.actionBarText)
       }
       .width(44)
       .height(44)
@@ -1624,13 +1632,13 @@ struct Index {
       Text(this.editExistingId.length > 0 ? '编辑待办' : '新建待办')
         .fontSize(20)
         .fontWeight(FontWeight.Bold)
-        .fontColor(ON_PRIMARY)
+        .fontColor(T.actionBarText)
         .margin({ left: 4 })
       Blank()
     }
     .width('100%')
     .height(56)
-    .backgroundColor(PRIMARY_DARK)
+    .backgroundColor(T.primaryDark)
     .alignItems(VerticalAlign.Center)
   }
 
@@ -1646,8 +1654,8 @@ struct Index {
             .height(60)
             .fontSize(22)
             .fontWeight(FontWeight.Bold)
-            .fontColor(TEXT_PRIMARY)
-            .placeholderColor(TEXT_SECONDARY)
+            .fontColor(T.textPrimary)
+            .placeholderColor(T.textSecondary)
             .backgroundColor(Color.Transparent)
             .borderRadius(0)
             .borderWidth(0)
@@ -1660,7 +1668,7 @@ struct Index {
           Row()
             .width('100%')
             .height(1)
-            .backgroundColor(DIVIDER)
+            .backgroundColor(T.divider)
 
           // 时间卡：大字时间 + 选日期/选时间
           Column() {
@@ -1668,7 +1676,7 @@ struct Index {
             Text(fullTime(this.editStartMillis))
               .fontSize(20)
               .fontWeight(FontWeight.Bold)
-              .fontColor(TEXT_PRIMARY)
+              .fontColor(T.textPrimary)
               .margin({ top: 6 })
               .width('100%')
             Row({ space: 12 }) {
@@ -1680,9 +1688,9 @@ struct Index {
           }
           .width('100%')
           .padding(16)
-          .backgroundColor(SURFACE)
+          .backgroundColor(T.surface)
           .borderRadius(15)
-          .border({ width: 1, color: CARD_STROKE })
+          .border({ width: 1, color: T.cardStroke })
           .margin({ top: 16 })
 
           // 时长 + 重复：一行两列，中间细线
@@ -1693,7 +1701,7 @@ struct Index {
                 .type(InputType.Number)
                 .height(36)
                 .fontSize(18)
-                .fontColor(TEXT_PRIMARY)
+                .fontColor(T.textPrimary)
                 .backgroundColor(Color.Transparent)
                 .borderRadius(0)
                 .borderWidth(0)
@@ -1709,7 +1717,7 @@ struct Index {
             Row()
               .width(1)
               .height(58)
-              .backgroundColor(DIVIDER)
+              .backgroundColor(T.divider)
               .margin({ left: 16, right: 16 })
 
             Column() {
@@ -1718,7 +1726,7 @@ struct Index {
                 .selected(this.editRepeatIndex)
                 .value(REPEAT_LABELS[this.editRepeatIndex] ?? '不重复')
                 .font({ size: 18, weight: FontWeight.Normal })
-                .fontColor(TEXT_PRIMARY)
+                .fontColor(T.textPrimary)
                 .backgroundColor(Color.Transparent)
                 .margin({ top: 2 })
                 .onSelect((index: number) => {
@@ -1731,9 +1739,9 @@ struct Index {
           }
           .width('100%')
           .padding({ left: 20, right: 20, top: 16, bottom: 16 })
-          .backgroundColor(SURFACE)
+          .backgroundColor(T.surface)
           .borderRadius(15)
-          .border({ width: 1, color: CARD_STROKE })
+          .border({ width: 1, color: T.cardStroke })
           .margin({ top: 12 })
 
           // 备注
@@ -1743,8 +1751,8 @@ struct Index {
               .width('100%')
               .height(112)
               .fontSize(15)
-              .fontColor(TEXT_PRIMARY)
-              .placeholderColor(TEXT_SECONDARY)
+              .fontColor(T.textPrimary)
+              .placeholderColor(T.textSecondary)
               .backgroundColor(Color.Transparent)
               .borderRadius(0)
               .borderWidth(0)
@@ -1757,9 +1765,9 @@ struct Index {
           }
           .width('100%')
           .padding(16)
-          .backgroundColor(SURFACE)
+          .backgroundColor(T.surface)
           .borderRadius(15)
-          .border({ width: 1, color: CARD_STROKE })
+          .border({ width: 1, color: T.cardStroke })
           .margin({ top: 12 })
 
           Button('保存到日历', { type: ButtonType.Normal })
@@ -1767,8 +1775,8 @@ struct Index {
             .height(44)
             .fontSize(16)
             .fontWeight(FontWeight.Bold)
-            .fontColor(ON_PRIMARY)
-            .backgroundColor(PRIMARY)
+            .fontColor(T.onPrimary)
+            .backgroundColor(T.primary)
             .borderRadius(18)
             .margin({ top: 16 })
             .onClick(() => {
@@ -1780,7 +1788,7 @@ struct Index {
               .width('100%')
               .height(44)
               .fontSize(15)
-              .fontColor(DANGER)
+              .fontColor(T.danger)
               .backgroundColor(Color.Transparent)
               .margin({ top: 10 })
               .onClick(() => {
@@ -1799,7 +1807,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(WINDOW_BG)
+    .backgroundColor(T.windowBg)
   }
 
   /**
@@ -1822,13 +1830,13 @@ struct Index {
           .width('100%')
           .fontSize(20)
           .fontWeight(FontWeight.Bold)
-          .fontColor(TEXT_PRIMARY)
+          .fontColor(T.textPrimary)
 
         Scroll() {
           Text(PRIVACY_GATE_SUMMARY)
             .width('100%')
             .fontSize(15)
-            .fontColor(TEXT_PRIMARY)
+            .fontColor(T.textPrimary)
             .lineHeight(24)
         }
         .width('100%')
@@ -1843,7 +1851,7 @@ struct Index {
             .padding({ left: 12, right: 12, top: 0, bottom: 0 })
             .fontSize(16)
             .fontWeight(FontWeight.Bold)
-            .fontColor(PRIMARY)
+            .fontColor(T.primary)
             .backgroundColor(Color.Transparent)
             .onClick(() => {
               this.openPrivacyFromGate();
@@ -1853,7 +1861,7 @@ struct Index {
             .padding({ left: 12, right: 12, top: 0, bottom: 0 })
             .fontSize(16)
             .fontWeight(FontWeight.Bold)
-            .fontColor(PRIMARY)
+            .fontColor(T.primary)
             .backgroundColor(Color.Transparent)
             .margin({ left: 4 })
             .onClick(() => {
@@ -1864,7 +1872,7 @@ struct Index {
             .padding({ left: 12, right: 12, top: 0, bottom: 0 })
             .fontSize(16)
             .fontWeight(FontWeight.Bold)
-            .fontColor(PRIMARY)
+            .fontColor(T.primary)
             .backgroundColor(Color.Transparent)
             .margin({ left: 4 })
             .onClick(() => {
@@ -1878,7 +1886,7 @@ struct Index {
       }
       .width('88%')
       .constraintSize({ maxWidth: 480 })
-      .backgroundColor(SURFACE)
+      .backgroundColor(T.surface)
       .borderRadius(20)
       .padding({ left: 24, right: 24, top: 24, bottom: 14 })
       .alignItems(HorizontalAlign.Start)
@@ -1889,7 +1897,8 @@ struct Index {
     .height('100%')
   }
 
-  build() {
+  @Builder
+  appShell() {
     Stack({ alignContent: Alignment.TopStart }) {
       if (this.screen === 'settings') {
         // 设置是独立原版页面：竖屏/宽屏都保持 activity_settings.xml 的单列顺序与 20dp 留白，不套用首页的左右分栏。
@@ -2010,7 +2019,7 @@ struct Index {
             Row()
               .width(1)
               .height('100%')
-              .backgroundColor('#D2DBD7')
+              .backgroundColor(T.wideDivider)
               .margin({ left: 8, right: 8 })
 
             Column() {
@@ -2027,14 +2036,14 @@ struct Index {
         .width('100%')
         .height('100%')
         .alignItems(HorizontalAlign.Center)
-        .backgroundColor(WINDOW_BG)
+        .backgroundColor(T.windowBg)
       } else if (this.screen === 'edit') {
         Column() {
           this.editBody()
         }
         .width('100%')
         .height('100%')
-        .backgroundColor(WINDOW_BG)
+        .backgroundColor(T.windowBg)
       } else {
         this.homePane()
       }
@@ -2058,7 +2067,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(WINDOW_BG)
+    .backgroundColor(T.windowBg)
     .onAreaChange((oldValue: Area, newValue: Area) => {
       const w = parseFloat(newValue.width.toString());
       const h = parseFloat(newValue.height.toString());
@@ -2077,5 +2086,17 @@ struct Index {
         this.restoreScrollSoon();
       }
     })
+  }
+
+  build() {
+    Stack() {
+      if (this.themeEpoch % 2 === 0) {
+        this.appShell()
+      } else {
+        this.appShell()
+      }
+    }
+    .width('100%')
+    .height('100%')
   }
 }

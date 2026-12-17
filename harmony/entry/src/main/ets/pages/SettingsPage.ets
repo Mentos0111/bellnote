@@ -1,3 +1,4 @@
+import { normalizeThemeMode, nightModeLabel, setThemeMode, T } from '../theme/Theme';
 import { uiState } from '../model/UiState';
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
@@ -5,16 +6,6 @@ import { http } from '@kit.NetworkKit';
 import { syncSummaryText } from '../sync/SyncEngine';
 
 // Android 3.22.0 values/colors.xml + themes.xml（默认 Ink 浅色主题）
-const WINDOW_BG = '#F7F7F6';
-const SURFACE = '#FFFFFF';
-const CARD_STROKE = '#E6EDEB';
-const ICON_BG = '#F1F5F4';
-const PRIMARY = '#1F2321';
-const PRIMARY_DARK = '#0E1110';
-const TEXT_PRIMARY = '#15181A';
-const TEXT_SECONDARY = '#6D7375';
-const ON_PRIMARY = '#FFFFFF';
-const ACCENT = '#9A7B2E';
 
 const SYNC_OFF_SUMMARY = '未开启（默认关闭）。只同步 Bellnote 自己的待办账本；开启时可选「仅 Bellnote」或「系统日历全部待办」（可写日历、今天起未结束；含参会人的只读副本不回写）。不同步日历账号、设置、AI Key、ntfy 收件设置和日志。';
 const VERSION_HINT = '当前版本 3.22.0。每次打开 App 会自动查一次；这里可以手动再查。';
@@ -65,6 +56,7 @@ export struct SettingsPage {
   @State showDayProgress: boolean = true;
   @State remindText: string = '1440,60';
   @State endedStyle: string = 'wash';
+  @State themeMode: string = 'system';
   @State syncSummary: string = SYNC_OFF_SUMMARY;
   onBack: () => void = () => {
   };
@@ -112,6 +104,7 @@ export struct SettingsPage {
       const raw = await p.get('remind_list', '1440,60') as string;
       this.remindText = raw.length > 0 ? raw : '1440,60';
       this.endedStyle = await p.get('ended_style', 'wash') as string;
+      this.themeMode = normalizeThemeMode(await p.get('theme_mode', 'system') as string);
       this.syncSummary = await syncSummaryText(ctx);
     } catch (e) {
       // 读偏好失败保持默认值；不崩
@@ -198,6 +191,59 @@ export struct SettingsPage {
       cancel: () => {
       }
     });
+  }
+
+  /** 明暗：跟随系统 / 浅色 / 深色（Android ThemeManager.nightModes 原文案与顺序）。选中立即生效。 */
+  private chooseThemeMode(): void {
+    const sheets: SheetInfo[] = [
+      {
+        title: '跟随系统',
+        action: () => {
+          this.applyThemeMode('system');
+        }
+      },
+      {
+        title: '浅色',
+        action: () => {
+          this.applyThemeMode('light');
+        }
+      },
+      {
+        title: '深色',
+        action: () => {
+          this.applyThemeMode('dark');
+        }
+      }
+    ];
+    ActionSheet.show({
+      title: '明暗',
+      message: '',
+      sheets: sheets,
+      cancel: () => {
+      }
+    });
+  }
+
+  /**
+   * 对齐 Android setupThemeModeSpinner.onItemSelected：
+   * 同一个不写；否则先写同名键 theme_mode → applyNightMode（立即生效）→ toast「外观：<label>」。
+   * 选完 Index 会把当前页面整套重建（≈ Android AppCompat recreate），展开态/滚动从 uiState 恢复。
+   */
+  private async applyThemeMode(mode: string): Promise<void> {
+    if (mode === this.themeMode) {
+      return;
+    }
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const p = await preferences.getPreferences(ctx, { name: 'bellnote_harmony' });
+      await p.put('theme_mode', mode);
+      await p.flush();
+      this.themeMode = mode;
+      this.toast('外观：' + nightModeLabel(mode));
+      setThemeMode(ctx, mode);
+    } catch (e) {
+      this.toast('保存失败，请再试一次');
+    }
   }
 
   private openDownload(url: string): void {
@@ -359,7 +405,7 @@ export struct SettingsPage {
       .width('100%')
       .fontSize(12)
       .lineHeight(18)
-      .fontColor(TEXT_SECONDARY)
+      .fontColor(T.textSecondary)
       .margin({ top: marginTop, bottom: marginBottom })
   }
 
@@ -368,7 +414,7 @@ export struct SettingsPage {
     Text(text)
       .width('100%')
       .fontSize(12)
-      .fontColor(TEXT_SECONDARY)
+      .fontColor(T.textSecondary)
       .letterSpacing(0.24)
       .margin({ top: marginTop })
   }
@@ -379,7 +425,7 @@ export struct SettingsPage {
       .width('100%')
       .fontSize(13)
       .fontWeight(FontWeight.Bold)
-      .fontColor(TEXT_PRIMARY)
+      .fontColor(T.textPrimary)
       .margin({ top: marginTop, bottom: 2 })
   }
 
@@ -389,12 +435,13 @@ export struct SettingsPage {
       Image($r('app.media.ic_help_primary'))
         .width(18)
         .height(18)
+        .colorFilter(T.primary)
     }
     .width(32)
     .height(32)
     .borderRadius(16)
-    .backgroundColor(ICON_BG)
-    .border({ width: 1, color: CARD_STROKE })
+    .backgroundColor(T.iconBg)
+    .border({ width: 1, color: T.cardStroke })
     .onClick(() => {
       this.showHelp(kind);
     })
@@ -407,7 +454,7 @@ export struct SettingsPage {
         .layoutWeight(1)
         .fontSize(13)
         .fontWeight(FontWeight.Bold)
-        .fontColor(TEXT_PRIMARY)
+        .fontColor(T.textPrimary)
         .margin({ bottom: 2 })
       this.helpButton(kind)
     }
@@ -423,7 +470,7 @@ export struct SettingsPage {
         Text(title)
           .fontSize(13)
           .fontWeight(FontWeight.Bold)
-          .fontColor(TEXT_SECONDARY)
+          .fontColor(T.textSecondary)
       }
       .layoutWeight(1)
       .height(36)
@@ -440,6 +487,7 @@ export struct SettingsPage {
         Image($r('app.media.ic_chevron_right'))
           .width(20)
           .height(20)
+          .colorFilter(T.textSecondary)
           .rotate({ angle: this.expanded[index] ? 90 : 0 })
           .animation({ duration: 150, curve: Curve.EaseOut })
       }
@@ -475,10 +523,10 @@ export struct SettingsPage {
       .height(44)
       .fontSize(15)
       .fontWeight(FontWeight.Bold)
-      .fontColor(PRIMARY)
-      .backgroundColor(SURFACE)
+      .fontColor(T.primary)
+      .backgroundColor(T.surface)
       .borderRadius(16)
-      .border({ width: 1, color: CARD_STROKE })
+      .border({ width: 1, color: T.cardStroke })
       .margin({ top: marginTop })
       .onClick(() => {
         this.notAvailable();
@@ -493,10 +541,10 @@ export struct SettingsPage {
       .height(44)
       .fontSize(15)
       .fontWeight(FontWeight.Bold)
-      .fontColor(PRIMARY)
-      .backgroundColor(SURFACE)
+      .fontColor(T.primary)
+      .backgroundColor(T.surface)
       .borderRadius(16)
-      .border({ width: 1, color: CARD_STROKE })
+      .border({ width: 1, color: T.cardStroke })
       .margin({ top: marginTop })
       .onClick(() => {
         if (target === 'about') {
@@ -526,7 +574,7 @@ export struct SettingsPage {
             .width(20)
             .height(20)
             .borderRadius(3)
-            .backgroundColor(ACCENT)
+            .backgroundColor(T.accent)
           Image($r('app.media.ic_check_white'))
             .width(16)
             .height(16)
@@ -535,7 +583,7 @@ export struct SettingsPage {
             .width(20)
             .height(20)
             .borderRadius(3)
-            .border({ width: 2, color: TEXT_SECONDARY })
+            .border({ width: 2, color: T.textSecondary })
         }
       }
       .width(20)
@@ -545,7 +593,7 @@ export struct SettingsPage {
         .layoutWeight(1)
         .fontSize(15)
         .lineHeight(22)
-        .fontColor(TEXT_PRIMARY)
+        .fontColor(T.textPrimary)
         .margin({ left: 12 })
     }
     .width('100%')
@@ -566,16 +614,16 @@ export struct SettingsPage {
       Text(value)
         .layoutWeight(1)
         .fontSize(16)
-        .fontColor(TEXT_PRIMARY)
+        .fontColor(T.textPrimary)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
     }
     .width('100%')
     .height(48)
     .padding({ left: 10, right: 10 })
-    .backgroundColor(SURFACE)
+    .backgroundColor(T.surface)
     .borderRadius(14)
-    .border({ width: 1, color: CARD_STROKE })
+    .border({ width: 1, color: T.cardStroke })
     .margin({ top: marginTop })
     .alignItems(VerticalAlign.Center)
     .onClick(() => {
@@ -592,7 +640,7 @@ export struct SettingsPage {
             .width(20)
             .height(20)
             .borderRadius(3)
-            .backgroundColor(ACCENT)
+            .backgroundColor(T.accent)
           Image($r('app.media.ic_check_white'))
             .width(16)
             .height(16)
@@ -601,7 +649,7 @@ export struct SettingsPage {
             .width(20)
             .height(20)
             .borderRadius(3)
-            .border({ width: 2, color: TEXT_SECONDARY })
+            .border({ width: 2, color: T.textSecondary })
         }
       }
       .width(20)
@@ -611,7 +659,7 @@ export struct SettingsPage {
         .layoutWeight(1)
         .fontSize(15)
         .lineHeight(22)
-        .fontColor(TEXT_PRIMARY)
+        .fontColor(T.textPrimary)
         .margin({ left: 12 })
     }
     .width('100%')
@@ -630,7 +678,7 @@ export struct SettingsPage {
       TextInput({ text: this.remindText })
         .width('100%')
         .fontSize(16)
-        .fontColor(TEXT_PRIMARY)
+        .fontColor(T.textPrimary)
         .backgroundColor(Color.Transparent)
         .padding(0)
         .onChange((value: string) => {
@@ -639,9 +687,9 @@ export struct SettingsPage {
     }
     .width('100%')
     .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-    .backgroundColor(SURFACE)
+    .backgroundColor(T.surface)
     .borderRadius(14)
-    .border({ width: 1, color: CARD_STROKE })
+    .border({ width: 1, color: T.cardStroke })
     .margin({ top: 6 })
   }
 
@@ -651,20 +699,44 @@ export struct SettingsPage {
       Text(this.endedStyle === 'bar' ? '条状进度条' : '整卡铺色')
         .layoutWeight(1)
         .fontSize(16)
-        .fontColor(TEXT_PRIMARY)
+        .fontColor(T.textPrimary)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
     }
     .width('100%')
     .height(48)
     .padding({ left: 10, right: 10 })
-    .backgroundColor(SURFACE)
+    .backgroundColor(T.surface)
     .borderRadius(14)
-    .border({ width: 1, color: CARD_STROKE })
+    .border({ width: 1, color: T.cardStroke })
     .margin({ top: 0 })
     .alignItems(VerticalAlign.Center)
     .onClick(() => {
       this.chooseEndedStyle();
+    })
+  }
+
+  /** 明暗 Spinner：在 builder 里直接读 @State themeMode（按值传参的 @Builder 不刷新）。 */
+  @Builder
+  themeModeSpinner() {
+    Row() {
+      Text(nightModeLabel(this.themeMode))
+        .layoutWeight(1)
+        .fontSize(16)
+        .fontColor(T.textPrimary)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .width('100%')
+    .height(48)
+    .padding({ left: 10, right: 10 })
+    .backgroundColor(T.surface)
+    .borderRadius(14)
+    .border({ width: 1, color: T.cardStroke })
+    .margin({ top: 0 })
+    .alignItems(VerticalAlign.Center)
+    .onClick(() => {
+      this.chooseThemeMode();
     })
   }
 
@@ -674,13 +746,13 @@ export struct SettingsPage {
       Text(value)
         .width('100%')
         .fontSize(16)
-        .fontColor(TEXT_PRIMARY)
+        .fontColor(T.textPrimary)
     }
     .width('100%')
     .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-    .backgroundColor(SURFACE)
+    .backgroundColor(T.surface)
     .borderRadius(14)
-    .border({ width: 1, color: CARD_STROKE })
+    .border({ width: 1, color: T.cardStroke })
     .margin({ top: marginTop })
     .onClick(() => {
       this.notAvailable();
@@ -695,12 +767,13 @@ export struct SettingsPage {
           .layoutWeight(1)
           .fontSize(14)
           .fontWeight(FontWeight.Bold)
-          .fontColor(lit ? ON_PRIMARY : TEXT_PRIMARY)
+          .fontColor(lit ? T.onPrimary : T.textPrimary)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         Image($r('app.media.ic_check_white'))
           .width(16)
           .height(16)
+          .colorFilter(T.onPrimary)
           .visibility(lit ? Visibility.Visible : Visibility.Hidden)
       }
       .width('100%')
@@ -709,7 +782,7 @@ export struct SettingsPage {
       Text(state)
         .width('100%')
         .fontSize(12)
-        .fontColor(lit ? ON_PRIMARY : TEXT_SECONDARY)
+        .fontColor(lit ? T.onPrimary : T.textSecondary)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .margin({ top: 6 })
@@ -719,9 +792,9 @@ export struct SettingsPage {
     .padding({ left: 14, right: 12 })
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Start)
-    .backgroundColor(lit ? PRIMARY : SURFACE)
+    .backgroundColor(lit ? T.primary : T.surface)
     .borderRadius(15)
-    .border({ width: lit ? 0 : 1, color: CARD_STROKE })
+    .border({ width: lit ? 0 : 1, color: T.cardStroke })
     .onClick(() => {
       this.notAvailable();
     })
@@ -830,7 +903,7 @@ export struct SettingsPage {
       .width('100%')
       .fontSize(12)
       .lineHeight(18)
-      .fontColor(TEXT_SECONDARY)
+      .fontColor(T.textSecondary)
       .margin({ top: 8 })
   }
 
@@ -855,7 +928,7 @@ export struct SettingsPage {
       this.formLabel('配色主题', 4)
       this.spinnerRow('墨黑（默认）', 0)
       this.formLabel('明暗', 16)
-      this.spinnerRow('跟随系统', 0)
+      this.themeModeSpinner()
       this.formLabel('进度条', 16)
       this.endedStyleSpinner()
       this.checkboxRowToggle('显示今天进度条', this.showDayProgress, 12)
@@ -918,7 +991,7 @@ export struct SettingsPage {
       Row() {
         Text('←')
           .fontSize(26)
-          .fontColor(ON_PRIMARY)
+          .fontColor(T.actionBarText)
       }
       .width(44)
       .height(44)
@@ -930,13 +1003,13 @@ export struct SettingsPage {
       Text('设置')
         .fontSize(20)
         .fontWeight(FontWeight.Bold)
-        .fontColor(ON_PRIMARY)
+        .fontColor(T.actionBarText)
         .margin({ left: 4 })
       Blank()
     }
     .width('100%')
     .height(56)
-    .backgroundColor(PRIMARY_DARK)
+    .backgroundColor(T.primaryDark)
     .alignItems(VerticalAlign.Center)
   }
 
@@ -990,8 +1063,8 @@ export struct SettingsPage {
             .height(44)
             .fontSize(16)
             .fontWeight(FontWeight.Bold)
-            .fontColor(ON_PRIMARY)
-            .backgroundColor(PRIMARY)
+            .fontColor(T.onPrimary)
+            .backgroundColor(T.primary)
             .borderRadius(18)
             .margin({ top: 26 })
             .onClick(() => {
@@ -1022,6 +1095,6 @@ export struct SettingsPage {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(WINDOW_BG)
+    .backgroundColor(T.windowBg)
   }
 }

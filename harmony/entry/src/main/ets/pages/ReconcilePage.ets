@@ -1,3 +1,4 @@
+import { T } from '../theme/Theme';
 /**
  * 「日历对账」页 —— Android 3.22.0 ReconcileActivity + activity_reconcile.xml + item_diff.xml 的对照复刻。
  *
@@ -12,19 +13,11 @@ import {
   applyChanged, applyExtra, applyMissing, applyRemoved, RepairResult, runReconcile
 } from '../data/ReconcileEngine';
 import {
-  DIFF_CHANGED, DIFF_EXTRA, DIFF_MISSING, DIFF_REMOVED, DiffItem, diffBadge, diffColor, ReconcileReport
+  DIFF_CHANGED, DIFF_EXTRA, DIFF_MISSING, DIFF_REMOVED, DiffItem, diffBadge, diffColor, diffInk, ReconcileReport
 } from '../model/ReconcileModel';
 import { fullTime } from '../model/TodoModel';
 
 // Android 3.22.0 values/colors.xml（Ink 浅色主题）+ bg_card / bg_button_tonal
-const WINDOW_BG = '#F7F7F6';
-const SURFACE = '#FFFFFF';
-const CARD_STROKE = '#E6EDEB';
-const PRIMARY = '#1F2321';
-const PRIMARY_DARK = '#0E1110';
-const TEXT_PRIMARY = '#15181A';
-const TEXT_SECONDARY = '#6D7375';
-const ON_PRIMARY = '#FFFFFF';
 
 @Component
 export struct ReconcilePage {
@@ -221,7 +214,7 @@ export struct ReconcilePage {
       Row() {
         Text('←')
           .fontSize(26)
-          .fontColor(ON_PRIMARY)
+          .fontColor(T.actionBarText)
       }
       .width(44)
       .height(44)
@@ -233,13 +226,13 @@ export struct ReconcilePage {
       Text('日历对账')
         .fontSize(20)
         .fontWeight(FontWeight.Bold)
-        .fontColor(ON_PRIMARY)
+        .fontColor(T.actionBarText)
         .margin({ left: 4 })
       Blank()
     }
     .width('100%')
     .height(56)
-    .backgroundColor(PRIMARY_DARK)
+    .backgroundColor(T.primaryDark)
     .alignItems(VerticalAlign.Center)
   }
 
@@ -250,19 +243,19 @@ export struct ReconcilePage {
         .width('100%')
         .fontSize(16)
         .fontWeight(FontWeight.Bold)
-        .fontColor(TEXT_PRIMARY)
+        .fontColor(T.textPrimary)
       Text(this.detail)
         .width('100%')
         .fontSize(13)
         .lineHeight(19)
-        .fontColor(TEXT_SECONDARY)
+        .fontColor(T.textSecondary)
         .margin({ top: 4 })
     }
     .width('100%')
     .padding(14)
-    .backgroundColor(SURFACE)
+    .backgroundColor(T.surface)
     .borderRadius(15)
-    .border({ width: 1, color: CARD_STROKE })
+    .border({ width: 1, color: T.cardStroke })
     .alignItems(HorizontalAlign.Start)
   }
 
@@ -273,10 +266,10 @@ export struct ReconcilePage {
       .height(44)
       .fontSize(15)
       .fontWeight(FontWeight.Bold)
-      .fontColor(PRIMARY)
-      .backgroundColor(SURFACE)
+      .fontColor(T.primary)
+      .backgroundColor(T.surface)
       .borderRadius(16)
-      .border({ width: 1, color: CARD_STROKE })
+      .border({ width: 1, color: T.cardStroke })
       .margin({ top: 10 })
       .opacity(this.busy ? 0.4 : 1)
       .onClick(() => {
@@ -294,10 +287,10 @@ export struct ReconcilePage {
       .height(44)
       .fontSize(12)
       .fontWeight(FontWeight.Bold)
-      .fontColor(PRIMARY)
-      .backgroundColor(SURFACE)
+      .fontColor(T.primary)
+      .backgroundColor(T.surface)
       .borderRadius(16)
-      .border({ width: 1, color: CARD_STROKE })
+      .border({ width: 1, color: T.cardStroke })
       .padding({ left: 4, right: 4 })
       .margin({ bottom: 8 })
       .opacity(this.enabledFor(DIFF_REMOVED) ? 1 : 0.4)
@@ -316,10 +309,10 @@ export struct ReconcilePage {
       .height(44)
       .fontSize(12)
       .fontWeight(FontWeight.Bold)
-      .fontColor(PRIMARY)
-      .backgroundColor(SURFACE)
+      .fontColor(T.primary)
+      .backgroundColor(T.surface)
       .borderRadius(16)
-      .border({ width: 1, color: CARD_STROKE })
+      .border({ width: 1, color: T.cardStroke })
       .padding({ left: 4, right: 4 })
       .opacity(this.enabledFor(kind) ? 1 : 0.4)
       .onClick(() => {
@@ -337,7 +330,7 @@ export struct ReconcilePage {
         Text(diffBadge(item.kind))
           .fontSize(12)
           .fontWeight(FontWeight.Bold)
-          .fontColor(ON_PRIMARY)
+          .fontColor(diffInk(item.kind))
           .padding({ left: 7, right: 7, top: 1, bottom: 2 })
           .backgroundColor(diffColor(item.kind))
           .borderRadius(4)
@@ -345,7 +338,7 @@ export struct ReconcilePage {
           .layoutWeight(1)
           .fontSize(15)
           .fontWeight(FontWeight.Bold)
-          .fontColor(TEXT_PRIMARY)
+          .fontColor(T.textPrimary)
           .margin({ left: 8 })
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -362,14 +355,14 @@ export struct ReconcilePage {
       Text(item.detail)
         .width('100%')
         .fontSize(13)
-        .fontColor(TEXT_SECONDARY)
+        .fontColor(T.textSecondary)
         .margin({ top: 4 })
     }
     .width('100%')
     .padding(14)
-    .backgroundColor(SURFACE)
+    .backgroundColor(T.surface)
     .borderRadius(15)
-    .border({ width: 1, color: CARD_STROKE })
+    .border({ width: 1, color: T.cardStroke })
     .alignItems(HorizontalAlign.Start)
     .margin({ bottom: 8 })
   }
@@ -401,7 +394,7 @@ export struct ReconcilePage {
               Text(this.emptyText)
                 .width('100%')
                 .fontSize(14)
-                .fontColor(TEXT_SECONDARY)
+                .fontColor(T.textSecondary)
                 .textAlign(TextAlign.Center)
             }
           }
@@ -427,6 +420,6 @@ export struct ReconcilePage {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(WINDOW_BG)
+    .backgroundColor(T.windowBg)
   }
 }

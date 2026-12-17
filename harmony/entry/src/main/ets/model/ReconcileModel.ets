@@ -1,3 +1,4 @@
+import { T } from '../theme/Theme';
 /**
  * 「对账」纯逻辑 —— 对齐 Android 3.22.0 data/Reconciler.kt 的差异模型。
  *
@@ -26,6 +27,11 @@ export function diffBadge(kind: number): string {
   return '删';
 }
 
+/** 对账差异徽章的字色：Android DiffAdapter 里是 Color.WHITE；「改」的底色在深色跟 bnPrimary 走，字也要跟 bnOnPrimary。 */
+export function diffInk(kind: number): string {
+  return kind === DIFF_CHANGED ? T.onPrimary : '#FFFFFF';
+}
+
 /** Android DiffAdapter.colorFor。 */
 export function diffColor(kind: number): string {
   if (kind === DIFF_MISSING) {
@@ -35,7 +41,7 @@ export function diffColor(kind: number): string {
     return '#EF8F32';
   }
   if (kind === DIFF_CHANGED) {
-    return '#1F2321';
+    return T.primary;
   }
   return '#8A8A8A';
 }

@@ -1,3 +1,4 @@
+import { T } from '../theme/Theme';
 /**
  * 「运行体检」页 —— Android 3.22.0 HealthActivity + activity_health.xml + item_health.xml 的对照复刻。
  *
@@ -19,17 +20,6 @@ const KEY_HEALTH_CACHE = 'health_cache';
 const KEY_HEALTH_AT = 'health_cached_at';
 
 // Android 3.22.0 values/colors.xml（Ink 浅色主题）+ drawable/dot_ok|dot_warn|dot_bad + bg_card
-const WINDOW_BG = '#F7F7F6';
-const SURFACE = '#FFFFFF';
-const CARD_STROKE = '#E6EDEB';
-const PRIMARY = '#1F2321';
-const PRIMARY_DARK = '#0E1110';
-const TEXT_PRIMARY = '#15181A';
-const TEXT_SECONDARY = '#6D7375';
-const ON_PRIMARY = '#FFFFFF';
-const OK_COLOR = '#34B37E';
-const WARN_COLOR = '#E8A33C';
-const DANGER = '#C94848';
 
 // HealthCheck.Status（weight 一致：OK 0 / UNKNOWN 1 / WARN 2 / BAD 3）
 const STATUS_OK = 0;
@@ -81,13 +71,13 @@ function statusText(status: number): string {
 
 function statusDotColor(status: number): string {
   if (status === STATUS_OK) {
-    return OK_COLOR;
+    return T.ok;
   }
   if (status === STATUS_BAD) {
-    return DANGER;
+    return T.danger;
   }
   // Android dotOf：WARN 与 UNKNOWN 都用 dot_warn
-  return WARN_COLOR;
+  return T.warn;
 }
 
 function actionText(action: string): string {
@@ -443,7 +433,7 @@ export struct HealthPage {
   private summaryDotColor(): string {
     if (this.items.length === 0) {
       // Android 的空列表分支不改 summaryDot，保持 XML 默认的 dot_ok
-      return OK_COLOR;
+      return T.ok;
     }
     const w = this.worst();
     return statusDotColor(w !== null ? w.status : STATUS_UNKNOWN);
@@ -465,7 +455,7 @@ export struct HealthPage {
       Row() {
         Text('←')
           .fontSize(26)
-          .fontColor(ON_PRIMARY)
+          .fontColor(T.actionBarText)
       }
       .width(44)
       .height(44)
@@ -477,13 +467,13 @@ export struct HealthPage {
       Text('运行体检')
         .fontSize(20)
         .fontWeight(FontWeight.Bold)
-        .fontColor(ON_PRIMARY)
+        .fontColor(T.actionBarText)
         .margin({ left: 4 })
       Blank()
     }
     .width('100%')
     .height(56)
-    .backgroundColor(PRIMARY_DARK)
+    .backgroundColor(T.primaryDark)
     .alignItems(VerticalAlign.Center)
   }
 
@@ -500,7 +490,7 @@ export struct HealthPage {
           .layoutWeight(1)
           .fontSize(17)
           .fontWeight(FontWeight.Bold)
-          .fontColor(TEXT_PRIMARY)
+          .fontColor(T.textPrimary)
           .margin({ left: 10 })
       }
       .width('100%')
@@ -510,14 +500,14 @@ export struct HealthPage {
         .width('100%')
         .fontSize(12)
         .lineHeight(20)
-        .fontColor(TEXT_SECONDARY)
+        .fontColor(T.textSecondary)
         .margin({ top: 8 })
     }
     .width('100%')
     .padding(18)
-    .backgroundColor(SURFACE)
+    .backgroundColor(T.surface)
     .borderRadius(15)
-    .border({ width: 1, color: CARD_STROKE })
+    .border({ width: 1, color: T.cardStroke })
     .alignItems(HorizontalAlign.Start)
   }
 
@@ -534,12 +524,12 @@ export struct HealthPage {
           .layoutWeight(1)
           .fontSize(15)
           .fontWeight(FontWeight.Bold)
-          .fontColor(TEXT_PRIMARY)
+          .fontColor(T.textPrimary)
           .margin({ left: 10 })
           .maxLines(1)
         Text(statusText(item.status))
           .fontSize(11)
-          .fontColor(TEXT_SECONDARY)
+          .fontColor(T.textSecondary)
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
@@ -548,7 +538,7 @@ export struct HealthPage {
         .width('100%')
         .fontSize(12)
         .lineHeight(18)
-        .fontColor(TEXT_SECONDARY)
+        .fontColor(T.textSecondary)
         .margin({ top: 6 })
 
       if (item.action !== ACTION_NONE && item.status !== STATUS_OK) {
@@ -558,10 +548,10 @@ export struct HealthPage {
             .constraintSize({ minWidth: 96 })
             .fontSize(13)
             .fontWeight(FontWeight.Bold)
-            .fontColor(PRIMARY)
-            .backgroundColor(SURFACE)
+            .fontColor(T.primary)
+            .backgroundColor(T.surface)
             .borderRadius(16)
-            .border({ width: 1, color: CARD_STROKE })
+            .border({ width: 1, color: T.cardStroke })
             .padding({ left: 14, right: 14, top: 0, bottom: 0 })
             .onClick(() => {
               // Android 的 CALENDAR / SETTINGS 动作都是打开「设置」页
@@ -576,9 +566,9 @@ export struct HealthPage {
     .width('100%')
     .padding(16)
     .margin({ bottom: 10 })
-    .backgroundColor(SURFACE)
+    .backgroundColor(T.surface)
     .borderRadius(15)
-    .border({ width: 1, color: CARD_STROKE })
+    .border({ width: 1, color: T.cardStroke })
     .alignItems(HorizontalAlign.Start)
   }
 
@@ -589,20 +579,20 @@ export struct HealthPage {
         .width('100%')
         .fontSize(13)
         .fontWeight(FontWeight.Bold)
-        .fontColor(TEXT_PRIMARY)
+        .fontColor(T.textPrimary)
       Text(this.recentLines.join('\n'))
         .width('100%')
         .fontSize(12)
         .lineHeight(20)
-        .fontColor(TEXT_SECONDARY)
+        .fontColor(T.textSecondary)
         .margin({ top: 8 })
     }
     .width('100%')
     .padding(16)
     .margin({ top: 12 })
-    .backgroundColor(SURFACE)
+    .backgroundColor(T.surface)
     .borderRadius(15)
-    .border({ width: 1, color: CARD_STROKE })
+    .border({ width: 1, color: T.cardStroke })
     .alignItems(HorizontalAlign.Start)
   }
 
@@ -628,8 +618,8 @@ export struct HealthPage {
             .height(44)
             .fontSize(16)
             .fontWeight(FontWeight.Bold)
-            .fontColor(ON_PRIMARY)
-            .backgroundColor(PRIMARY)
+            .fontColor(T.onPrimary)
+            .backgroundColor(T.primary)
             .borderRadius(18)
             .margin({ top: 20 })
             .onClick(() => {
@@ -639,7 +629,7 @@ export struct HealthPage {
           Text(this.checkedAtText())
             .width('100%')
             .fontSize(11)
-            .fontColor(TEXT_SECONDARY)
+            .fontColor(T.textSecondary)
             .textAlign(TextAlign.Center)
             .margin({ top: 10 })
         }
@@ -654,6 +644,6 @@ export struct HealthPage {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(WINDOW_BG)
+    .backgroundColor(T.windowBg)
   }
 }

@@ -1,0 +1,116 @@
+鸿蒙原生版 · 明暗换肤 真机证据汇总（Android 3.22.0 蓝本；2026-12-17 20:29–20:45）
+================================================================================
+设备：HUAWEI MatePad 11.5（5HFUN26212G01023），HarmonyOS 7.0.0.130，API 26，2456×1600 横屏。
+构建： harmony/build_theme_final.log  BUILD SUCCESSFUL（最后干净构建；grep TEMP-THEME-TEST = 0）
+  unsigned entry-default-unsigned.hap  1,550,997 B  SHA-256 4EBC6A5C43024844371FED2B095A1B932F45FFDFA2A1A1721C5AA7183C8BEE89
+  signed   entry-default-signed.hap    1,611,465 B  SHA-256 166B9349D9DFBCEE1ED150889FA40A355E9AA7B6E17BBAE19F5EE7E6D54B1149
+  verify-app success → install bundle successfully → start ability successfully
+终态：干净首页；Preferences theme_mode=system（默认）；todo_ledger=[]；todo_pending_ops=[]；
+      hilog BellnoteCal: getEvents count=0（20:45:21 最终启动后）；系统显示模式恢复为任务开始时的「深色」。
+      设备系统显示模式在验证中被临时切到浅色再切回深色（本人设备原有的深色设置已还原）。
+
+一、Android 依据（逐条对照）
+----------------------------
+ThemeManager.kt：
+  nightModes = system「跟随系统」 / light「浅色」 / dark「深色」；nightModeLabel 同上。
+  applyNightMode → AppCompatDelegate.setDefaultNightMode；切换后 AppCompat 自己重建页面。
+SettingsActivity.setupThemeModeSpinner：
+  选中即写 Prefs.setThemeMode(id) → ThemeManager.applyNightMode() → toast「外观：<label>」；同一个不重复写。
+Prefs.kt：KEY_THEME_MODE = "theme_mode"，默认 "system"。
+色值：values/themes_palettes.xml 与 values-night/themes_palettes.xml 的 ThemeOverlay.Bellnote.Ink
+（Prefs.theme 默认 "ink" =「墨黑（默认）」）。
+  day   primary #1F2321 / primaryDark #0E1110 / onPrimary #FFFFFF / accent #9A7B2E /
+        windowBg #F7F7F6 / surface #FFFFFF / card #FFFFFF / cardStroke #E5E6E5 / divider #EDEEED /
+        textPrimary #15181A / textSecondary #6D7375 / chipBg #F0F1F0 / iconBg #F2F3F2 /
+        danger #C94848 / ok #34B37E / warn #E8A33C / muted #9AA5A0 / navBg #FFFFFF
+  night primary #E8EAE9 / primaryDark #2A2E2C / onPrimary #111413 / accent #D9B65A /
+        windowBg #0A0B0B / surface #141616 / card #181A1A / cardStroke #2A2D2D / divider #212323 /
+        textPrimary #ECEEED / textSecondary #9AA0A0 / chipBg #242626 / iconBg #1E2020 /
+        danger #FF8A8A / ok #58D6A2 / warn #F2C066 / muted #6B7672 / navBg #131515 / ripple #38ECEEED
+  （原 Harmony 浅色里写的 #E6EDEB / #EDF2F0 / #F1F5F4 等是 Android values/colors.xml 的基础值；
+   默认主题实际叠的是 Ink overlay，本轮浅色也改成 overlay 真值；日夜仅 1~2/255 的差异。）
+  派生透明层：primary 00/24/33、textPrimary 33、chipBg 00 由当前 primary/textPrimary/chipBg 现算。
+  ActionBar 文字：Android 用 DayNight.DarkActionBar（深底浅字），两套都 #FFFFFF（不是 onPrimary；
+   夜色 Ink 的 onPrimary #111413 是给 primary 亮底上的按钮字用的）。
+  Reconcile DiffAdapter：缺 #D93025 / 多 #EF8F32 / 删 #8A8A8A 是 Android 硬编码语义色，保留；
+   「改」在 Android 是 #1F2321（浅色 bnPrimary），深色取 T.primary #E8EAE9，徽章字取对应 onPrimary。
+
+二、实现（只改 harmony）
+----------------------------
+新增 harmony/entry/src/main/ets/theme/Theme.ets：
+  ThemeColors + DAY/NIGHT（Ink overlay 浅/深两套）→ 页面统一读可变调色板 T；
+  bootTheme(EntryAbility.onCreate，Preferences.getPreferencesSync 读 theme_mode，首帧前定色)；
+  setThemeMode（ctx.setColorMode(DARK/LIGHT/NOT_SET) + 更新 T + AppStorage epoch + 状态栏字色/底色调）；
+  onConfigurationUpdate / refreshFromContext（onForeground 对齐；只 theme_mode=system 才采用系统深浅）；
+  applySystemBars（statusBarColor/状态栏字色/三键 nav bar；getLastWindow 需等窗口创建后才能成功）。
+EntryAbility：onCreate bootTheme；onWindowStageCreate loadContent 后 applySystemBars + 800ms 补一次；
+  onForeground refreshFromContext；onConfigurationUpdate → Theme（仅跟随系统生效）。
+Index.ets：新增 @StorageLink('bellnoteThemeEpoch') themeEpoch；原 build() 改 @Builder appShell()，
+  build() = Stack{ if (themeEpoch 奇偶) appShell() else appShell() } → 换肤/系统深浅变化时整套页面
+  重建（对齐 Android AppCompat recreate）；展开态/滚动从 uiState 恢复；aboutToAppear 500ms 补状态栏色。
+颜色：10 个页面的写死浅色 const 全部换成 T.*；Index 的内联 #001F2321/#241F2321/#331F2321/#3315181A/
+  #D2DBD7/Onboarding 的 #00F0F1F0 也换成 T 派生值；残留 hex 只有遮罩 #99000000/#66000000（两套通用）。
+图标：11 处 Image 加 .colorFilter(主题色)：菜单/导航/chevron→T.textSecondary；ic_screenshot、
+  ic_help_primary、引导 icons→T.primary；引擎卡勾→T.onPrimary；勾选框白勾、ic_send 白不变。
+SettingsPage：@State themeMode + loadSettings 读 theme_mode + chooseThemeMode（ActionSheet 明暗：
+  跟随系统/浅色/深色）+ applyThemeMode（同值不写；写 theme_mode → flush → toast「外观：<label>」→ setThemeMode）
+  + themeModeSpinner()（读 @State，避开按值 @Builder 不刷新）+ 外观组里原来的静态 spinnerRow('跟随系统') 换掉。
+配色主题仍静态「墨黑（默认）」；本轮未动。
+用户可见文案未新增平台称呼；新文案只有 Android 原文「明暗」「跟随系统」「浅色」「深色」「外观：<label>」。
+
+三、真机走查（编号均在本目录）
+----------------------------
+346  冷启动·系统浅色 + theme_mode=system → 首页/编辑宽屏为浅色（首页/编辑/卡片/文字都换回 Ink 浅色）
+347  外观展开·明暗=跟随系统（系统浅色）→ 浅色
+348  在「明暗」ActionSheet（跟随系统/浅色/深色）选「深色」后 → 设置页立刻深色（展开态/滚动保留）
+349  选深色后 toast「外观：深色」（原文案，立即生效）
+350  返回首页 → 深色首页+编辑宽屏（背景 #0A0B0B、卡片 #181A1A、主按钮 #E8EAE9/字 #111413、进度/图标）
+351  杀进程（aa force-stop）后 aa start → 仍是深色（theme_mode=dark 持久化；boot mode=dark 日志）
+352  选「浅色」后 → 设置页浅色；353 同时截到 toast「外观：浅色」
+354  选「跟随系统」；系统显示模式在系统设置里切回深色后，App 自动变深（config update colorMode=0
+     mode=system → effective dark=true epoch=3；未重进设置，展开态保留）
+355  「关于 Bellnote」深色：卡片/分隔线/文本/图标/主按钮
+356  「隐私政策」深色：正文/标题/按钮
+357  「运行体检」深色：绿点 ok、卡片、正文
+358  「新手引导」第 1 页深色：渐变底、CHIP 图标底、主按钮、进度点
+359  「全部日程」深色（空态）
+360  「日历对账」深色（一致·空态）
+361  「跨设备同步」深色（未开启表单）
+362  「处理同步冲突」深色（空态）——用临时入口验证：仅把 Index.restoreUi 的 this.screen 暂改为
+     'syncConflict' 构建 build_theme_conflict2.log（截图后 369 返回跨设备同步页）；随后已还原 Index.ets
+     （sha256 5A51B0C5CE88831C12CFB233DAA9A589FC337506AF8EA6580DE88728BD67FD6C，grep TEMP-THEME-TEST=0），
+     重新干净构建 build_theme_final.log 并重装；362 只是空态，冲突卡片态未真机截图。
+363  设置·版本信息组深色（含提示字、按钮）
+364  设置·诊断与帮助组深色（帮助 icon、复选框、按钮）
+365  设置·跨设备同步组深色（真实摘要、按钮）
+366  最终干净包启动后的深色首页（干净数据；getEvents count=0）
+367  杀进程重启后设置页（外观/明暗仍=深色）
+368  深色首页（含编辑页宽屏）：与 350 同态（初次安装后）
+369  从冲突页返回「跨设备同步」（验证还原后的路由）
+370  浅色·外观展开（跟随系统/明暗字色/复选框等浅色）
+
+四、关键 hilog（BellnoteTheme，hilog -x | grep BellnoteTheme 实取）
+------------------------------------------------------------------
+20:32:03  boot mode=dark configColorMode=0 dark=true（重启后仍是深色）
+20:37:12  config update colorMode=1 mode=system → effective dark=false epoch=2（系统切浅→跟随系统自动浅）
+20:38:12  boot mode=system configColorMode=1 dark=false（系统浅色时冷启动=浅）
+20:39:58  set mode=dark configColorMode=0 dark=true（选深色）
+20:39:58 重启后 boot mode=dark configColorMode=0 dark=true（持久化）
+20:40:24  set mode=light configColorMode=1 dark=false
+20:40:35  set mode=system configColorMode=1 dark=false
+20:41:18  config update colorMode=0 mode=system → effective dark=true epoch=3（系统切深→跟随系统自动深）
+20:45:21  boot mode=system configColorMode=0 dark=true（最终干净包冷启动）
+（hilog 环形缓冲较早行会被冲掉；上面早期关键行抄自现场读取输出，后段原文留在 .testlab 临时文件。）
+
+五、已知差异 / 未逐个截图的状态（如实）
+----------------------------------------
+- 底部手势导航小横条是系统绘制：navigationBarColor 只对传统三键导航生效（华为开发者问答/文档明确），
+  全面屏手势条没有公开改色 API。页面内容区背景、状态栏底色/字色已随主题；切换主题后该条会被系统
+  重绘，冷启动后用系统默认色（深色主题下仍可能看到白色小横条）。不是页面颜色漏改。
+- ActionSheet / AlertDialog / 日期选择器等系统对话框仍是系统浅色主题（系统组件不跟随我们的自绘色）。
+- 未逐个截图的状态：同步页已开启态、冲突有卡片态、引导第 2–6 页（含 900ms 换词）、对账有差异态、
+  全部日程有数据态、帮助弹窗、检查更新/更新日志弹窗、隐私同意 Gate。颜色都走同一套 T 调色板，无独立
+  写死颜色（grep 验证），但没有逐态真机截图；这些状态本轮不算“已对照”。
+- 未与 Android 3.22.0 同尺寸并排量测/像素对比（仍是结构+颜色值对照）。
+- 配色主题（6 套调色板）/抽屉图标换色/桌面图标换色：本轮没做。
+- 独立审查：本轮未派（只改了颜色/主题，不涉及数据写入路径）。

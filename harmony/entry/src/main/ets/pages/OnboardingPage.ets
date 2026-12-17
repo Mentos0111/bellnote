@@ -1,3 +1,4 @@
+import { T } from '../theme/Theme';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { notificationManager } from '@kit.NotificationKit';
@@ -9,17 +10,6 @@ const LOG_DOMAIN = 0x0001;
 const LOG_TAG = 'BellnoteOnboarding';
 
 // Android 3.22.0 activity_onboarding.xml + OnboardingActivity.kt（Ink 浅色主题）
-const WINDOW_BG = '#F7F7F6';
-const SURFACE = '#FFFFFF';
-const CARD_STROKE = '#E6EDEB';
-const DIVIDER = '#EDF2F0';
-const CHIP_BG = '#F0F1F0';
-const PRIMARY = '#1F2321';
-const TEXT_PRIMARY = '#15181A';
-const TEXT_SECONDARY = '#6D7375';
-const OK_COLOR = '#34B37E';
-const DANGER = '#C94848';
-const ON_PRIMARY = '#FFFFFF';
 
 const STAGE2_INTRO = '如何实现';
 const STAGE2_TITLE = '先授权，再开始';
@@ -289,11 +279,12 @@ export struct OnboardingPage {
       Image(icon)
         .width(48)
         .height(48)
+        .colorFilter(T.primary)
     }
     .width(112)
     .height(112)
     .borderRadius(56)
-    .backgroundColor(CHIP_BG)
+    .backgroundColor(T.chipBg)
     .justifyContent(FlexAlign.Center)
     .alignItems(VerticalAlign.Center)
     .margin({ bottom: 14 })
@@ -305,7 +296,7 @@ export struct OnboardingPage {
       .width('100%')
       .fontSize(28)
       .fontWeight(FontWeight.Bold)
-      .fontColor(TEXT_PRIMARY)
+      .fontColor(T.textPrimary)
   }
 
   @Builder
@@ -313,7 +304,7 @@ export struct OnboardingPage {
     Text(text)
       .width('100%')
       .fontSize(12)
-      .fontColor(TEXT_SECONDARY)
+      .fontColor(T.textSecondary)
       .margin({ top: 16 })
   }
 
@@ -323,24 +314,24 @@ export struct OnboardingPage {
       Text(label)
         .width(88)
         .fontSize(14)
-        .fontColor(TEXT_PRIMARY)
+        .fontColor(T.textPrimary)
       if (kind === 'calendar') {
         Text(this.calGranted ? '已开启' : '未开启')
           .layoutWeight(1)
           .fontSize(13)
-          .fontColor(this.calGranted ? OK_COLOR : DANGER)
+          .fontColor(this.calGranted ? T.ok : T.danger)
           .textAlign(TextAlign.End)
       } else if (kind === 'notify') {
         Text(this.notifyGranted ? '已开启' : '建议开启')
           .layoutWeight(1)
           .fontSize(13)
-          .fontColor(this.notifyGranted ? OK_COLOR : TEXT_SECONDARY)
+          .fontColor(this.notifyGranted ? T.ok : T.textSecondary)
           .textAlign(TextAlign.End)
       } else {
         Text('建议开启')
           .layoutWeight(1)
           .fontSize(13)
-          .fontColor(TEXT_SECONDARY)
+          .fontColor(T.textSecondary)
           .textAlign(TextAlign.End)
       }
     }
@@ -357,7 +348,7 @@ export struct OnboardingPage {
     Row()
       .width('100%')
       .height(1)
-      .backgroundColor(DIVIDER)
+      .backgroundColor(T.divider)
   }
 
   @Builder
@@ -368,7 +359,7 @@ export struct OnboardingPage {
       Text('一句话、一张截图、一次分享，都能变成日历里的待办。')
         .width('100%')
         .fontSize(14)
-        .fontColor(TEXT_SECONDARY)
+        .fontColor(T.textSecondary)
         .lineHeight(22)
         .margin({ top: 8 })
     }
@@ -385,13 +376,13 @@ export struct OnboardingPage {
         .width('100%')
         .fontSize(28)
         .fontWeight(FontWeight.Bold)
-        .fontColor(TEXT_PRIMARY)
+        .fontColor(T.textPrimary)
       if (this.stage2BodyVisible) {
         Column() {
           Text('日历用来写待办，相册用来识别截图，通知让提醒能弹出来。')
             .width('100%')
             .fontSize(14)
-            .fontColor(TEXT_SECONDARY)
+            .fontColor(T.textSecondary)
           Column() {
             this.permRow('日历读写', 'calendar', () => {
               this.requestCalendar();
@@ -411,16 +402,16 @@ export struct OnboardingPage {
           }
           .width('100%')
           .padding({ left: 16, right: 16 })
-          .backgroundColor(SURFACE)
+          .backgroundColor(T.surface)
           .borderRadius(15)
-          .border({ width: 1, color: CARD_STROKE })
+          .border({ width: 1, color: T.cardStroke })
           .margin({ top: 18 })
 
           if (!this.calGranted) {
             Text('还要开：日历读写')
               .width('100%')
               .fontSize(12)
-              .fontColor(DANGER)
+              .fontColor(T.danger)
               .margin({ top: 12 })
           }
         }
@@ -440,13 +431,13 @@ export struct OnboardingPage {
       Text('不配 Key 也能用：本地识别完全不联网，就在手机上把字读出来。')
         .width('100%')
         .fontSize(14)
-        .fontColor(TEXT_SECONDARY)
+        .fontColor(T.textSecondary)
         .lineHeight(20)
         .margin({ top: 6 })
       Text(ONB_ENGINE_HINT)
         .width('100%')
         .fontSize(12)
-        .fontColor(TEXT_SECONDARY)
+        .fontColor(T.textSecondary)
         .lineHeight(18)
         .margin({ top: 10 })
       this.formLabel('DeepSeek API Key')
@@ -454,12 +445,12 @@ export struct OnboardingPage {
         .width('100%')
         .height(52)
         .fontSize(16)
-        .fontColor(TEXT_PRIMARY)
-        .placeholderColor(TEXT_SECONDARY)
+        .fontColor(T.textPrimary)
+        .placeholderColor(T.textSecondary)
         .type(InputType.Password)
-        .backgroundColor(SURFACE)
+        .backgroundColor(T.surface)
         .borderRadius(14)
-        .border({ width: 1, color: CARD_STROKE })
+        .border({ width: 1, color: T.cardStroke })
         .padding({ left: 14, right: 14 })
         .margin({ top: 6 })
         .onChange((value: string) => {
@@ -470,11 +461,11 @@ export struct OnboardingPage {
         .width('100%')
         .height(52)
         .fontSize(16)
-        .fontColor(TEXT_PRIMARY)
-        .placeholderColor(TEXT_SECONDARY)
-        .backgroundColor(SURFACE)
+        .fontColor(T.textPrimary)
+        .placeholderColor(T.textSecondary)
+        .backgroundColor(T.surface)
         .borderRadius(14)
-        .border({ width: 1, color: CARD_STROKE })
+        .border({ width: 1, color: T.cardStroke })
         .padding({ left: 14, right: 14 })
         .margin({ top: 6 })
         .onChange((value: string) => {
@@ -494,17 +485,18 @@ export struct OnboardingPage {
           .layoutWeight(1)
           .fontSize(28)
           .fontWeight(FontWeight.Bold)
-          .fontColor(TEXT_PRIMARY)
+          .fontColor(T.textPrimary)
         Row() {
           Image($r('app.media.ic_onb_help'))
             .width(22)
             .height(22)
+            .colorFilter(T.primary)
         }
         .width(36)
         .height(36)
         .borderRadius(18)
-        .backgroundColor('#F1F5F4')
-        .border({ width: 1, color: CARD_STROKE })
+        .backgroundColor(T.iconBg)
+        .border({ width: 1, color: T.cardStroke })
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
         .onClick(() => {
@@ -517,23 +509,23 @@ export struct OnboardingPage {
       Text('选一次就行，之后随时能改。')
         .width('100%')
         .fontSize(14)
-        .fontColor(TEXT_SECONDARY)
+        .fontColor(T.textSecondary)
         .margin({ top: 6 })
 
       Row() {
         Text(this.calText)
           .layoutWeight(1)
           .fontSize(16)
-          .fontColor(this.calGranted ? TEXT_PRIMARY : TEXT_SECONDARY)
+          .fontColor(this.calGranted ? T.textPrimary : T.textSecondary)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       .width('100%')
       .height(52)
       .padding({ left: 14, right: 14 })
-      .backgroundColor(SURFACE)
+      .backgroundColor(T.surface)
       .borderRadius(14)
-      .border({ width: 1, color: CARD_STROKE })
+      .border({ width: 1, color: T.cardStroke })
       .margin({ top: 20 })
       .onClick(() => {
         if (!this.calGranted) {
@@ -549,7 +541,7 @@ export struct OnboardingPage {
         Text(this.calHintText)
           .width('100%')
           .fontSize(12)
-          .fontColor(TEXT_SECONDARY)
+          .fontColor(T.textSecondary)
           .lineHeight(18)
           .margin({ top: 8 })
       }
@@ -566,7 +558,7 @@ export struct OnboardingPage {
       Text(ONB_FEEDBACK_BODY)
         .width('100%')
         .fontSize(14)
-        .fontColor(TEXT_SECONDARY)
+        .fontColor(T.textSecondary)
         .lineHeight(22)
         .margin({ top: 8 })
       Button(ONB_FEEDBACK_ACTION, { type: ButtonType.Normal })
@@ -574,10 +566,10 @@ export struct OnboardingPage {
         .height(44)
         .fontSize(15)
         .fontWeight(FontWeight.Bold)
-        .fontColor(PRIMARY)
-        .backgroundColor(SURFACE)
+        .fontColor(T.primary)
+        .backgroundColor(T.surface)
         .borderRadius(16)
-        .border({ width: 1, color: CARD_STROKE })
+        .border({ width: 1, color: T.cardStroke })
         .margin({ top: 22 })
         .onClick(() => {
           this.toast('该功能暂未适配');
@@ -585,7 +577,7 @@ export struct OnboardingPage {
       Text(ONB_FEEDBACK_HINT)
         .width('100%')
         .fontSize(12)
-        .fontColor(TEXT_SECONDARY)
+        .fontColor(T.textSecondary)
         .lineHeight(18)
         .margin({ top: 10 })
     }
@@ -601,7 +593,7 @@ export struct OnboardingPage {
       Text('首页敲一句就能记，设置里都能改。')
         .width('100%')
         .fontSize(14)
-        .fontColor(TEXT_SECONDARY)
+        .fontColor(T.textSecondary)
         .lineHeight(22)
         .margin({ top: 8 })
     }
@@ -618,7 +610,7 @@ export struct OnboardingPage {
             .width(i === this.step ? 18 : 6)
             .height(6)
             .borderRadius(100)
-            .backgroundColor(i <= this.step ? PRIMARY : TEXT_SECONDARY)
+            .backgroundColor(i <= this.step ? T.primary : T.textSecondary)
             .opacity(i <= this.step ? 1 : 0.35)
             .margin({ right: 6 })
         })
@@ -631,8 +623,8 @@ export struct OnboardingPage {
         .padding({ left: 22, right: 22, top: 0, bottom: 0 })
         .fontSize(16)
         .fontWeight(FontWeight.Bold)
-        .fontColor(ON_PRIMARY)
-        .backgroundColor(PRIMARY)
+        .fontColor(T.onPrimary)
+        .backgroundColor(T.primary)
         .borderRadius(18)
         .opacity(this.step === 1 && !this.calGranted ? 0.4 : 1)
         .onClick(() => {
@@ -653,7 +645,7 @@ export struct OnboardingPage {
           .height(440)
           .linearGradient({
             angle: 180,
-            colors: [[CHIP_BG, 0.0], ['#00F0F1F0', 1.0]]
+            colors: [[T.chipBg, 0.0], [T.chipBg00, 1.0]]
           })
 
         Column() {
@@ -683,6 +675,6 @@ export struct OnboardingPage {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(WINDOW_BG)
+    .backgroundColor(T.windowBg)
   }
 }

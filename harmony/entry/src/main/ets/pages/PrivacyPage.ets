@@ -1,12 +1,7 @@
+import { T } from '../theme/Theme';
 import { PRIVACY_BODY } from '../model/PrivacyText';
 
 // Android 3.22.0 activity_privacy.xml + PrivacyActivity.kt + themes.xml（默认 Ink 浅色）
-const WINDOW_BG = '#F7F7F6';
-const PRIMARY = '#1F2321';
-const PRIMARY_DARK = '#0E1110';
-const TEXT_PRIMARY = '#15181A';
-const TEXT_SECONDARY = '#6D7375';
-const ON_PRIMARY = '#FFFFFF';
 
 /**
  * 「隐私政策」全文页。两个入口（对齐 Android PrivacyActivity）：
@@ -29,7 +24,7 @@ export struct PrivacyPage {
       Row() {
         Text('←')
           .fontSize(26)
-          .fontColor(ON_PRIMARY)
+          .fontColor(T.actionBarText)
       }
       .width(44)
       .height(44)
@@ -41,13 +36,13 @@ export struct PrivacyPage {
       Text('Bellnote')
         .fontSize(20)
         .fontWeight(FontWeight.Bold)
-        .fontColor(ON_PRIMARY)
+        .fontColor(T.actionBarText)
         .margin({ left: 4 })
       Blank()
     }
     .width('100%')
     .height(56)
-    .backgroundColor(PRIMARY_DARK)
+    .backgroundColor(T.primaryDark)
     .alignItems(VerticalAlign.Center)
   }
 
@@ -59,19 +54,19 @@ export struct PrivacyPage {
           .width('100%')
           .fontSize(24)
           .fontWeight(FontWeight.Bold)
-          .fontColor(TEXT_PRIMARY)
+          .fontColor(T.textPrimary)
 
         Text('最后更新：2026-11-12')
           .width('100%')
           .fontSize(12)
-          .fontColor(TEXT_SECONDARY)
+          .fontColor(T.textSecondary)
           .margin({ top: 4 })
 
         Scroll() {
           Text(PRIVACY_BODY)
             .width('100%')
             .fontSize(14)
-            .fontColor(TEXT_PRIMARY)
+            .fontColor(T.textPrimary)
             .lineHeight(25)
         }
         .width('100%')
@@ -85,8 +80,8 @@ export struct PrivacyPage {
           .height(44)
           .fontSize(16)
           .fontWeight(FontWeight.Bold)
-          .fontColor(ON_PRIMARY)
-          .backgroundColor(PRIMARY)
+          .fontColor(T.onPrimary)
+          .backgroundColor(T.primary)
           .borderRadius(18)
           .margin({ top: 12 })
           .onClick(() => {
@@ -104,6 +99,6 @@ export struct PrivacyPage {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(WINDOW_BG)
+    .backgroundColor(T.windowBg)
   }
 }

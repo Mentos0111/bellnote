@@ -1,16 +1,8 @@
+import { T } from '../theme/Theme';
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 
 // Android 3.22.0 AboutActivity.kt + activity_about.xml + themes.xml（默认 Ink 浅色）
-const WINDOW_BG = '#F7F7F6';
-const SURFACE = '#FFFFFF';
-const CARD_STROKE = '#E6EDEB';
-const DIVIDER = '#EDF2F0';
-const PRIMARY = '#1F2321';
-const PRIMARY_DARK = '#0E1110';
-const TEXT_PRIMARY = '#15181A';
-const TEXT_SECONDARY = '#6D7375';
-const ON_PRIMARY = '#FFFFFF';
 
 const FEEDBACK_URL = 'https://github.com/Mentos0111/bellnote/issues';
 const REPO_URL = 'https://github.com/Mentos0111/bellnote';
@@ -71,7 +63,7 @@ export struct AboutPage {
       Row() {
         Text('←')
           .fontSize(26)
-          .fontColor(ON_PRIMARY)
+          .fontColor(T.actionBarText)
       }
       .width(44)
       .height(44)
@@ -83,13 +75,13 @@ export struct AboutPage {
       Text('关于 Bellnote')
         .fontSize(20)
         .fontWeight(FontWeight.Bold)
-        .fontColor(ON_PRIMARY)
+        .fontColor(T.actionBarText)
         .margin({ left: 4 })
       Blank()
     }
     .width('100%')
     .height(56)
-    .backgroundColor(PRIMARY_DARK)
+    .backgroundColor(T.primaryDark)
     .alignItems(VerticalAlign.Center)
   }
 
@@ -99,11 +91,11 @@ export struct AboutPage {
       Text(label)
         .width(88)
         .fontSize(14)
-        .fontColor(TEXT_PRIMARY)
+        .fontColor(T.textPrimary)
       Text(value)
         .layoutWeight(1)
         .fontSize(13)
-        .fontColor(valuePrimary ? PRIMARY : TEXT_SECONDARY)
+        .fontColor(valuePrimary ? T.primary : T.textSecondary)
         .textAlign(TextAlign.End)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -125,7 +117,7 @@ export struct AboutPage {
     Row()
       .width('100%')
       .height(1)
-      .backgroundColor(DIVIDER)
+      .backgroundColor(T.divider)
   }
 
   build() {
@@ -141,21 +133,21 @@ export struct AboutPage {
             .width('100%')
             .fontSize(22)
             .fontWeight(FontWeight.Bold)
-            .fontColor(TEXT_PRIMARY)
+            .fontColor(T.textPrimary)
             .textAlign(TextAlign.Center)
             .margin({ top: 14 })
 
           Text('版本 ' + VERSION_FULL)
             .width('100%')
             .fontSize(12)
-            .fontColor(TEXT_SECONDARY)
+            .fontColor(T.textSecondary)
             .textAlign(TextAlign.Center)
             .margin({ top: 4 })
 
           Text(TAGLINE)
             .width('100%')
             .fontSize(12)
-            .fontColor(TEXT_SECONDARY)
+            .fontColor(T.textSecondary)
             .textAlign(TextAlign.Center)
             .letterSpacing(0.24)
             .margin({ top: 6 })
@@ -173,15 +165,15 @@ export struct AboutPage {
           }
           .width('100%')
           .padding({ left: 18, right: 18, top: 4, bottom: 4 })
-          .backgroundColor(SURFACE)
+          .backgroundColor(T.surface)
           .borderRadius(15)
-          .border({ width: 1, color: CARD_STROKE })
+          .border({ width: 1, color: T.cardStroke })
           .margin({ top: 24 })
 
           Text(PRIVACY_NOTE)
             .width('100%')
             .fontSize(12)
-            .fontColor(TEXT_SECONDARY)
+            .fontColor(T.textSecondary)
             .lineHeight(22)
             .margin({ top: 20 })
 
@@ -190,8 +182,8 @@ export struct AboutPage {
             .height(44)
             .fontSize(16)
             .fontWeight(FontWeight.Bold)
-            .fontColor(ON_PRIMARY)
-            .backgroundColor(PRIMARY)
+            .fontColor(T.onPrimary)
+            .backgroundColor(T.primary)
             .borderRadius(18)
             .margin({ top: 18 })
             .onClick(() => {
@@ -202,7 +194,7 @@ export struct AboutPage {
           Text(FEEDBACK_HINT)
             .width('100%')
             .fontSize(12)
-            .fontColor(TEXT_SECONDARY)
+            .fontColor(T.textSecondary)
             .lineHeight(18)
             .margin({ top: 6 })
 
@@ -211,10 +203,10 @@ export struct AboutPage {
             .height(44)
             .fontSize(15)
             .fontWeight(FontWeight.Bold)
-            .fontColor(PRIMARY)
-            .backgroundColor(SURFACE)
+            .fontColor(T.primary)
+            .backgroundColor(T.surface)
             .borderRadius(16)
-            .border({ width: 1, color: CARD_STROKE })
+            .border({ width: 1, color: T.cardStroke })
             .margin({ top: 10 })
             .onClick(() => {
               this.openRepo();
@@ -223,7 +215,7 @@ export struct AboutPage {
           Text('© ' + new Date().getFullYear().toString() + ' ' + DEVELOPER + ' · 保留所有权利')
             .width('100%')
             .fontSize(11)
-            .fontColor(TEXT_SECONDARY)
+            .fontColor(T.textSecondary)
             .letterSpacing(0.22)
             .textAlign(TextAlign.Center)
             .margin({ top: 26 })
@@ -239,6 +231,6 @@ export struct AboutPage {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(WINDOW_BG)
+    .backgroundColor(T.windowBg)
   }
 }
