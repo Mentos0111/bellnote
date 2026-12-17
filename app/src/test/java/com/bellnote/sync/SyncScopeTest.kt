@@ -574,4 +574,79 @@ class SyncScopeTest {
         assertFalse(CalendarScope.originKey(before) == CalendarScope.originKey(before.copy(startMillis = todayStart + 60_000)))
         assertFalse(CalendarScope.originKey(before) == CalendarScope.originKey(before.copy(rrule = "FREQ=DAILY")))
     }
+
+    // ---------------- 复核返工：远端墓碑未落成本机删除时不得复活 ----------------
+
+    @Test
+    fun headTombstoneWithLiveEventNeverResurrects_ownerLocalAndMirror() {
+        // 可编辑 ownerLocal 原件：head 已是墓碑、本机旧事件还在、未选冲突、没有 pendingRemote → 以前会误走 EMIT_UPDATE
+        assertEquals(
+            CalendarCapturePolicy.Action.SKIP_PENDING_DELETE,
+            CalendarCapturePolicy.decide(
+                localDeviceId = devA, isReadOnlyRecord = false, ownerDevice = devA,
+                livePresent = true, headPresent = false, headConflict = false, pendingRemote = false,
+                unchanged = false, headTombstone = true
+            )
+        )
+        // 可编辑镜像（ownerDevice 仍是远端归属）：同样不得把旧镜像当本地新改动发版本/改 owner
+        assertEquals(
+            CalendarCapturePolicy.Action.SKIP_PENDING_DELETE,
+            CalendarCapturePolicy.decide(
+                localDeviceId = devB, isReadOnlyRecord = false, ownerDevice = devA,
+                livePresent = true, headPresent = false, headConflict = false, pendingRemote = false,
+                unchanged = false, headTombstone = true
+            )
+        )
+        // 只读记录（归属端或非归属端）head 墓碑、旧事件还在 → 也不发版本
+        assertEquals(
+            CalendarCapturePolicy.Action.SKIP_PENDING_DELETE,
+            CalendarCapturePolicy.decide(
+                localDeviceId = devA, isReadOnlyRecord = true, ownerDevice = devA,
+                livePresent = true, headPresent = false, headConflict = false, pendingRemote = false,
+                unchanged = false, headTombstone = true
+            )
+        )
+        // 删除落库后（livePresent=false）→ SKIP_UNCHANGED，不重复写墓碑
+        assertEquals(
+            CalendarCapturePolicy.Action.SKIP_UNCHANGED,
+            CalendarCapturePolicy.decide(
+                localDeviceId = devA, isReadOnlyRecord = false, ownerDevice = devA,
+                livePresent = false, headPresent = false, headConflict = false, pendingRemote = false,
+                unchanged = false, headTombstone = true
+            )
+        )
+        // 对照：真正的新事件（没有任何版本：headPresent=false 且 headTombstone=false）才是 EMIT_UPDATE
+        assertEquals(
+            CalendarCapturePolicy.Action.EMIT_UPDATE,
+            CalendarCapturePolicy.decide(
+                localDeviceId = devA, isReadOnlyRecord = false, ownerDevice = devA,
+                livePresent = true, headPresent = false, headConflict = false, pendingRemote = false,
+                unchanged = false, headTombstone = false
+            )
+        )
+        // 冲突仍然优先：冲突未选时不写（即使有墓碑 head 的可能）
+        assertEquals(
+            CalendarCapturePolicy.Action.SKIP_CONFLICT,
+            CalendarCapturePolicy.decide(
+                localDeviceId = devA, isReadOnlyRecord = false, ownerDevice = devA,
+                livePresent = true, headPresent = false, headConflict = true, pendingRemote = false,
+                unchanged = false, headTombstone = true
+            )
+        )
+    }
+
+    @Test
+    fun tombstoneHeadRemovesPresentContentFromOutcomeSoEngineMustUseHeadFlag() {
+        // 纯模型层：一个 local present 版本 + 覆盖它的远端墓碑 → outcome.content==null，且 heads[0].content.present==false。
+        // 引擎里 head==null 不能当成「没有版本 / 新事件」，必须区分 tombstone（本次修复点）。
+        val local = SyncVersion(id1, devA, 1, mapOf(devA to 1L), TodoContent(
+            "原件", start, 30, null, "NONE", true, TodoContent.KIND_CALENDAR, false, "Room", null, null, false, devA
+        ).normalized())
+        val tomb = SyncVersion(id1, devB, 1, mapOf(devA to 1L, devB to 1L), Tombstone.of(local.content))
+        val outcome = SyncLedger(listOf(local, tomb)).outcome(id1)
+        assertFalse(outcome.conflict)
+        assertNull(outcome.content)
+        assertTrue(outcome.heads.isNotEmpty())
+        assertFalse(outcome.heads[0].content.present)
+    }
 }

@@ -445,7 +445,11 @@ object CalendarScope {
  * 不会 A→B→A 互相振铃）。归属严格看内容里的 ownerDevice，不能用 map.ownerLocal 常量 true。
  */
 object CalendarCapturePolicy {
-    enum class Action { EMIT_UPDATE, EMIT_TOMBSTONE, SKIP_UNCHANGED, SKIP_CONFLICT, SKIP_PENDING_REMOTE, SKIP_READONLY_NON_OWNER }
+    enum class Action {
+        EMIT_UPDATE, EMIT_TOMBSTONE, SKIP_UNCHANGED, SKIP_CONFLICT, SKIP_PENDING_REMOTE, SKIP_READONLY_NON_OWNER,
+        /** 合并视图的 head 已经是墓碑（present=false），但本机旧事件/镜像还没删掉 → 绝不复活，等 reconcile 重试删除。 */
+        SKIP_PENDING_DELETE
+    }
 
     fun decide(
         localDeviceId: String,
@@ -455,9 +459,16 @@ object CalendarCapturePolicy {
         headPresent: Boolean,
         headConflict: Boolean,
         pendingRemote: Boolean,
-        unchanged: Boolean
+        unchanged: Boolean,
+        /** head 是墓碑（有版本、最新 head present=false）——注意与「还没有任何版本」不同（后者 headPresent=false 且这里 false）。 */
+        headTombstone: Boolean = false
     ): Action {
         if (headConflict) return Action.SKIP_CONFLICT
+        if (headTombstone) {
+            // 远端/合并结果的墓碑还没落成本机删除（删除失败、pending、或崩溃在合并后删除前）：
+            // 本地旧事件/镜像还在也不能把它当成「本地新改动」发新版本把删除复活；也不能改 owner/重新 insert。
+            return if (livePresent) Action.SKIP_PENDING_DELETE else Action.SKIP_UNCHANGED
+        }
         val owner = ownerDevice.ifEmpty { localDeviceId }
         if (isReadOnlyRecord) {
             // 只读：仅真实归属设备发布；非归属（包括同账号另一端的只读原件/镜像）一律不产版本

@@ -972,6 +972,9 @@ class SyncEngine(context: Context) {
                 val headSig = head?.let { signatureForApply(it) } ?: ""
                 val pendingRemote = row.appliedHash.isNotBlank() && head != null && headSig != row.appliedHash
                 val unchanged = head != null && CalendarScope.sameVisible(head, content)
+                // head 是墓碑（有版本、最新 head present=false；outcome.content==null 不等于「没有版本」）：
+                // 这时本机旧事件/镜像还在只能是删除还没落库（失败/pending/崩溃窗口）→ 绝不发版本复活它。
+                val headTombstone = outcome != null && !outcome.conflict && head == null && outcome.heads.isNotEmpty()
                 val action = CalendarCapturePolicy.decide(
                     localDeviceId = deviceId,
                     isReadOnlyRecord = content.readOnly,
@@ -980,7 +983,8 @@ class SyncEngine(context: Context) {
                     headPresent = head != null,
                     headConflict = outcome?.conflict == true,
                     pendingRemote = pendingRemote,
-                    unchanged = unchanged
+                    unchanged = unchanged,
+                    headTombstone = headTombstone
                 )
                 if (action == CalendarCapturePolicy.Action.EMIT_UPDATE) {
                     if (!emitCalendarIfChangedLocked(db, row.todoId, content)) {
@@ -994,7 +998,8 @@ class SyncEngine(context: Context) {
                 // 以保证写回失败或崩溃后下次仍能拦住旧原件反盖远端。
                 if (action != CalendarCapturePolicy.Action.SKIP_PENDING_REMOTE &&
                     action != CalendarCapturePolicy.Action.SKIP_CONFLICT &&
-                    action != CalendarCapturePolicy.Action.SKIP_READONLY_NON_OWNER
+                    action != CalendarCapturePolicy.Action.SKIP_READONLY_NON_OWNER &&
+                    action != CalendarCapturePolicy.Action.SKIP_PENDING_DELETE
                 ) {
                     val afterSig = outcomeOfLocked(db, row.todoId)?.content?.let { signatureForApply(it) } ?: ""
                     if (afterSig.isNotEmpty() && row.appliedHash != afterSig) {
@@ -1005,7 +1010,11 @@ class SyncEngine(context: Context) {
             }
 
             // 2) 新出现的系统事件（含镜像日历里用户新建的；或 eventId 变了但 originKey 还能唯一重认的）
-            val missingByOrigin = missingRows.filter { it.originKey.isNotBlank() }.associateBy { it.originKey }
+            //    只有 head 仍是「存在」的旧记录才能按 originKey 重绑；head 已是墓碑 → 新 eventId 是全新事件，不复活旧号。
+            val missingByOrigin = missingRows.filter { it.originKey.isNotBlank() }.filter {
+                val o = outcomeOfLocked(db, it.todoId)
+                o != null && o.content != null && !o.conflict
+            }.associateBy { it.originKey }
             for (ev in candidates) {
                 if (ev.eventId in ownEventIds) continue
                 if (ev.eventId in mapByEventId) continue
