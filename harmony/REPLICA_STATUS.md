@@ -515,3 +515,5 @@
 - **顺手修的非阻塞**：主题校验（[A-Za-z0-9_-] ≤64）+ `encodeURIComponent`；title 截 200、note 截 4096；JSON 缺 title 时用 ntfy 消息 title 兜底；`resp.result` 非 string 当失败；NtfyPage 输入逐字符即 persist（原已如此）。
 - **真机**（新随机测试主题 bellnote-n31r-…，550–553）：A 同一条 POST 两次 →「拉到 2 条，写进日历 1 条，没写 1 条」；B 再 POST 同条 →「拉到 1 写 0 没写 1」；C 同标题+时间 duration=30 →「拉到 1 写 1 没写 0」且 todo_ledger 仍只有 1 条、durationMinutes 15→30（更新非新增）；D 再 POST 同条 →「拉到 1 写 0 没写 1」；E 一次 POST 4 条（过去时间 / duration:"9999" / "abc" / 1）→「拉到 4 写 4 没写 0」，ledger durationMinutes = 15（过去时间照写+缺省 15）/1440/15/5；F 首页（550）见 30 分/1440 分/15 分/5 分 +「已过期 · 1」，点开见「过期推送测试」（551）；G 删 5 条 → 删 bellnote_ntfy 偏好+重启 → todo_ledger=[]、pending=[]、getEvents count=0（22:53:10、22:53:22，552 干净首页；553 文本）。
 - **未真机验（代码走查）**：模块级单飞并发；失败不推进游标；autoImport 关；per-topic 游标换主题；主题校验/编码、title 兜底、resp.result 非 string、截断；单飞窗口重复点击/游标写失败。
+
+- **ntfy 输入渠道复核（85e0ffb）：无阻塞**。3 阻塞已关闭（同标题+同开始时间去重/更新、模块级单飞、per-topic 游标整批成功才推进；duration 默认15、clamp 5..1440、数字字符串；过去时间照写进已过期）。残余非阻塞：note 未 trim 反复 update、update 后 existingList 不刷新、失败整批不推进可能卡住（冲突）、去重只查 0..2100 日历、autoImport 关不长存摘要、截断静默、解析白名单窄（不认 repeat/自然语言）。未真机：单飞并发、失败不推进、autoImport 关、主题校验/编码、标题兜底、截断。
