@@ -1,0 +1,27 @@
+「处理冲突」页 · round 17 真机验证（脱敏文本，2026-12-17 20:02–20:06，MatePad 11.5 / API26 / 2456×1600）
+
+【构建与安装】
+build_sync9.log BUILD SUCCESSFUL；sign_sync8.log verify-app success + hdc install -r success。
+signed entry-default-signed.hap 1,535,686 B sha256 213F2F5F83034FF756064B1264057A2B84A37BAC0A8AB946A3921C4DFAC3BE7D
+unsigned entry-default-unsigned.hap 1,487,517 B sha256 9167547C8F4F21FF619136DDFC489D73797969F2B35F70E01A1EE9B716B97138
+离线段测试：SyncLedger.resolve（两并发 head 选 B → 新版本覆盖两个旧 head 向量、内容=B稿、旧版本仍保留 3 条、非冲突时 reject not-in-conflict）全部通过。
+
+【造冲突】新建仅 Bellnote 空间（空间号 8ac457d0…）→ 首页快速记「R5冲突待办」并保存 → 同步页「同步版本：1 个」「冲突待处理：0 条」→ 备份 bellnote_sync → 在 versions_json 里追加同 todoId 的并发版本（deviceId aaaa…/seq 1/独立向量/标题「R5冲突待办·B分支」）→ force-stop 重启 → 同步页「同步版本：2 个」「冲突待处理：1 条（未选之前不猜，也不丢任何一份）」。
+
+【处理冲突页（evidence 328–332）】
+- 点「处理冲突」→ 进「处理同步冲突」页：介绍原文 +「同一条待办 / 日程 · 2 个并发版本，请选一个」+ 两张卡：
+  版本 A：标题：R5冲突待办 / 开始时间：2026-12-17 21:00 / 时长：60 分钟 / 备注：（无）/ 重复：不重复；按钮「选「版本 A」」
+  版本 B：标题：R5冲突待办·B分支 / 同时间 / 60 分钟 / 备注：（无）/ 不重复；按钮「选「版本 B」」（328_conflict_page_two_versions.jpeg）
+- 点「选「版本 B」」→ 确认对话框：「选「版本 B」？」「会按这个版本生成一个新版本、覆盖所有旧分支，并写回本机账本和日历。旧版本仍留在同步版本记录里。」按钮「就选它 / 取消」（329_conflict_confirm_dialog.jpeg）
+- 点「就选它」→ toast「已选用 版本 B，并写回账本和日历」→ 页面刷新为「没有待处理的冲突。」（330_conflict_empty_after_resolve.jpeg）
+- 返回同步页 →「冲突待处理：0 条」「同步版本：3 个」「上次操作：12-17 20:04 已选定冲突版本，并生成覆盖所有旧分支的新版本」（331 为回首页后的截图）。
+- 返回首页 → 待办标题已是「R5冲突待办·B分支」（331_home_after_resolve.jpeg）。
+- 再点「立即同步」→「上次操作：12-17 20:05 新增 0 / 修改 0 / 删除 0 / 冲突 0 · 已发送」「上次成功：…」「冲突待处理：0 条」（332_sync_page_conflict0_after_sync_redacted.jpeg，配对码区域已涂灰）。
+- 清理：回首页长按删除测试待办 → 暂无待办 → 同步页「同步版本：4 个」（含墓碑）「冲突 0」→ 停用 → 未开启页 → 首页干净（333_conflict_round_final_clean_home.jpeg）；
+  bellnote_sync 只剩 cached_conflicts=0；todo_ledger=[]、todo_pending_ops=[]；hilog getEvents count=0（20:05:49、20:06:30）。临时注入/备份 XML（含 key_b64）已删。
+
+【未验/边界】
+- 只真机验了「2 个并发版本、选 B（未删）」一条；选「版本 A」/版本文本为删除（墓碑）/ >2 个并发版本/版本标签 ≥26（数字）/大批冲突滚动未真机验（走查：label/describe 按 Android 逐字移植）。
+- 冲突页空态只在「刚解决完」看到；无冲突时「处理冲突」按钮 disabled（Android 同），直接进页才会看到空态（未单独真机走）。
+- 未做系统日历范围内容的冲突描述（仅 Bellnote）；resolve 只 materialize 该 todo 的 outcome（其它冲突不动）。
+- 选完写回失败（apply-partial）分支未真机造。

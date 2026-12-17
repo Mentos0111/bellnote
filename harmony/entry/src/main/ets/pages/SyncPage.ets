@@ -57,6 +57,8 @@ function stampForFile(): string {
 export struct SyncPage {
   onBack: () => void = () => {
   };
+  onOpenConflicts: () => void = () => {
+  };
   @State loaded: boolean = false;
   @State syncEnabled: boolean = false;
   @State spaceId: string = '';
@@ -734,7 +736,11 @@ export struct SyncPage {
         } else if (tap === 5) {
           this.onImportTap();
         } else if (tap === 6) {
-          this.toast('冲突处理页暂未适配；两份版本都已保留，不会自动选边');
+          if (this.conflictCount > 0) {
+            this.onOpenConflicts();
+          } else {
+            this.toast('没有待处理的冲突。');
+          }
         }
       })
   }

@@ -19,6 +19,7 @@ import { AllEventsPage } from './AllEventsPage';
 import { HealthPage } from './HealthPage';
 import { ReconcilePage } from './ReconcilePage';
 import { SyncPage } from './SyncPage';
+import { SyncConflictPage } from './SyncConflictPage';
 import {
   addTodoWithLedger, deleteTodoWithLedger, recoverPendingTodoOps, updateTodoWithLedger
 } from '../data/TodoOps';
@@ -991,6 +992,11 @@ struct Index {
       this.stashUi();
       return true;
     }
+    if (this.screen === 'syncConflict') {
+      this.screen = 'sync';
+      this.stashUi();
+      return true;
+    }
     if (this.screen === 'privacy') {
       this.leavePrivacy();
       return true;
@@ -1900,6 +1906,17 @@ struct Index {
         SyncPage({
           onBack: () => {
             this.screen = 'settings';
+            this.stashUi();
+          },
+          onOpenConflicts: () => {
+            this.screen = 'syncConflict';
+            this.stashUi();
+          }
+        })
+      } else if (this.screen === 'syncConflict') {
+        SyncConflictPage({
+          onBack: () => {
+            this.screen = 'sync';
             this.stashUi();
           }
         })

@@ -977,6 +977,89 @@ export class SyncEngine {
     await p.flush();
   }
 
+  /** 「处理冲突」页列条目用：当前所有冲突结论（只读版本；不改任何数据）。 */
+  async conflictOutcomes(): Promise<TodoOutcome[]> {
+    const release = await SYNC_GATE.acquire();
+    try {
+      const p = await this.prefs();
+      const versions = await this.loadVersions(p);
+      return new SyncLedger(versions).conflicts();
+    } finally {
+      release();
+    }
+  }
+
+  /**
+   * 「处理冲突」页选一个版本并确认：对齐 Android SyncEngine.resolveConflict。
+   * 仍冲突 → 用本机新 seq 生成向量覆盖所有旧分支的新版本（内容 = 所选 head），写回版本/链接/基线，
+   * 再 materialize 到本机账本+日历（走 TodoOps Core，持同一把 SYNC_GATE）。
+   * 返回 false = 这个冲突已经处理过了（这条已不冲突/不存在）；成功 true；落账失败抛 apply-partial。
+   */
+  async resolveConflict(todoId: string, chosenKey: string): Promise<boolean> {
+    const release = await SYNC_GATE.acquire();
+    try {
+      return await this.resolveConflictLocked(todoId, chosenKey);
+    } finally {
+      release();
+    }
+  }
+
+  private async resolveConflictLocked(todoId: string, chosenKey: string): Promise<boolean> {
+    const p = await this.prefs();
+    const space = await this.loadSpace(p);
+    if (space === null) {
+      throw new SyncFormatException('not-enabled');
+    }
+    await this.recoverPending();
+    const cap = await this.captureLocal(p);
+    const deviceId = await this.getStr(p, 'device_id', '');
+    if (!isHexId(deviceId)) {
+      throw new SyncLocalException('sync-not-ready');
+    }
+    const ledger = new SyncLedger(cap.versions);
+    const outcome = ledger.outcome(todoId);
+    if (!outcome.conflict) {
+      return false;
+    }
+    let floor = 0;
+    for (let i = 0; i < cap.versions.length; i++) {
+      if (cap.versions[i].deviceId === deviceId && cap.versions[i].seq > floor) {
+        floor = cap.versions[i].seq;
+      }
+    }
+    const seq = Math.max(cap.nextSeq, floor) + 1;
+    ledger.resolve(todoId, chosenKey, deviceId, seq);
+    const now = Date.now();
+    await this.saveVersions(p, ledger.all());
+    await this.saveLinks(p, cap.links);
+    await this.saveBaseline(p, cap.baseline);
+    await p.put('next_seq', seq);
+    await p.put('cached_conflicts', ledger.conflicts().length);
+    await p.flush();
+    const rep = await this.materialize(p, [ledger.outcome(todoId)], cap.links, cap.baseline);
+    let pendingLeft = false;
+    try {
+      const rec = await recoverPendingTodoOpsCore(this.ctx);
+      pendingLeft = !rec.ok || rec.remaining > 0;
+    } catch (e) {
+      pendingLeft = true;
+    }
+    if (pendingLeft) {
+      rep.calendarFailures += 1;
+    }
+    await p.put('cached_conflicts', ledger.conflicts().length);
+    let text = '已选定冲突版本，并生成覆盖所有旧分支的新版本';
+    if (rep.calendarFailures > 0) {
+      text += '；' + rep.calendarFailures + ' 条没写进日历/账本，会重试';
+    }
+    await this.setLastResult(p, text, now);
+    await p.flush();
+    if (rep.calendarFailures > 0) {
+      throw new SyncLocalException('apply-partial');
+    }
+    return true;
+  }
+
   async exportPackage(): Promise<ExportResult> {
     const release = await SYNC_GATE.acquire();
     try {

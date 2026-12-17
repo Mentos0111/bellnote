@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 跨设备同步 · 因果合并数学 + 首次认领计划（ArkTS 移植自 Android 3.22.0 VersionMath.kt）。
  * 只做纯计算：不读写存储、不打印任何待办正文。
  */
@@ -301,6 +301,36 @@ export class SyncLedger {
     v.seq = seq;
     v.vector = extendVector(this.versionsOf(todoId), deviceId, seq);
     v.content = content.normalized();
+    this.add(v);
+    return v;
+  }
+
+  /**
+   * 用户选定了某个 head（对齐 Android SyncLedger.resolve）：
+   * 生成一条向量覆盖当前所有分支的新版本（内容 = 选中的那个 head 的整条内容），加入账本并返回。
+   * 选中的 key 不是当前 head / 这条并不在冲突里 → 抛 bad-choice / not-in-conflict。
+   */
+  resolve(todoId: string, chosenKey: string, deviceId: string, seq: number): SyncVersion {
+    const outcome = this.outcome(todoId);
+    if (!outcome.conflict) {
+      throw new SyncFormatException('not-in-conflict');
+    }
+    let chosen: SyncVersion | null = null;
+    for (let i = 0; i < outcome.heads.length; i++) {
+      if (outcome.heads[i].key() === chosenKey) {
+        chosen = outcome.heads[i];
+        break;
+      }
+    }
+    if (chosen === null) {
+      throw new SyncFormatException('bad-choice');
+    }
+    const v = new SyncVersion();
+    v.todoId = todoId;
+    v.deviceId = deviceId;
+    v.seq = seq;
+    v.vector = extendVector(this.versionsOf(todoId), deviceId, seq);
+    v.content = chosen.content.normalized();
     this.add(v);
     return v;
   }
