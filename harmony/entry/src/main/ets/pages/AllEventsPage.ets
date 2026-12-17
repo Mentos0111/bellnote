@@ -1,9 +1,9 @@
 import { common } from '@kit.AbilityKit';
 import {
-  AllEventInfo, deleteAccessibleEvent, loadAllCalendarEvents
+  AllEventInfo, loadAllCalendarEvents
 } from '../data/CalendarStore';
 import { TodoItem } from '../model/TodoModel';
-import { ledgerRemoveByEventId } from '../data/TodoLedger';
+import { deleteTodoWithLedger, recoverPendingTodoOps } from '../data/TodoOps';
 
 // Android 3.22.0 AllEventsActivity / AllEventsAdapter / activity_all_events.xml / item_all_event.xml / item_day_header.xml
 const WINDOW_BG = '#F7F7F6';
@@ -160,12 +160,22 @@ export struct AllEventsPage {
 
   private async deleteEvent(info: AllEventInfo): Promise<void> {
     const ctx = getContext(this) as common.UIAbilityContext;
-    const ok = await deleteAccessibleEvent(ctx, info.id);
-    if (ok) {
-      // 账本同步（对齐 Android AllEventsActivity: store.markDeletedByEventIds(listOf(info.id))）
-      await ledgerRemoveByEventId(ctx, info.id);
+    // 与首页一致：上一轮没写完的 pending 先收尾，没收完不删新的
+    const rec = await recoverPendingTodoOps(ctx);
+    if (!rec.ok || rec.remaining > 0) {
+      this.toast('上次的修改还没收尾，稍后再试');
+      await this.reload();
+      return;
     }
-    this.toast(ok ? '已删除' : '删除失败');
+    // 可恢复删除（对齐 Android AllEventsActivity: store.markDeletedByEventIds）：日历删成功、账本没删成功要报失败
+    const r = await deleteTodoWithLedger(ctx, info.id, true);
+    if (r.ok) {
+      this.toast('已删除');
+    } else if (r.calendarWritten) {
+      this.toast('日历已删除，但本地清单没删掉，稍后再试');
+    } else {
+      this.toast('删除失败');
+    }
     await this.reload();
   }
 

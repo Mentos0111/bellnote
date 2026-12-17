@@ -2,9 +2,7 @@ import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import {
-  addCalendarTodo, deleteCalendarTodo, ensureCalendarAccess, loadCalendarTodos, updateCalendarTodo
-} from '../data/CalendarStore';
+import { ensureCalendarAccess, loadCalendarTodos } from '../data/CalendarStore';
 import {
   alignedNextHour, clock, dayLabel, defaultEditStart, EXPIRED_LABEL, fullTime, groupByDay, GroupedTodos,
   humanize, isGroupCollapsed, MANUAL_DEFAULT_DURATION_MINUTES, newId, progressFraction, progressLabel,
@@ -19,7 +17,9 @@ import { PrivacyPage } from './PrivacyPage';
 import { AllEventsPage } from './AllEventsPage';
 import { HealthPage } from './HealthPage';
 import { ReconcilePage } from './ReconcilePage';
-import { ledgerAfterUpdate, ledgerRemoveByEventId, recordLedgerNew } from '../data/TodoLedger';
+import {
+  addTodoWithLedger, deleteTodoWithLedger, recoverPendingTodoOps, updateTodoWithLedger
+} from '../data/TodoOps';
 
 // Android 3.22.0 values/colors.xml（默认 Ink 浅色主题）
 const WINDOW_BG = '#F7F7F6';
@@ -281,9 +281,20 @@ struct Index {
       return;
     }
     let list = first.items;
-    // 上一轮只存在本机 Preferences 的测试待办，一次性搬进系统日历（写成功的才清掉）
+    // 先把上一轮「日历写成功、账本没写成功」的 pending 收尾（幂等）；收不完就先不迁移旧数据
+    const rec = await recoverPendingTodoOps(ctx);
+    const pendingClean = rec.ok && rec.remaining === 0;
+    if (!pendingClean) {
+      hilog.warn(0x0001, 'BellnoteTodoOp', 'loadTodos pending not clean remaining=%{public}d', rec.remaining);
+    } else if (rec.recovered > 0) {
+      const again = await loadCalendarTodos(ctx);
+      if (again.ok) {
+        list = again.items;
+      }
+    }
+    // 上一轮只存在本机 Preferences 的测试待办，一次性搬进系统日历（日历+账本都成功才清掉）
     try {
-      if (this.prefs !== null) {
+      if (this.prefs !== null && pendingClean) {
         const legacyRaw = await this.prefs.get('todos', '[]') as string;
         const legacy = JSON.parse(legacyRaw) as TodoItem[];
         if (legacy !== null && legacy !== undefined && legacy.length > 0) {
@@ -297,11 +308,9 @@ struct Index {
               t.durationMinutes ? t.durationMinutes : 60, t.note ? t.note : '', t.repeat ? t.repeat : '不重复');
             // 旧记录用稳定的 identifier 认领，崩溃/重试只建一条；不能按标题+时间猜（同标题同时间可以是两条合法待办）
             const legacyKey = 'bellnote-legacy-' + (t.id ? t.id : ('row' + i));
-            const newId = await addCalendarTodo(ctx, item, legacyKey);
-            if (newId.length === 0) {
+            const added = await addTodoWithLedger(ctx, item, legacyKey, 'manual', 0);
+            if (!added.ok) {
               left.push(t);
-            } else {
-              await recordLedgerNew(ctx, item, newId, 'manual');
             }
           }
           await this.prefs.put('todos', JSON.stringify(left));
@@ -509,25 +518,62 @@ struct Index {
       this.toast('没有日历权限，写不进系统日历');
       return;
     }
+    // 上一轮「日历写了、账本没写」的 pending 先收尾；没收完不写新的（否则可能重复新建）
+    const rec = await recoverPendingTodoOps(ctx);
+    if (!rec.ok || rec.remaining > 0) {
+      this.toast('上次的修改还没收尾，稍后再试');
+      return;
+    }
+    if (rec.recovered > 0) {
+      // 上次的写操作已补记到清单：清空表单回到首页/全部日程，避免用户再点保存写第二条
+      this.toast('上次的修改已补记到清单');
+      this.editTitle = '';
+      this.editNote = '';
+      this.editExistingId = '';
+      this.editDurationText = '60';
+      this.editRepeatIndex = 0;
+      this.editStartMillis = defaultEditStart(Date.now());
+      if (this.editReturnScreen === 'allEvents') {
+        this.editReturnScreen = '';
+        this.screen = 'allEvents';
+      } else {
+        this.screen = 'home';
+      }
+      this.stashUi();
+      const recoveredList = await loadCalendarTodos(ctx);
+      if (recoveredList.ok) {
+        this.todos = recoveredList.items;
+      }
+      return;
+    }
     if (this.editExistingId.length > 0) {
       const item = new TodoItem(this.editExistingId, titleText, this.editStartMillis, duration, note, repeat);
-      const updatedId = await updateCalendarTodo(ctx, this.editExistingId, item);
-      if (updatedId.length === 0) {
-        this.toast('写入失败：换个目标日历再试');
+      const updated = await updateTodoWithLedger(ctx, this.editExistingId, item, '', 'manual', 0);
+      if (!updated.ok) {
+        if (updated.calendarWritten) {
+          // 日历已改成功但账本没记上：绝不能 toast 成功；pending 留着，占账本收尾 / 阻止危险修复
+          this.toast('日历已更新，但本地清单没记上，稍后再试');
+        } else {
+          this.toast('写入失败：换个目标日历再试');
+        }
         return;
       }
-      // 账本同步（对齐 Android EditActivity: store.updateByEventId）：日历改成功才更新账本内容并把 eventId 跟到新 id
-      await ledgerAfterUpdate(ctx, this.editExistingId, item, updatedId);
-      this.toast('已更新');
+      if (updated.unverified) {
+        this.toast('日历已更新，但没核对成功，请稍后重新对账确认');
+      } else {
+        this.toast('已更新');
+      }
     } else {
       const item = new TodoItem('', titleText, this.editStartMillis, duration, note, repeat);
-      const newEventId = await addCalendarTodo(ctx, item);
-      if (newEventId.length === 0) {
-        this.toast('写入失败：换个目标日历再试');
+      const added = await addTodoWithLedger(ctx, item, '', 'manual', 0);
+      if (!added.ok) {
+        if (added.calendarWritten) {
+          this.toast('日历已写入，但本地清单没记上，稍后再试');
+        } else {
+          this.toast('写入失败：换个目标日历再试');
+        }
         return;
       }
-      // 账本同步（对齐 Android EditActivity: store.record(spec, newId, SOURCE_MANUAL)）：写日历成功才记账
-      await recordLedgerNew(ctx, item, newEventId, 'manual');
       this.toast('已写入日历，双提醒已设置');
     }
     const refreshed = await loadCalendarTodos(ctx);
@@ -563,13 +609,21 @@ struct Index {
 
   private async deleteTodoInner(id: string): Promise<void> {
     const ctx = getContext(this) as common.UIAbilityContext;
-    const ok = await deleteCalendarTodo(ctx, id);
-    if (!ok) {
-      this.toast('删除失败');
+    // 先把上一轮没写完的 pending 收尾，没收完不删新的
+    const rec = await recoverPendingTodoOps(ctx);
+    if (!rec.ok || rec.remaining > 0) {
+      this.toast('上次的修改还没收尾，稍后再试');
       return;
     }
-    // 账本同步（对齐 Android MainActivity / EditActivity: markDeletedByEventIds）
-    await ledgerRemoveByEventId(ctx, id);
+    const removed = await deleteTodoWithLedger(ctx, id, false);
+    if (!removed.ok) {
+      if (removed.calendarWritten) {
+        this.toast('日历已删除，但本地清单没删掉，稍后再试');
+      } else {
+        this.toast('删除失败');
+      }
+      return;
+    }
     this.toast('已删除');
     const refreshed = await loadCalendarTodos(ctx);
     if (refreshed.ok) {

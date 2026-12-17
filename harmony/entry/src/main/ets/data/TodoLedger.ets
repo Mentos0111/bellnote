@@ -28,22 +28,21 @@ async function getPrefs(ctx: common.UIAbilityContext): Promise<preferences.Prefe
   return await preferences.getPreferences(ctx, { name: PREFS_NAME });
 }
 
-function toEntry(src: LedgerEntry): LedgerEntry {
-  const e = new LedgerEntry();
-  e.id = typeof src.id === 'number' ? src.id : 0;
-  e.title = typeof src.title === 'string' ? src.title : '';
-  e.startMillis = typeof src.startMillis === 'number' ? src.startMillis : 0;
-  e.durationMinutes = typeof src.durationMinutes === 'number' ? src.durationMinutes : 0;
-  e.note = typeof src.note === 'string' ? src.note : '';
-  e.repeat = typeof src.repeat === 'string' && src.repeat.length > 0 ? src.repeat : '不重复';
-  e.eventId = typeof src.eventId === 'string' ? src.eventId : '';
-  e.source = typeof src.source === 'string' ? src.source : 'manual';
-  e.createdAt = typeof src.createdAt === 'number' ? src.createdAt : 0;
-  e.updatedAt = typeof src.updatedAt === 'number' ? src.updatedAt : 0;
-  return e;
+/** 写账本的结果码：0 成功 / 1 读写失败 / 2 账本里找不到要改的那一行。 */
+export const LEDGER_WRITE_OK = 0;
+export const LEDGER_WRITE_FAILED = 1;
+export const LEDGER_WRITE_NOT_FOUND = 2;
+
+function isNum(v: number): boolean {
+  return typeof v === 'number' && Number.isFinite(v);
 }
 
-/** 读账本。返回 null = 读/解析失败（不是空账本）。 */
+/**
+ * 读账本。返回 null = 读/解析失败（不是空账本）。
+ * JSON 语法合法但结构不对（非数组 / 含 null / 缺字段 / 字段类型不对）也整份返回 null：
+ * 否则坏账本会被当成「空清单」，baseline_done=true 时把日历里全部待办判成「多」并有被清理掉的风险。
+ * 绝不跳过坏元素继续用剩下的行。
+ */
 export async function loadLedger(ctx: common.UIAbilityContext): Promise<LedgerEntry[] | null> {
   try {
     const p = await getPrefs(ctx);
@@ -52,16 +51,40 @@ export async function loadLedger(ctx: common.UIAbilityContext): Promise<LedgerEn
       return [];
     }
     const parsed = JSON.parse(raw) as LedgerEntry[];
-    if (parsed === null || parsed === undefined) {
-      return [];
+    if (!Array.isArray(parsed)) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'loadLedger invalid: not array');
+      return null;
     }
     const out: LedgerEntry[] = [];
     for (let i = 0; i < parsed.length; i++) {
       const s = parsed[i];
       if (s === null || s === undefined) {
-        continue;
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'loadLedger invalid: null row at %{public}d', i);
+        return null;
       }
-      out.push(toEntry(s));
+      if (typeof s !== 'object' || Array.isArray(s)) {
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'loadLedger invalid: non-object row at %{public}d', i);
+        return null;
+      }
+      if (!isNum(s.id) || !isNum(s.startMillis) || !isNum(s.durationMinutes) ||
+        !isNum(s.createdAt) || !isNum(s.updatedAt) ||
+        typeof s.title !== 'string' || typeof s.note !== 'string' || typeof s.repeat !== 'string' ||
+        typeof s.eventId !== 'string' || typeof s.source !== 'string') {
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'loadLedger invalid: bad field type at %{public}d', i);
+        return null;
+      }
+      const e = new LedgerEntry();
+      e.id = s.id;
+      e.title = s.title;
+      e.startMillis = s.startMillis;
+      e.durationMinutes = s.durationMinutes;
+      e.note = s.note;
+      e.repeat = s.repeat;
+      e.eventId = s.eventId;
+      e.source = s.source;
+      e.createdAt = s.createdAt;
+      e.updatedAt = s.updatedAt;
+      out.push(e);
     }
     return out;
   } catch (e) {
@@ -83,12 +106,22 @@ export async function saveLedger(ctx: common.UIAbilityContext, list: LedgerEntry
   }
 }
 
-export async function baselineDone(ctx: common.UIAbilityContext): Promise<boolean> {
+/**
+ * 首次基线导入标记。三态：true / false / null（读失败）。
+ * 读失败时不能当成 false（会被当首次对账重新导基线、掩盖问题），调用方必须整轮报错。
+ */
+export async function baselineDone(ctx: common.UIAbilityContext): Promise<boolean | null> {
   try {
     const p = await getPrefs(ctx);
-    return await p.get(LEDGER_BASELINE_KEY, false) as boolean;
+    const v = await p.get(LEDGER_BASELINE_KEY, false) as boolean;
+    if (typeof v !== 'boolean') {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'baselineDone invalid type');
+      return null;
+    }
+    return v;
   } catch (e) {
-    return false;
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'baselineDone error=%{public}s', JSON.stringify(e));
+    return null;
   }
 }
 
@@ -188,13 +221,13 @@ export async function recordLedgerNew(ctx: common.UIAbilityContext, item: TodoIt
  * 找不到对应行就什么都不做（不凭空造行：基线导入/对账会把它暴露出来）。
  */
 export async function ledgerAfterUpdate(ctx: common.UIAbilityContext, oldEventId: string, item: TodoItem,
-  newEventId: string): Promise<boolean> {
+  newEventId: string): Promise<number> {
   if (oldEventId.length === 0 || oldEventId === '0') {
-    return false;
+    return LEDGER_WRITE_NOT_FOUND;
   }
   const list = await loadLedger(ctx);
   if (list === null) {
-    return false;
+    return LEDGER_WRITE_FAILED;
   }
   let changed = false;
   const now = Date.now();
@@ -206,9 +239,34 @@ export async function ledgerAfterUpdate(ctx: common.UIAbilityContext, oldEventId
     }
   }
   if (!changed) {
-    return true;
+    // 找不到对应行绝不能默默当成功：调用方必须显式处理（不再 toast 成功）
+    return LEDGER_WRITE_NOT_FOUND;
   }
-  return await saveLedger(ctx, list);
+  return (await saveLedger(ctx, list)) ? LEDGER_WRITE_OK : LEDGER_WRITE_FAILED;
+}
+
+/**
+ * 按账本 id 回填日历 eventId（对账修复用：差异里带的是 ledger.id，比按标题猜更准，同标题同时刻的合法重复不会串行）。
+ * 找不到那一行返回 NOT_FOUND，读写失败返回 FAILED。
+ */
+export async function ledgerAttachById(ctx: common.UIAbilityContext, ledgerId: number, item: TodoItem,
+  eventId: string, source: string): Promise<number> {
+  if (eventId.length === 0 || eventId === '0') {
+    return LEDGER_WRITE_FAILED;
+  }
+  const list = await loadLedger(ctx);
+  if (list === null) {
+    return LEDGER_WRITE_FAILED;
+  }
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].id === ledgerId) {
+      applyTodoToEntry(list[i], item, Date.now());
+      list[i].eventId = eventId;
+      list[i].source = source;
+      return (await saveLedger(ctx, list)) ? LEDGER_WRITE_OK : LEDGER_WRITE_FAILED;
+    }
+  }
+  return LEDGER_WRITE_NOT_FOUND;
 }
 
 /** 从 App 里删掉日历事件后同步账本（对齐 Android TodoStore.markDeletedByEventIds）：移除对应账本行。 */

@@ -1,0 +1,474 @@
+/**
+ * 「改系统日历 + 记本地账本」的可恢复写入层。
+ *
+ * 为什么需要：日历和 Preferences 是两份存储，不能一个事务一起提交。以前先写日历、再写账本，
+ * 账本写失败只 toast 成功（或对账修复只 hilog），下一轮对账就会拿旧账本把刚写好的待办判成
+ * 「多 / 已删」，点修复会删数据或重复写。
+ *
+ * 做法（每个写操作都一样）：
+ *   1) 写日历前先把这次操作持久化成 pending（op / oldId / newId / 稳定 identifier / 完整 TodoSpec / ledgerId）；
+ *   2) 日历写成功后把 newId / calendarDone 记进 pending；
+ *   3) 再写账本，账本写成功后清掉 pending；
+ *   4) 启动 / 进对账 / 再次保存前调用 recoverPendingTodoOps：按 eventId / 稳定 identifier 在日历里找回事件，
+ *      把账本补完（幂等）。没清掉的 pending 会让对账整轮报错（error='pending'），不会启用「多 / 已删」修复。
+ */
+import { common } from '@kit.AbilityKit';
+import { preferences } from '@kit.ArkData';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import {
+  addCalendarTodo, calendarEventExists, deleteAccessibleEvent, deleteCalendarTodo, findOwnTodoById,
+  findOwnTodoByIdentifier, settleCalendarPending, updateCalendarTodo, CAL_WRITE_FAILED, CAL_WRITE_UNVERIFIED
+} from './CalendarStore';
+import {
+  ledgerAfterUpdate, ledgerAttachById, LEDGER_WRITE_FAILED, LEDGER_WRITE_OK, ledgerRemoveByEventId, recordLedgerNew
+} from './TodoLedger';
+import { TodoItem } from '../model/TodoModel';
+
+const LOG_DOMAIN = 0x0001;
+const LOG_TAG = 'BellnoteTodoOp';
+const PREFS_NAME = 'bellnote_harmony';
+const PENDING_KEY = 'todo_pending_ops';
+
+/** 一条还没收尾的写操作。字段都是基本类型，JSON 落 Preferences 的 todo_pending_ops。 */
+export class PendingTodoOp {
+  op: string = '';
+  oldId: string = '';
+  newId: string = '';
+  identifier: string = '';
+  item: TodoItem = new TodoItem('', '', 0, 5, '', '不重复');
+  ledgerId: number = 0;
+  source: string = 'manual';
+  calendarDone: boolean = false;
+  accessible: boolean = false;
+  createdAt: number = 0;
+}
+
+/** 一次写操作的结果。calendarWritten=true 而 ok=false 表示「日历写了、账本没写上」——必须明确报错。 */
+export class TodoOpResult {
+  ok: boolean = false;
+  calendarWritten: boolean = false;
+  unverified: boolean = false;
+  eventId: string = '';
+  error: string = '';
+
+  constructor(ok: boolean, calendarWritten: boolean, unverified: boolean, eventId: string, error: string) {
+    this.ok = ok;
+    this.calendarWritten = calendarWritten;
+    this.unverified = unverified;
+    this.eventId = eventId;
+    this.error = error;
+  }
+}
+
+/** 收尾结果：ok=false 表示 pending 存储读不出来；remaining>0 表示还有没收完的（对账必须整轮报错）。 */
+export class PendingRecovery {
+  ok: boolean = true;
+  recovered: number = 0;
+  remaining: number = 0;
+}
+
+let opSeq = 0;
+
+function newIdentifier(prefix: string): string {
+  opSeq++;
+  return prefix + '-' + Date.now().toString() + '-' + opSeq.toString() + '-' +
+    Math.floor(Math.random() * 1000000).toString();
+}
+
+async function getPrefs(ctx: common.UIAbilityContext): Promise<preferences.Preferences> {
+  return await preferences.getPreferences(ctx, { name: PREFS_NAME });
+}
+
+function isTodoItemLike(v: TodoItem | null): boolean {
+  if (v === null || v === undefined || typeof v !== 'object') {
+    return false;
+  }
+  return typeof v.title === 'string' && typeof v.startMillis === 'number' &&
+    typeof v.durationMinutes === 'number' && typeof v.note === 'string' && typeof v.repeat === 'string' &&
+    typeof v.id === 'string';
+}
+
+/** 读 pending。null = 读/解析失败（不是空）；坏一份就整份不用。 */
+async function loadPendingOps(ctx: common.UIAbilityContext): Promise<PendingTodoOp[] | null> {
+  try {
+    const p = await getPrefs(ctx);
+    const raw = await p.get(PENDING_KEY, '') as string;
+    if (raw === undefined || raw === null || raw.length === 0) {
+      return [];
+    }
+    const parsed = JSON.parse(raw) as PendingTodoOp[];
+    if (!Array.isArray(parsed)) {
+      return null;
+    }
+    const out: PendingTodoOp[] = [];
+    for (let i = 0; i < parsed.length; i++) {
+      const s = parsed[i];
+      if (s === null || s === undefined || typeof s !== 'object' || Array.isArray(s)) {
+        return null;
+      }
+      if (typeof s.op !== 'string' || typeof s.oldId !== 'string' || typeof s.newId !== 'string' ||
+        typeof s.identifier !== 'string' || typeof s.source !== 'string' ||
+        typeof s.calendarDone !== 'boolean' || typeof s.accessible !== 'boolean' ||
+        typeof s.ledgerId !== 'number' || typeof s.createdAt !== 'number') {
+        return null;
+      }
+      if (!isTodoItemLike(s.item)) {
+        return null;
+      }
+      out.push(s);
+    }
+    return out;
+  } catch (e) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'loadPendingOps error=%{public}s', JSON.stringify(e));
+    return null;
+  }
+}
+
+async function savePendingOps(ctx: common.UIAbilityContext, list: PendingTodoOp[]): Promise<boolean> {
+  try {
+    const p = await getPrefs(ctx);
+    await p.put(PENDING_KEY, JSON.stringify(list));
+    await p.flush();
+    return true;
+  } catch (e) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'savePendingOps error=%{public}s', JSON.stringify(e));
+    return false;
+  }
+}
+
+function sameOp(a: PendingTodoOp, b: PendingTodoOp): boolean {
+  return a.op === b.op && a.oldId === b.oldId && a.identifier === b.identifier && a.createdAt === b.createdAt;
+}
+
+async function appendPendingOp(ctx: common.UIAbilityContext, op: PendingTodoOp): Promise<boolean> {
+  const ops = await loadPendingOps(ctx);
+  if (ops === null) {
+    return false;
+  }
+  ops.push(op);
+  return await savePendingOps(ctx, ops);
+}
+
+async function updatePendingOp(ctx: common.UIAbilityContext, op: PendingTodoOp): Promise<boolean> {
+  const ops = await loadPendingOps(ctx);
+  if (ops === null) {
+    return false;
+  }
+  for (let i = 0; i < ops.length; i++) {
+    if (sameOp(ops[i], op)) {
+      ops[i] = op;
+      return await savePendingOps(ctx, ops);
+    }
+  }
+  return false;
+}
+
+async function removePendingOp(ctx: common.UIAbilityContext, op: PendingTodoOp): Promise<boolean> {
+  const ops = await loadPendingOps(ctx);
+  if (ops === null) {
+    return false;
+  }
+  const rest: PendingTodoOp[] = [];
+  let removed = false;
+  for (let i = 0; i < ops.length; i++) {
+    if (sameOp(ops[i], op)) {
+      removed = true;
+    } else {
+      rest.push(ops[i]);
+    }
+  }
+  if (!removed) {
+    return true;
+  }
+  return await savePendingOps(ctx, rest);
+}
+
+/** 新建后把 eventId 记进账本：优先按 ledger.id 回填（对账补齐），没有就 recordLedgerNew（App 新建 / 迁移）。 */
+async function ledgerWriteForAttach(ctx: common.UIAbilityContext, op: PendingTodoOp,
+  eventId: string): Promise<boolean> {
+  if (op.ledgerId > 0) {
+    const r = await ledgerAttachById(ctx, op.ledgerId, op.item, eventId, op.source);
+    if (r === LEDGER_WRITE_OK) {
+      return true;
+    }
+    if (r === LEDGER_WRITE_FAILED) {
+      return false;
+    }
+    // NOT_FOUND：账本里那一行没了 → 落到按 eventId / 同标题+时间记一笔（不丢日历事件）
+  }
+  return await recordLedgerNew(ctx, op.item, eventId, op.source);
+}
+
+/** 更新后改账本：优先按 ledger.id；否则按 old eventId 找行；找不到不能默默成功 → 按新 eventId 记一行。 */
+async function ledgerWriteForUpdate(ctx: common.UIAbilityContext, op: PendingTodoOp, oldEventId: string,
+  newEventId: string): Promise<boolean> {
+  if (op.ledgerId > 0) {
+    const r = await ledgerAttachById(ctx, op.ledgerId, op.item, newEventId, op.source);
+    if (r === LEDGER_WRITE_OK) {
+      return true;
+    }
+    if (r === LEDGER_WRITE_FAILED) {
+      return false;
+    }
+  }
+  const r2 = await ledgerAfterUpdate(ctx, oldEventId, op.item, newEventId);
+  if (r2 === LEDGER_WRITE_OK) {
+    return true;
+  }
+  if (r2 === LEDGER_WRITE_FAILED) {
+    return false;
+  }
+  // NOT_FOUND：旧 id 在账本里找不到 → 改成按新 id 记一行（幂等），并在日志里明说
+  hilog.info(LOG_DOMAIN, LOG_TAG, 'ledger row missing for old event; record new instead');
+  return await recordLedgerNew(ctx, op.item, newEventId, op.source);
+}
+
+function sameTodoContent(cal: TodoItem, item: TodoItem): boolean {
+  return cal.title === item.title && cal.startMillis === item.startMillis &&
+    cal.durationMinutes === item.durationMinutes && cal.note === item.note && cal.repeat === item.repeat;
+}
+
+async function settleAdd(ctx: common.UIAbilityContext, op: PendingTodoOp): Promise<boolean> {
+  let eventId = '';
+  if (op.newId.length > 0 && op.newId !== '0') {
+    const byId = await findOwnTodoById(ctx, op.newId);
+    if (!byId.ok) {
+      return false;
+    }
+    if (byId.found && byId.todo !== null) {
+      eventId = byId.todo.id;
+    }
+  }
+  if (eventId.length === 0 && op.identifier.length > 0) {
+    const byIdent = await findOwnTodoByIdentifier(ctx, op.identifier);
+    if (!byIdent.ok) {
+      return false;
+    }
+    if (byIdent.found && byIdent.todo !== null) {
+      eventId = byIdent.todo.id;
+    }
+  }
+  if (eventId.length === 0) {
+    // 日历里确实没有这次新建（或之后被用户删了）：没有要补记的账，撤掉 pending
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'settle add: event not found, drop pending');
+    return true;
+  }
+  return await ledgerWriteForAttach(ctx, op, eventId);
+}
+
+async function settleUpdate(ctx: common.UIAbilityContext, op: PendingTodoOp): Promise<boolean> {
+  if (op.newId.length > 0 && op.newId !== '0' && op.newId !== op.oldId) {
+    const byNew = await findOwnTodoById(ctx, op.newId);
+    if (!byNew.ok) {
+      return false;
+    }
+    if (byNew.found) {
+      return await ledgerWriteForUpdate(ctx, op, op.oldId, op.newId);
+    }
+  }
+  if (op.identifier.length > 0) {
+    const byIdent = await findOwnTodoByIdentifier(ctx, op.identifier);
+    if (!byIdent.ok) {
+      return false;
+    }
+    if (byIdent.found && byIdent.todo !== null) {
+      return await ledgerWriteForUpdate(ctx, op, op.oldId, byIdent.todo.id);
+    }
+  }
+  const byOld = await findOwnTodoById(ctx, op.oldId);
+  if (!byOld.ok) {
+    return false;
+  }
+  if (byOld.found && byOld.todo !== null) {
+    if (op.calendarDone || sameTodoContent(byOld.todo, op.item)) {
+      return await ledgerWriteForUpdate(ctx, op, op.oldId, byOld.todo.id);
+    }
+  }
+  // 既没有新事件、旧事件也没被改过：写入没落地，撤掉 pending
+  hilog.info(LOG_DOMAIN, LOG_TAG, 'settle update: no trace of write, drop pending');
+  return true;
+}
+
+async function settleDelete(ctx: common.UIAbilityContext, op: PendingTodoOp): Promise<boolean> {
+  if (!op.calendarDone) {
+    const ex = await calendarEventExists(ctx, op.oldId, op.accessible);
+    if (!ex.ok) {
+      return false;
+    }
+    if (ex.exists) {
+      // 日历删除没落地：撤销这次 pending，事件原样保留
+      return true;
+    }
+  }
+  return await ledgerRemoveByEventId(ctx, op.oldId);
+}
+
+/**
+ * 收尾所有 pending（幂等）。启动、进对账、再次保存/删除前调用。
+ * 只要还有 remaining>0 或 ok=false，调用方就不能拿「比对了的旧账本」去启用修复。
+ */
+export async function recoverPendingTodoOps(ctx: common.UIAbilityContext): Promise<PendingRecovery> {
+  const res = new PendingRecovery();
+  await settleCalendarPending(ctx);
+  const ops = await loadPendingOps(ctx);
+  if (ops === null) {
+    res.ok = false;
+    res.remaining = -1;
+    return res;
+  }
+  if (ops.length === 0) {
+    return res;
+  }
+  const rest: PendingTodoOp[] = [];
+  for (let i = 0; i < ops.length; i++) {
+    const op = ops[i];
+    let settled = false;
+    try {
+      if (op.op === 'add') {
+        settled = await settleAdd(ctx, op);
+      } else if (op.op === 'update') {
+        settled = await settleUpdate(ctx, op);
+      } else if (op.op === 'delete') {
+        settled = await settleDelete(ctx, op);
+      } else {
+        settled = true;
+      }
+    } catch (e) {
+      settled = false;
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'settle error=%{public}s', JSON.stringify(e));
+    }
+    if (settled) {
+      res.recovered++;
+    } else {
+      rest.push(op);
+    }
+  }
+  if (rest.length !== ops.length) {
+    if (!(await savePendingOps(ctx, rest))) {
+      res.ok = false;
+    }
+  }
+  res.remaining = rest.length;
+  if (res.recovered > 0 || res.remaining > 0) {
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'recover pending recovered=%{public}d remaining=%{public}d',
+      res.recovered, res.remaining);
+  }
+  return res;
+}
+
+/**
+ * 新建：先 pending → 写日历（带稳定 identifier，重试按它认领不会重复建）→ 记账本 → 清 pending。
+ * identifier 传 '' 时生成新的（普通新建）；旧 Preferences 迁移传固定 identifier。
+ */
+export async function addTodoWithLedger(ctx: common.UIAbilityContext, item: TodoItem, identifier: string,
+  source: string, ledgerId: number): Promise<TodoOpResult> {
+  const op = new PendingTodoOp();
+  op.op = 'add';
+  op.identifier = identifier.length > 0 ? identifier : newIdentifier('bellnote-add');
+  op.item = item;
+  op.source = source.length > 0 ? source : 'manual';
+  op.ledgerId = ledgerId;
+  op.createdAt = Date.now();
+  if (!(await appendPendingOp(ctx, op))) {
+    return new TodoOpResult(false, false, false, '', 'pending');
+  }
+  const rawId = await addCalendarTodo(ctx, item, op.identifier);
+  let eventId = rawId;
+  if (eventId.length === 0 || eventId === '0') {
+    // 不能断定「没写进去」：按 identifier 读一遍日历确认
+    const check = await findOwnTodoByIdentifier(ctx, op.identifier);
+    if (!check.ok) {
+      return new TodoOpResult(false, false, false, '', 'calendar');
+    }
+    if (check.found && check.todo !== null) {
+      eventId = check.todo.id;
+    } else {
+      await removePendingOp(ctx, op);
+      return new TodoOpResult(false, false, false, '', 'calendar');
+    }
+  }
+  op.newId = eventId;
+  op.calendarDone = true;
+  await updatePendingOp(ctx, op);
+  const ledgerOk = await ledgerWriteForAttach(ctx, op, eventId);
+  if (!ledgerOk) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'add: calendar written but ledger save failed');
+    return new TodoOpResult(false, true, false, eventId, 'ledger');
+  }
+  await removePendingOp(ctx, op);
+  return new TodoOpResult(true, true, false, eventId, '');
+}
+
+/** 编辑：先 pending → updateCalendarTodo（可能重建新事件，带同一 identifier）→ 改账本 → 清 pending。 */
+export async function updateTodoWithLedger(ctx: common.UIAbilityContext, oldEventId: string, item: TodoItem,
+  identifier: string, source: string, ledgerId: number): Promise<TodoOpResult> {
+  if (oldEventId.length === 0 || oldEventId === '0') {
+    return new TodoOpResult(false, false, false, '', 'calendar');
+  }
+  const op = new PendingTodoOp();
+  op.op = 'update';
+  op.oldId = oldEventId;
+  op.identifier = identifier.length > 0 ? identifier : newIdentifier('bellnote-upd-' + oldEventId);
+  op.item = item;
+  op.source = source.length > 0 ? source : 'manual';
+  op.ledgerId = ledgerId;
+  op.createdAt = Date.now();
+  if (!(await appendPendingOp(ctx, op))) {
+    return new TodoOpResult(false, false, false, '', 'pending');
+  }
+  const wr = await updateCalendarTodo(ctx, oldEventId, item, op.identifier);
+  if (wr.status === CAL_WRITE_FAILED) {
+    // updateEvent 抛错 = 没写进去 → 撤掉 pending（不留一个永远收不了尾的坑）
+    await removePendingOp(ctx, op);
+    return new TodoOpResult(false, false, false, '', 'calendar');
+  }
+  const unverified = wr.status === CAL_WRITE_UNVERIFIED;
+  op.newId = wr.eventId;
+  op.calendarDone = true;
+  await updatePendingOp(ctx, op);
+  const ledgerOk = await ledgerWriteForUpdate(ctx, op, oldEventId, wr.eventId);
+  if (!ledgerOk) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'update: calendar written but ledger save failed');
+    return new TodoOpResult(false, true, unverified, wr.eventId, 'ledger');
+  }
+  await removePendingOp(ctx, op);
+  return new TodoOpResult(true, true, unverified, wr.eventId, '');
+}
+
+/** 删除：先 pending → 删日历 → 标 calendarDone → 去账本 → 清 pending。 */
+export async function deleteTodoWithLedger(ctx: common.UIAbilityContext, eventId: string,
+  accessible: boolean): Promise<TodoOpResult> {
+  if (eventId.length === 0 || eventId === '0') {
+    return new TodoOpResult(true, false, false, eventId, '');
+  }
+  const op = new PendingTodoOp();
+  op.op = 'delete';
+  op.oldId = eventId;
+  op.source = 'manual';
+  op.accessible = accessible;
+  op.createdAt = Date.now();
+  if (!(await appendPendingOp(ctx, op))) {
+    return new TodoOpResult(false, false, false, eventId, 'pending');
+  }
+  const delOk = accessible ? await deleteAccessibleEvent(ctx, eventId) : await deleteCalendarTodo(ctx, eventId);
+  if (!delOk) {
+    // 删除抛错不一定真没删：按 id 查一下（accessible 时查所有可访问日历，非本应用事件也认得）
+    const ex = await calendarEventExists(ctx, eventId, accessible);
+    if (!ex.ok) {
+      return new TodoOpResult(false, false, false, eventId, 'calendar');
+    }
+    if (ex.exists) {
+      await removePendingOp(ctx, op);
+      return new TodoOpResult(false, false, false, eventId, 'calendar');
+    }
+  }
+  op.calendarDone = true;
+  await updatePendingOp(ctx, op);
+  const ledgerOk = await ledgerRemoveByEventId(ctx, eventId);
+  if (!ledgerOk) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'delete: calendar deleted but ledger save failed');
+    return new TodoOpResult(false, true, false, eventId, 'ledger');
+  }
+  await removePendingOp(ctx, op);
+  return new TodoOpResult(true, true, false, eventId, '');
+}

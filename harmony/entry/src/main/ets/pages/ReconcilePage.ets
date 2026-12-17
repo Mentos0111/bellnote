@@ -8,7 +8,7 @@
 import { common } from '@kit.AbilityKit';
 import { hasCalendarAccess } from '../data/CalendarStore';
 import {
-  applyChanged, applyExtra, applyMissing, applyRemoved, runReconcile
+  applyChanged, applyExtra, applyMissing, applyRemoved, RepairResult, runReconcile
 } from '../data/ReconcileEngine';
 import {
   DIFF_CHANGED, DIFF_EXTRA, DIFF_MISSING, DIFF_REMOVED, DiffItem, diffBadge, diffColor, ReconcileReport
@@ -87,78 +87,121 @@ export struct ReconcilePage {
     this.emptyText = report.diffs.length === 0 ? '日历和待办清单完全对得上，不用管' : '';
   }
 
-  /** 重新对账：先查权限（只查不弹框）→ 读日历/账本 → 首次基线导入 → 比对 → 渲染。 */
+  /** 读失败态：清空旧差异/旧按钮（绝不能拿旧差异去修或删）。 */
+  private clearOnFailure(detail: string): void {
+    this.lastReport = null;
+    this.summary = '对账失败';
+    this.diffs = [];
+    this.emptyText = '';
+    this.detail = detail;
+  }
+
+  private errorText(code: string): string {
+    if (code === 'ledger') {
+      return '对账失败：读账本出错了，稍后再点一次';
+    }
+    if (code === 'pending') {
+      return '对账失败：上次的修改还没记进本地清单，稍后再点一次';
+    }
+    if (code === 'baseline') {
+      return '对账失败：读本地记录出错了，稍后再点一次';
+    }
+    return '对账失败：读日历出错了，稍后再点一次';
+  }
+
+  /**
+   * 查权限（只查不弹框）→ 读日历/账本 → 首次基线导入 → 比对 → 渲染。
+   * 返回 null 表示这一轮没跑成（状态已切到失败/缺权限态，按钮不可用）。
+   */
+  private async reconcileAndRender(): Promise<ReconcileReport | null> {
+    const ctx = getContext(this) as common.UIAbilityContext;
+    const granted = await hasCalendarAccess(ctx);
+    if (!granted) {
+      // Android ReconcileActivity.refresh 的缺权限态：不给旧差异、不给修复按钮
+      this.lastReport = null;
+      this.summary = '读不到日历';
+      this.detail = '先给日历读写权限，再回来对账';
+      this.emptyText = '缺少日历权限';
+      this.diffs = [];
+      return null;
+    }
+    this.detail = '正在对账…';
+    const res = await runReconcile(ctx);
+    if (!res.ok || res.report === null) {
+      this.clearOnFailure(this.errorText(res.error));
+      return null;
+    }
+    this.render(res.report);
+    return res.report;
+  }
+
+  /** 重新对账。 */
   private async refresh(): Promise<void> {
     if (this.busy) {
       return;
     }
     this.busy = true;
     try {
-      const ctx = getContext(this) as common.UIAbilityContext;
-      const granted = await hasCalendarAccess(ctx);
-      if (!granted) {
-        // Android ReconcileActivity.refresh 的缺权限态：不给旧差异、不给修复按钮
-        this.lastReport = null;
-        this.summary = '读不到日历';
-        this.detail = '先给日历读写权限，再回来对账';
-        this.emptyText = '缺少日历权限';
-        this.diffs = [];
-        return;
-      }
-      this.detail = '正在对账…';
-      const res = await runReconcile(ctx);
-      if (!res.ok || res.report === null) {
-        // 读失败：不保留旧差异/旧按钮，更不能当「日历没有」去修或删
-        this.lastReport = null;
-        this.diffs = [];
-        this.emptyText = '';
-        this.detail = res.error === 'ledger'
-          ? '对账失败：读账本出错了，稍后再点一次'
-          : '对账失败：读日历出错了，稍后再点一次';
-        return;
-      }
-      this.render(res.report);
+      await this.reconcileAndRender();
     } catch (e) {
-      this.lastReport = null;
-      this.diffs = [];
-      this.emptyText = '';
-      this.detail = '对账失败：读日历出错了，稍后再点一次';
+      this.clearOnFailure('对账失败：读日历出错了，稍后再点一次');
     } finally {
       this.busy = false;
     }
   }
 
+  /**
+   * 修复：点之前先重新对账（不用点击前缓存的旧差异），只修这一轮新算出来的同类差异。
+   * 部分失败按 done/failed 如实提示。
+   */
   private async repair(label: string, kind: number): Promise<void> {
     if (this.busy) {
       return;
     }
-    const targets = this.targetsOf(kind);
-    if (targets.length === 0) {
-      this.toast('没有要处理的条目');
-      return;
-    }
     this.busy = true;
-    this.detail = '正在处理 ' + targets.length.toString() + ' 条…';
-    let done = -1;
+    let targets: DiffItem[] = [];
+    let result: RepairResult | null = null;
+    let threw = false;
     try {
+      let report: ReconcileReport | null = null;
+      try {
+        report = await this.reconcileAndRender();
+      } catch (e) {
+        this.clearOnFailure('对账失败：读日历出错了，稍后再点一次');
+        report = null;
+      }
+      if (report === null) {
+        this.toast('对账失败，先不修复');
+        return;
+      }
+      // reconcileAndRender 刚把 this.diffs 换成最新一轮的差异 → 用最新目标，不用旧缓存
+      targets = this.targetsOf(kind);
+      if (targets.length === 0) {
+        this.toast('没有要处理的条目');
+        return;
+      }
+      this.detail = '正在处理 ' + targets.length.toString() + ' 条…';
       const ctx = getContext(this) as common.UIAbilityContext;
       if (kind === DIFF_MISSING) {
-        done = await applyMissing(ctx, targets);
+        result = await applyMissing(ctx, targets);
       } else if (kind === DIFF_EXTRA) {
-        done = await applyExtra(ctx, targets);
+        result = await applyExtra(ctx, targets);
       } else if (kind === DIFF_CHANGED) {
-        done = await applyChanged(ctx, targets);
+        result = await applyChanged(ctx, targets);
       } else if (kind === DIFF_REMOVED) {
-        done = await applyRemoved(ctx, targets);
+        result = await applyRemoved(ctx, targets);
       }
     } catch (e) {
-      done = -1;
+      threw = true;
+    } finally {
+      this.busy = false;
     }
-    this.busy = false;
-    if (done < 0) {
+    if (threw || result === null) {
       this.toast(label + ' 失败：没有改完，稍后再点一次');
+    } else if (result.failed > 0 || result.error.length > 0) {
+      this.toast(label + ' ' + result.done.toString() + ' 条，失败 ' + result.failed.toString() + ' 条');
     } else {
-      this.toast(label + ' ' + done.toString() + ' 条');
+      this.toast(label + ' ' + result.done.toString() + ' 条');
     }
     await this.refresh();
   }

@@ -2,19 +2,24 @@
  * 对账引擎 —— 对齐 Android 3.22.0 ReconcileRunner.check + Reconciler.run / applyMissing / applyExtra /
  * applyChanged / applyRemoved 的真实行为：
  *   1) 读本应用写进系统日历的事件（loadCalendarTodos；读失败 → error='calendar'，绝不当作「日历没有」）；
- *   2) 读本地账本（Preferences todo_ledger；读失败 → error='ledger'）；
- *   3) 首次对账（reconcile_baseline_done=false）：把日历里现有的本应用待办收进账本当基线（对齐 importBaselineIfNeeded）；
+ *   1b) 先把上一轮没写完的「日历成功、账本没成功」pending 按 identifier 收尾；收不完就整轮报错（error='pending'），
+ *       绝不拿旧账本去算「多 / 已删」并启用修复；
+ *   2) 读本地账本（Preferences todo_ledger；读失败/结构不对 → error='ledger'）；
+ *   3) 首次对账（reconcile_baseline_done=false；读失败是第三态 → error='baseline'）：把日历里现有的本应用待办收进账本当基线；
  *   4) 纯比对（compare）→ report；写 reconcile_last_at / reconcile_last_summary（同 Android Prefs 键名）。
- * 修复动作全部手动触发、只针对传入的差异列表；每做一条都落盘并在下一轮重新读日历/账本重新报告。
+ * 修复动作全部手动触发、只针对传入的差异列表；每一步都走 TodoOps 的 pending 可恢复写入并落盘，
+ * 下一轮重新读日历/账本重新报告。部分失败会如实返回 done/failed 条数。
  * 鸿蒙未做跨设备同步 → pendingSyncIds 恒为空集；未做定时对账/差异通知（原生版尚无对应引擎）。
+ * 已知对齐差异（如实记录）：compare 与 Android Reconciler 一样只比 标题/开始时间/时长/重复，不比 note。
  */
 import { common } from '@kit.AbilityKit';
-import {
-  addCalendarTodo, deleteCalendarTodo, loadCalendarTodos, updateCalendarTodo
-} from './CalendarStore';
+import { loadCalendarTodos } from './CalendarStore';
 import {
   baselineDone, LEDGER_BASELINE_KEY, loadLedger, saveLedger, saveLastReconcile, setBaselineDone
 } from './TodoLedger';
+import {
+  addTodoWithLedger, deleteTodoWithLedger, recoverPendingTodoOps, TodoOpResult, updateTodoWithLedger
+} from './TodoOps';
 import {
   compare, DIFF_CHANGED, DIFF_EXTRA, DIFF_MISSING, DIFF_REMOVED, DiffItem, LedgerEntry,
   ledgerFromCalendar, ReconcileReport
@@ -26,7 +31,7 @@ const LOG_TAG = 'BellnoteReconcile';
 
 export { LEDGER_BASELINE_KEY };
 
-/** 一次对账（含首次基线导入）的结果；ok=false 时 error 说明是读日历失败还是读账本失败。 */
+/** 一次对账（含首次基线导入）的结果；ok=false 时 error 说明原因：calendar / ledger / pending / baseline。 */
 export class ReconcileRunResult {
   ok: boolean = false;
   error: string = '';
@@ -36,6 +41,19 @@ export class ReconcileRunResult {
     this.ok = ok;
     this.error = error;
     this.report = report;
+  }
+}
+
+/** 一次修复的结果：成功几条 / 失败几条（部分失败也要说清楚，不能只报成功数）。 */
+export class RepairResult {
+  done: number = 0;
+  failed: number = 0;
+  error: string = '';
+
+  constructor(done: number, failed: number, error: string) {
+    this.done = done;
+    this.failed = failed;
+    this.error = error;
   }
 }
 
@@ -49,12 +67,28 @@ function nextLedgerId(list: LedgerEntry[]): number {
   return max + 1;
 }
 
-/** 跑一次完整对账（读日历 → 读账本 → 首次基线导入 → 比对 → 记上次对账时间/摘要）。 */
+/** 跑一次完整对账（读日历 → 收尾 pending → 读账本 → 首次基线导入 → 比对 → 记上次对账时间/摘要）。 */
 export async function runReconcile(ctx: common.UIAbilityContext): Promise<ReconcileRunResult> {
   const cal = await loadCalendarTodos(ctx);
   if (!cal.ok) {
     hilog.error(LOG_DOMAIN, LOG_TAG, 'runReconcile calendar read failed');
     return new ReconcileRunResult(false, 'calendar', null);
+  }
+  // 上一轮「日历写成功、账本没写成功」的 pending 必须先收尾；收不完就整轮报错，不算差异、不启用修复。
+  const rec = await recoverPendingTodoOps(ctx);
+  if (!rec.ok || rec.remaining > 0) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'runReconcile pending not settled remaining=%{public}d', rec.remaining);
+    return new ReconcileRunResult(false, 'pending', null);
+  }
+  let calItems = cal.items;
+  if (rec.recovered > 0) {
+    // 收尾可能改动了日历（清重复旧事件）/ 至少改动了账本：重新读一遍日历再比
+    const again = await loadCalendarTodos(ctx);
+    if (!again.ok) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'runReconcile calendar reread failed');
+      return new ReconcileRunResult(false, 'calendar', null);
+    }
+    calItems = again.items;
   }
   const ledger = await loadLedger(ctx);
   if (ledger === null) {
@@ -65,10 +99,15 @@ export async function runReconcile(ctx: common.UIAbilityContext): Promise<Reconc
   // 首次对账：把日历里现有的本应用待办收进账本当基线（已按 eventId 在账本里的不重复导）
   let imported = 0;
   const done = await baselineDone(ctx);
+  if (done === null) {
+    // 三态：读失败不能当「没做过首次对账」去重新导基线
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'runReconcile baseline flag read failed');
+    return new ReconcileRunResult(false, 'baseline', null);
+  }
   if (!done) {
     const now = Date.now();
-    for (let i = 0; i < cal.items.length; i++) {
-      const item = cal.items[i];
+    for (let i = 0; i < calItems.length; i++) {
+      const item = calItems[i];
       let found = false;
       for (let j = 0; j < ledger.length; j++) {
         if (ledger[j].eventId === item.id) {
@@ -93,142 +132,113 @@ export async function runReconcile(ctx: common.UIAbilityContext): Promise<Reconc
     hilog.info(LOG_DOMAIN, LOG_TAG, 'baseline imported=%{public}d', imported);
   }
 
-  const diffs = compare(ledger, cal.items);
+  const diffs = compare(ledger, calItems);
   const checkedAt = Date.now();
-  const report = new ReconcileReport(ledger.length, cal.items.length, diffs, imported, checkedAt);
+  const report = new ReconcileReport(ledger.length, calItems.length, diffs, imported, checkedAt);
   await saveLastReconcile(ctx, checkedAt, report.summary());
   hilog.info(LOG_DOMAIN, LOG_TAG, 'reconcile local=%{public}d calendar=%{public}d diffs=%{public}d imported=%{public}d',
     report.localCount, report.calendarCount, report.diffs.length, report.baselineImported);
   return new ReconcileRunResult(true, '', report);
 }
 
+function noteOpFailure(r: TodoOpResult, fallback: string): string {
+  if (r.error === 'ledger' || r.error === 'pending') {
+    return 'ledger';
+  }
+  return fallback;
+}
+
 /**
  * 补齐缺失：把清单里有、日历里没有的（kind=MISSING）写回日历；写成功一条就把新 eventId 回写账本。
- * 返回真正补上的条数；读账本失败返回 -1。
+ * 走 TodoOps pending（账本写失败会留 pending 阻止下一轮对账启修复，不再只 hilog）。
  */
-export async function applyMissing(ctx: common.UIAbilityContext, diffs: DiffItem[]): Promise<number> {
-  const ledger = await loadLedger(ctx);
-  if (ledger === null) {
-    return -1;
-  }
+export async function applyMissing(ctx: common.UIAbilityContext, diffs: DiffItem[]): Promise<RepairResult> {
   let done = 0;
+  let failed = 0;
+  let error = '';
   for (let i = 0; i < diffs.length; i++) {
     const diff = diffs[i];
     if (diff.kind !== DIFF_MISSING || diff.local === null) {
       continue;
     }
     const local = diff.local;
-    const eventId = await addCalendarTodo(ctx, local.toTodoItem());
-    if (eventId.length === 0) {
-      continue;
-    }
-    let attached = false;
-    for (let j = 0; j < ledger.length; j++) {
-      if (ledger[j].id === local.id) {
-        ledger[j].eventId = eventId;
-        ledger[j].source = 'reconcile';
-        ledger[j].updatedAt = Date.now();
-        attached = true;
-        break;
-      }
-    }
-    if (attached && await saveLedger(ctx, ledger)) {
+    const r = await addTodoWithLedger(ctx, local.toTodoItem(), '', 'reconcile', local.id);
+    if (r.ok) {
       done++;
     } else {
-      hilog.error(LOG_DOMAIN, LOG_TAG, 'applyMissing ledger attach failed localId=%{public}d', local.id);
+      failed++;
+      if (error.length === 0) {
+        error = noteOpFailure(r, r.error);
+      }
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'applyMissing failed localId=%{public}d err=%{public}s', local.id, r.error);
     }
   }
-  hilog.info(LOG_DOMAIN, LOG_TAG, 'applyMissing done=%{public}d', done);
-  return done;
+  hilog.info(LOG_DOMAIN, LOG_TAG, 'applyMissing done=%{public}d failed=%{public}d', done, failed);
+  return new RepairResult(done, failed, error);
 }
 
 /**
  * 清理多余：删掉日历里有、本地清单里没有的（kind=EXTRA，全部是本应用写进去的事件）。
- * 每条删成功才计数；同时把账本里可能残留的同 eventId 行去掉。
+ * 每条走 deleteTodoWithLedger（日历删成功、账本没删成功也留 pending 并计失败）。
  */
-export async function applyExtra(ctx: common.UIAbilityContext, diffs: DiffItem[]): Promise<number> {
+export async function applyExtra(ctx: common.UIAbilityContext, diffs: DiffItem[]): Promise<RepairResult> {
   let done = 0;
-  const deletedIds: string[] = [];
+  let failed = 0;
+  let error = '';
   for (let i = 0; i < diffs.length; i++) {
     const diff = diffs[i];
     if (diff.kind !== DIFF_EXTRA || diff.calendar === null) {
       continue;
     }
-    const ok = await deleteCalendarTodo(ctx, diff.calendar.id);
-    if (ok) {
-      deletedIds.push(diff.calendar.id);
+    const r = await deleteTodoWithLedger(ctx, diff.calendar.id, false);
+    if (r.ok) {
       done++;
+    } else {
+      failed++;
+      if (error.length === 0) {
+        error = noteOpFailure(r, r.error);
+      }
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'applyExtra failed err=%{public}s', r.error);
     }
   }
-  if (deletedIds.length > 0) {
-    const ledger = await loadLedger(ctx);
-    if (ledger !== null) {
-      const rest: LedgerEntry[] = [];
-      let changed = false;
-      for (let i = 0; i < ledger.length; i++) {
-        if (deletedIds.indexOf(ledger[i].eventId) >= 0) {
-          changed = true;
-        } else {
-          rest.push(ledger[i]);
-        }
-      }
-      if (changed) {
-        await saveLedger(ctx, rest);
-      }
-    }
-  }
-  hilog.info(LOG_DOMAIN, LOG_TAG, 'applyExtra done=%{public}d', done);
-  return done;
+  hilog.info(LOG_DOMAIN, LOG_TAG, 'applyExtra done=%{public}d failed=%{public}d', done, failed);
+  return new RepairResult(done, failed, error);
 }
 
 /**
  * 修正不一致：以本地清单为准，把日历里对不上的那条改回账本内容（时间/时长/重复/标题），
- * 改成功一条就把（可能重建后的新）eventId 回写账本。读账本失败返回 -1。
+ * 改成功一条就把（可能重建后的新）eventId 回写账本。走 TodoOps pending。
  */
-export async function applyChanged(ctx: common.UIAbilityContext, diffs: DiffItem[]): Promise<number> {
-  const ledger = await loadLedger(ctx);
-  if (ledger === null) {
-    return -1;
-  }
+export async function applyChanged(ctx: common.UIAbilityContext, diffs: DiffItem[]): Promise<RepairResult> {
   let done = 0;
+  let failed = 0;
+  let error = '';
   for (let i = 0; i < diffs.length; i++) {
     const diff = diffs[i];
     if (diff.kind !== DIFF_CHANGED || diff.local === null || diff.calendar === null) {
       continue;
     }
     const local = diff.local;
-    const updatedId = await updateCalendarTodo(ctx, diff.calendar.id, local.toTodoItem());
-    if (updatedId.length === 0) {
-      continue;
-    }
-    let attached = false;
-    for (let j = 0; j < ledger.length; j++) {
-      if (ledger[j].id === local.id) {
-        ledger[j].eventId = updatedId;
-        ledger[j].updatedAt = Date.now();
-        attached = true;
-        break;
-      }
-    }
-    if (attached && await saveLedger(ctx, ledger)) {
+    const r = await updateTodoWithLedger(ctx, diff.calendar.id, local.toTodoItem(), '', 'reconcile', local.id);
+    if (r.ok) {
       done++;
     } else {
-      hilog.error(LOG_DOMAIN, LOG_TAG, 'applyChanged ledger attach failed localId=%{public}d', local.id);
+      failed++;
+      if (error.length === 0) {
+        error = noteOpFailure(r, r.error);
+      }
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'applyChanged failed localId=%{public}d err=%{public}s', local.id, r.error);
     }
   }
-  hilog.info(LOG_DOMAIN, LOG_TAG, 'applyChanged done=%{public}d', done);
-  return done;
+  hilog.info(LOG_DOMAIN, LOG_TAG, 'applyChanged done=%{public}d failed=%{public}d', done, failed);
+  return new RepairResult(done, failed, error);
 }
 
 /**
  * 清掉已删：之前写进过日历、现在日历里已经被删的条目（kind=REMOVED）从本地清单移除。
- * 只改本地账本（日历里本来就没有了）；返回移除条数，读/写失败返回 -1。
+ * 只改本地账本（日历里本来就没有了）；返回成功/失败条数。
  */
-export async function applyRemoved(ctx: common.UIAbilityContext, diffs: DiffItem[]): Promise<number> {
-  const ledger = await loadLedger(ctx);
-  if (ledger === null) {
-    return -1;
-  }
+export async function applyRemoved(ctx: common.UIAbilityContext, diffs: DiffItem[]): Promise<RepairResult> {
   const removeIds: number[] = [];
   for (let i = 0; i < diffs.length; i++) {
     const diff = diffs[i];
@@ -237,7 +247,11 @@ export async function applyRemoved(ctx: common.UIAbilityContext, diffs: DiffItem
     }
   }
   if (removeIds.length === 0) {
-    return 0;
+    return new RepairResult(0, 0, '');
+  }
+  const ledger = await loadLedger(ctx);
+  if (ledger === null) {
+    return new RepairResult(0, removeIds.length, 'ledger');
   }
   const rest: LedgerEntry[] = [];
   let removed = 0;
@@ -249,8 +263,9 @@ export async function applyRemoved(ctx: common.UIAbilityContext, diffs: DiffItem
     }
   }
   if (!(await saveLedger(ctx, rest))) {
-    return -1;
+    return new RepairResult(0, removeIds.length, 'ledger');
   }
-  hilog.info(LOG_DOMAIN, LOG_TAG, 'applyRemoved done=%{public}d', removed);
-  return removed;
+  hilog.info(LOG_DOMAIN, LOG_TAG, 'applyRemoved done=%{public}d failed=%{public}d', removed,
+    removeIds.length - removed);
+  return new RepairResult(removed, removeIds.length - removed, '');
 }

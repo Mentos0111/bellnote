@@ -435,96 +435,226 @@ export async function addCalendarTodo(ctx: common.UIAbilityContext, item: TodoIt
  * 实测 updateEvent 不带 recurrenceRule 清不掉旧重复：核对仍重复时**先 add 新事件、成功后再 delete 旧事件**，
  * 新事件建不出来就保留旧事件并返回失败（不会先删后建丢数据）。核对读失败也返回失败，不能当已清除。
  */
-export async function updateCalendarTodo(ctx: common.UIAbilityContext, id: string, item: TodoItem): Promise<string> {
+export const CAL_WRITE_OK = 0;
+export const CAL_WRITE_FAILED = 1;
+/** updateEvent 已经返回成功，但后面核对「重复是否真的清掉」的读取失败 / 旧事件是否删掉没核实。 */
+export const CAL_WRITE_UNVERIFIED = 2;
+
+/** 更新日历的结果：区分「没写进去」和「写进去了但核对读失败」——调用方不能再把后者当没写。 */
+export class CalendarWriteResult {
+  status: number = CAL_WRITE_FAILED;
+  eventId: string = '';
+
+  constructor(status: number, eventId: string) {
+    this.status = status;
+    this.eventId = eventId;
+  }
+
+  written(): boolean {
+    return this.status === CAL_WRITE_OK || this.status === CAL_WRITE_UNVERIFIED;
+  }
+}
+
+export async function updateCalendarTodo(ctx: common.UIAbilityContext, id: string, item: TodoItem,
+  identifier?: string): Promise<CalendarWriteResult> {
   const cal = await getDefaultCalendar(ctx);
   if (cal === null) {
-    return '';
+    return new CalendarWriteResult(CAL_WRITE_FAILED, '');
   }
   const numId = parseInt(id, 10);
   if (isNaN(numId)) {
-    return '';
+    return new CalendarWriteResult(CAL_WRITE_FAILED, '');
   }
+  let reminders: number[] = [];
   try {
-    const reminders = await readRemindMinutes(ctx);
+    reminders = await readRemindMinutes(ctx);
     await cal.updateEvent(buildEvent(item, reminders, numId));
     hilog.info(LOG_DOMAIN, LOG_TAG, 'updateEvent id=%{public}d', numId);
-    if (item.repeat !== '不重复') {
-      return id;
-    }
-    const check = await loadOwnEvents(ctx);
-    if (!check.ok) {
-      hilog.error(LOG_DOMAIN, LOG_TAG, 'verify after update failed id=%{public}d', numId);
-      return '';
-    }
-    let found = false;
-    let stillRepeating = false;
-    for (let i = 0; i < check.events.length; i++) {
-      const e = check.events[i];
-      if (e.id === numId) {
-        found = true;
-        if (e.recurrenceRule !== undefined) {
-          stillRepeating = true;
-        }
-        break;
-      }
-    }
-    if (!found) {
-      return '';
-    }
-    if (!stillRepeating) {
-      return id;
-    }
-    // 先把「旧 id + 新事件专属 identifier」持久化成 pending，再建新、再删旧；
-    // 任何一步崩溃/失败，下次 loadCalendarTodos 的 reconcilePending 按 identifier 收尾，保证最后只有一份。
-    const newIdentifier = 'bellnote-replace-' + numId + '-' + Date.now();
-    const pend = await loadPending(ctx);
-    const pr = new PendingReplace();
-    pr.oldId = numId;
-    pr.newIdentifier = newIdentifier;
-    pend.push(pr);
-    if (!(await savePending(ctx, pend))) {
-      return '';
-    }
-    let newId = 0;
-    try {
-      newId = await cal.addEvent(buildEvent(item, reminders, undefined, newIdentifier));
-      hilog.info(LOG_DOMAIN, LOG_TAG, 'recreated event new=%{public}d for old=%{public}d', newId, numId);
-    } catch (eAdd) {
-      hilog.error(LOG_DOMAIN, LOG_TAG, 'recreate add failed old=%{public}d error=%{public}s', numId,
-        JSON.stringify(eAdd));
-      await removePending(ctx, newIdentifier);
-      return '';
-    }
-    try {
-      await cal.deleteEvent(numId);
-      await removePending(ctx, newIdentifier);
-      hilog.info(LOG_DOMAIN, LOG_TAG, 'deleted old repeating event id=%{public}d', numId);
-      return newId.toString();
-    } catch (eDel) {
-      hilog.error(LOG_DOMAIN, LOG_TAG, 'delete old after recreate failed old=%{public}d error=%{public}s', numId,
-        JSON.stringify(eDel));
-      // 删除抛错不一定真没删：重读核对旧事件是否还在
-      const r2 = await loadOwnEvents(ctx);
-      let oldStill = true;
-      if (r2.ok) {
-        oldStill = false;
-        for (let i = 0; i < r2.events.length; i++) {
-          if (r2.events[i].id === numId) {
-            oldStill = true;
-            break;
-          }
-        }
-      }
-      if (r2.ok && !oldStill) {
-        await removePending(ctx, newIdentifier);
-        return newId.toString();
-      }
-      // 旧还在（或读不清）：pending 留着，紧接着 Index 重新 load 时的 reconcile 会再删；新事件已建好先返回新 id
-      return newId.toString();
-    }
   } catch (e) {
     hilog.error(LOG_DOMAIN, LOG_TAG, 'updateEvent error=%{public}s', JSON.stringify(e));
-    return '';
+    return new CalendarWriteResult(CAL_WRITE_FAILED, '');
+  }
+  // 到这里 updateEvent 已经返回成功：之后任何核对失败都不能再说「没写进去」。
+  if (item.repeat !== '不重复') {
+    return new CalendarWriteResult(CAL_WRITE_OK, id);
+  }
+  const check = await loadOwnEvents(ctx);
+  if (!check.ok) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'verify after update failed id=%{public}d', numId);
+    return new CalendarWriteResult(CAL_WRITE_UNVERIFIED, id);
+  }
+  let found = false;
+  let stillRepeating = false;
+  for (let i = 0; i < check.events.length; i++) {
+    const e = check.events[i];
+    if (e.id === numId) {
+      found = true;
+      if (e.recurrenceRule !== undefined) {
+        stillRepeating = true;
+      }
+      break;
+    }
+  }
+  if (!found) {
+    // updateEvent 说写成功了，核对却读不到这条：写入已发生、后续状态读不清
+    return new CalendarWriteResult(CAL_WRITE_UNVERIFIED, id);
+  }
+  if (!stillRepeating) {
+    return new CalendarWriteResult(CAL_WRITE_OK, id);
+  }
+  // 先把「旧 id + 新事件专属 identifier」持久化成 pending，再建新、再删旧；
+  // 任何一步崩溃/失败，下次 loadCalendarTodos 的 reconcilePending 按 identifier 收尾，保证最后只有一份。
+  // identifier 由上层（TodoOps 的 update pending）传进来，收尾时才能按同一个 identifier 回填账本 eventId。
+  const newIdentifier = identifier !== undefined && identifier.length > 0
+    ? identifier : 'bellnote-replace-' + numId + '-' + Date.now();
+  const pend = await loadPending(ctx);
+  const pr = new PendingReplace();
+  pr.oldId = numId;
+  pr.newIdentifier = newIdentifier;
+  pend.push(pr);
+  if (!(await savePending(ctx, pend))) {
+    return new CalendarWriteResult(CAL_WRITE_UNVERIFIED, id);
+  }
+  let newId = 0;
+  try {
+    newId = await cal.addEvent(buildEvent(item, reminders, undefined, newIdentifier));
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'recreated event new=%{public}d for old=%{public}d', newId, numId);
+  } catch (eAdd) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'recreate add failed old=%{public}d error=%{public}s', numId,
+      JSON.stringify(eAdd));
+    await removePending(ctx, newIdentifier);
+    // 旧事件内容已经改成新的了，只是重复没清掉 → 已写入但没核对通过
+    return new CalendarWriteResult(CAL_WRITE_UNVERIFIED, id);
+  }
+  try {
+    await cal.deleteEvent(numId);
+    await removePending(ctx, newIdentifier);
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'deleted old repeating event id=%{public}d', numId);
+    return new CalendarWriteResult(CAL_WRITE_OK, newId.toString());
+  } catch (eDel) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'delete old after recreate failed old=%{public}d error=%{public}s', numId,
+      JSON.stringify(eDel));
+    // 删除抛错不一定真没删：重读核对旧事件是否还在
+    const r2 = await loadOwnEvents(ctx);
+    let oldStill = true;
+    if (r2.ok) {
+      oldStill = false;
+      for (let i = 0; i < r2.events.length; i++) {
+        if (r2.events[i].id === numId) {
+          oldStill = true;
+          break;
+        }
+      }
+    }
+    if (r2.ok && !oldStill) {
+      await removePending(ctx, newIdentifier);
+      return new CalendarWriteResult(CAL_WRITE_OK, newId.toString());
+    }
+    // 旧还在（或读不清）：pending 留着，紧接着 Index 重新 load 时的 reconcile 会再删；新事件已建好
+    return new CalendarWriteResult(CAL_WRITE_UNVERIFIED, newId.toString());
+  }
+}
+
+/** 把 CalendarStore 自己的「重建清重复」pending 先收尾（loadCalendarTodos 里也会做）。 */
+export async function settleCalendarPending(ctx: common.UIAbilityContext): Promise<void> {
+  await reconcilePending(ctx);
+}
+
+/** 按 id / 稳定 identifier 找本应用的一条日历待办（找不到时 found=false；读取失败时 ok=false）。 */
+export class OwnTodoLookup {
+  ok: boolean = false;
+  found: boolean = false;
+  todo: TodoItem | null = null;
+}
+
+export async function findOwnTodoById(ctx: common.UIAbilityContext, id: string): Promise<OwnTodoLookup> {
+  const r = await loadOwnEvents(ctx);
+  const out = new OwnTodoLookup();
+  if (!r.ok) {
+    return out;
+  }
+  out.ok = true;
+  for (let i = 0; i < r.events.length; i++) {
+    const eid: number | undefined = r.events[i].id;
+    if (eid !== undefined && eid.toString() === id) {
+      const t = toTodo(r.events[i]);
+      if (t !== null) {
+        out.found = true;
+        out.todo = t;
+      }
+      break;
+    }
+  }
+  return out;
+}
+
+export async function findOwnTodoByIdentifier(ctx: common.UIAbilityContext,
+  identifier: string): Promise<OwnTodoLookup> {
+  const r = await loadOwnEvents(ctx);
+  const out = new OwnTodoLookup();
+  if (!r.ok) {
+    return out;
+  }
+  out.ok = true;
+  if (identifier.length === 0) {
+    return out;
+  }
+  for (let i = 0; i < r.events.length; i++) {
+    if (r.events[i].identifier === identifier) {
+      const t = toTodo(r.events[i]);
+      if (t !== null) {
+        out.found = true;
+        out.todo = t;
+      }
+      break;
+    }
+  }
+  return out;
+}
+
+/** 事件是否还存在（按 id 查原始事件，不限本应用标记；accessible=true 时查全部可访问日历）。 */
+export class CalendarExistsResult {
+  ok: boolean = false;
+  exists: boolean = false;
+}
+
+export async function calendarEventExists(ctx: common.UIAbilityContext, id: string,
+  accessible: boolean): Promise<CalendarExistsResult> {
+  const out = new CalendarExistsResult();
+  const numId = parseInt(id, 10);
+  if (isNaN(numId)) {
+    return out;
+  }
+  try {
+    const keys: (keyof calendarManager.Event)[] = ['id'];
+    const filter = calendarManager.EventFilter.filterByTime(0, FAR_FUTURE_MILLIS);
+    let cals: calendarManager.Calendar[] = [];
+    if (accessible) {
+      const mgr = calendarManager.getCalendarManager(ctx);
+      cals = await mgr.getAllCalendars();
+    } else {
+      const cal = await getDefaultCalendar(ctx);
+      if (cal === null) {
+        return out;
+      }
+      cals.push(cal);
+    }
+    for (let c = 0; c < cals.length; c++) {
+      const evs = await cals[c].getEvents(filter, keys);
+      for (let i = 0; i < evs.length; i++) {
+        if (evs[i].id === numId) {
+          out.ok = true;
+          out.exists = true;
+          return out;
+        }
+      }
+    }
+    out.ok = true;
+    out.exists = false;
+    return out;
+  } catch (e) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'calendarEventExists error=%{public}s', JSON.stringify(e));
+    return out;
   }
 }
 
