@@ -1,0 +1,19 @@
+# Build outputs and local caches — never commit HAPs, signatures, keys or logs
+.hvigor/
+.idea/
+build/
+entry/build/
+entry/.preview/
+oh_modules/
+entry/oh_modules/
+oh-package-lock.json5
+local.properties
+*.log
+dist/
+*.hap
+*.app
+*.p12
+*.p7b
+*.cer
+*.csr
+*.password
