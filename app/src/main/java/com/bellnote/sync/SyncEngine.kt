@@ -49,7 +49,8 @@ class SyncEngine(context: Context) {
         val lastNetErrorAt: Long = 0L,
         val scope: SyncScope = SyncScope.BELLNOTE,
         val skippedSystemEvents: Int = 0,
-        val pendingSystemEvents: Int = 0
+        val pendingSystemEvents: Int = 0,
+        val calendarUnavailable: Boolean = false
     )
 
     /** 一次联网同步的结果（计数用于 UI/toast；不含正文）。 */
@@ -98,7 +99,8 @@ class SyncEngine(context: Context) {
             lastNetErrorAt = SyncPrefs.lastNetErrorAt(app),
             scope = SyncPrefs.scope(app),
             skippedSystemEvents = SyncPrefs.skippedSystemEvents(app),
-            pendingSystemEvents = SyncDb.pendingEventIds(repo.database()).size
+            pendingSystemEvents = SyncDb.pendingEventIds(repo.database()).size,
+            calendarUnavailable = SyncPrefs.calendarUnavailable(app)
         )
     }
 
@@ -862,12 +864,12 @@ class SyncEngine(context: Context) {
     }
 
     /**
-     * 范围 all 时：扫描可写系统日历（listCalendars 口径，排除 Bellnote 的「待办」/镜像「同步日程」/
-     * Bellnote 账本管着的事件），把新增 / 改动 / 删除变成本设备的因果版本：
+     * 范围 all 时：扫描可写系统日历**及「同步日程」镜像**，把新增 / 改动 / 删除变成本设备的因果版本：
      *  - 新事件 → 新稳定同步号 + 映射；今天本地零点前已结束的不纳入；
-     *  - 已映射的本机原件：内容变了写新版本；系统里没了写墓碑（不复活）；篡改不了历史；
-     *  - eventId 变了：仅当旧 eventId 已不存在、且 日历+标题+开始+全天+原始重复 完全一致时，按 originKey 认回同一同步号；
-     *  - 「同步日程」里的镜像永不产生版本（只读单向，本地改删被忽略，下次同步恢复）。
+     *  - 无参会人（readOnly=false）的镜像/原件是用户可编辑的记录：本地改/删都生成版本（B4 双向）；
+     *  - 含参会人/归属不确定（readOnly=true）：只允许**真实 ownerDevice == 本机** 的那一端发布改动（B5/B8）；
+     *    非归属镜像本地改删不产版本（下次同步恢复）。
+     * B3：已映射事件的查询走三态（Found/Absent/Unavailable）；任何一行查询不可用 → 整轮不写任何墓碑/版本/映射。
      * 返回本次因超长/不合法跳过的系统事件条数（同步写入 SyncPrefs，界面可见）。
      */
     private fun captureCalendarLocked(): Int {
@@ -875,21 +877,27 @@ class SyncEngine(context: Context) {
         if (SyncPrefs.space(app) == null) return 0
         val deviceId = SyncPrefs.deviceId(app)
         if (!SyncIds.isHexId(deviceId)) return 0
-        // 没读权限 / 日历列表读不到时什么都不做（绝不能因此把它当成「全被删了」写墓碑）
-        if (!Prefs.hasCalendarReadPermission(app)) return SyncPrefs.skippedSystemEvents(app)
+        if (!Prefs.hasCalendarReadPermission(app)) {
+            SyncPrefs.setCalendarUnavailable(app, true)
+            return SyncPrefs.skippedSystemEvents(app)
+        }
         val allCalendars = try {
             calendars.listCalendars()
         } catch (e: Exception) {
             emptyList()
         }
-        if (allCalendars.isEmpty()) return SyncPrefs.skippedSystemEvents(app)
+        if (allCalendars.isEmpty()) {
+            // 读不到可写日历列表：不能当成「全被删了」写墓碑
+            SyncPrefs.setCalendarUnavailable(app, true)
+            return SyncPrefs.skippedSystemEvents(app)
+        }
         val db = repo.database()
         val maps = SyncDb.loadCalendarMaps(db)
         val mapByEventId = maps.filter { it.eventId > 0 }.associateBy { it.eventId }
-        val sourceIds = allCalendars.filter {
+        // 含镜像「同步日程」在内的可写日历（只排除 Bellnote 自己的「待办」日历）
+        val writableIds = allCalendars.filter {
             it.accountName != CalendarRepository.ACCOUNT_NAME &&
-                it.accountName != CalendarRepository.LEGACY_ACCOUNT_NAME &&
-                it.accountName != CalendarRepository.SYNC_ACCOUNT_NAME
+                it.accountName != CalendarRepository.LEGACY_ACCOUNT_NAME
         }.map { it.id }.toSet()
         val todayStart = startOfTodayLocal()
         val ownEventIds = try {
@@ -897,53 +905,97 @@ class SyncEngine(context: Context) {
         } catch (e: Exception) {
             emptySet()
         }
-        // 多取两天：全天事件按 UTC 零点存，东八区会落在本地今天零点之前；真正是否纳入再由纯过滤判定。
+        // B3/B7：候选用三态；null = 查询失败 → 整轮什么都不写
         val candidates = try {
-            calendars.listScopeCandidateEvents(todayStart - 2 * 86_400_000L)
+            calendars.listScopeCandidateEventsOrNull(todayStart - 2 * 86_400_000L)
         } catch (e: Exception) {
-            emptyList()
+            null
         }
+        if (candidates == null) {
+            SyncPrefs.setCalendarUnavailable(app, true)
+            return SyncPrefs.skippedSystemEvents(app)
+        }
+        // 已映射事件的逐个三态查询；任何一行 Unavailable → 整轮中止（原子，不写任何墓碑/版本/映射）
+        val lookups = HashMap<String, CalendarRepository.EventLookup>()
+        for (row in maps) {
+            if (row.eventId <= 0) continue
+            val lk = try {
+                calendars.lookupExternalEvent(row.eventId)
+            } catch (e: Exception) {
+                CalendarRepository.EventLookup.Unavailable
+            }
+            if (lk is CalendarRepository.EventLookup.Unavailable) {
+                SyncPrefs.setCalendarUnavailable(app, true)
+                return SyncPrefs.skippedSystemEvents(app)
+            }
+            lookups[row.todoId] = lk
+        }
+        SyncPrefs.setCalendarUnavailable(app, false)
+
+        val missingRows = ArrayList<CalendarMapRow>()
+        val liveByTodo = HashMap<String, ExternalCalendarEvent>()
+        for (row in maps) {
+            val lk = lookups[row.todoId] ?: continue
+            if (lk is CalendarRepository.EventLookup.Found) {
+                if (lk.event.calendarId in writableIds) liveByTodo[row.todoId] = lk.event
+                else missingRows.add(row)
+            } else if (lk is CalendarRepository.EventLookup.Absent) {
+                missingRows.add(row)
+            }
+        }
+
         var skipped = 0
         var failed = 0
         val rebound = HashSet<String>()
         db.beginTransaction()
         try {
-            val missingRows = ArrayList<CalendarMapRow>()
-
-            // 1) 已映射的本机原件：对照本机日历核对改动 / 删除
+            // 1) 已映射的行（本机原件 + 同步日程镜像）：对照本机日历核对改动 / 删除
             for (row in maps) {
-                if (!row.ownerLocal) continue
-                val live = try {
-                    calendars.loadExternalEvent(row.eventId)
-                } catch (e: Exception) {
-                    null
-                }
-                val stillThere = live != null && live.calendarId in sourceIds
-                if (!stillThere || live == null) {
-                    missingRows.add(row)
-                    continue
-                }
-                val content = CalendarScope.toContent(live, deviceId)
-                if (content == null) {
+                val live = liveByTodo[row.todoId] ?: continue
+                val outcome = outcomeOfLocked(db, row.todoId)
+                val head = outcome?.content
+                // 归属：沿用合并视图里记录的真实 ownerDevice（镜像编辑不能把归属改成自己 → 防漂移/防振铃）
+                val owner = head?.ownerDevice?.takeIf { it.isNotEmpty() } ?: deviceId
+                val baseContent = CalendarScope.toContent(live, owner)
+                if (baseContent == null) {
+                    // B6：本地被改成超长/不合法 → 不截断、不猜、不拿旧值反盖；计数等用户修正
                     skipped++
                     continue
                 }
+                // 已标过只读的记录保持只读（镜像本身不复制 Attendees，不能因为镜像没参会人就降级成可写）
+                val readOnlyRecord = CalendarScope.readOnlyRecord(live.maybeAttendees, head?.readOnly == true)
+                val content = if (readOnlyRecord && !baseContent.readOnly) baseContent.copy(readOnly = true) else baseContent
                 val key = CalendarScope.originKey(live)
                 if (row.originKey != key || row.calendarId != live.calendarId || row.readOnly != content.readOnly) {
                     SyncDb.saveCalendarMap(db, row.copy(originKey = key, calendarId = live.calendarId, readOnly = content.readOnly))
                 }
-                // 防回声/防覆盖：版本表里的 head 如果还没落到本机原件（appliedHash 对不上，例如上次落库失败或
-                // 崩溃在合并后、写回前），这时不能把「旧的本机原件」当成新改动写成新版本把远端结果盖掉。
-                // 先跳过，让 reconcileCalendarLocked 去写回/重试；写回成功后 capture 再正常比较。
-                val headSig = outcomeOfLocked(db, row.todoId)?.content?.let { signatureForApply(it) } ?: ""
-                val pendingRemote = row.appliedHash.isNotBlank() && !content.readOnly &&
-                    headSig.isNotEmpty() && headSig != row.appliedHash
-                if (!pendingRemote) {
-                    if (CalendarWritePolicy.mayEmitLocalVersion(true, content.readOnly, true)) {
-                        emitCalendarIfChangedLocked(db, row.todoId, content)
+                val headSig = head?.let { signatureForApply(it) } ?: ""
+                val pendingRemote = row.appliedHash.isNotBlank() && head != null && headSig != row.appliedHash
+                val unchanged = head != null && CalendarScope.sameVisible(head, content)
+                val action = CalendarCapturePolicy.decide(
+                    localDeviceId = deviceId,
+                    isReadOnlyRecord = content.readOnly,
+                    ownerDevice = owner,
+                    livePresent = true,
+                    headPresent = head != null,
+                    headConflict = outcome?.conflict == true,
+                    pendingRemote = pendingRemote,
+                    unchanged = unchanged
+                )
+                if (action == CalendarCapturePolicy.Action.EMIT_UPDATE) {
+                    if (!emitCalendarIfChangedLocked(db, row.todoId, content)) {
+                        val o = outcomeOfLocked(db, row.todoId)
+                        if (o != null && o.conflict) {
+                            // 冲突未选：本机后续改动先不写，等去冲突页选完
+                        }
                     }
-                    // 记下「本机原件已经对齐到哪个 head 内容」（忽略归属设备），下一次才能区分本地新改动与未落库的
-                    // 远端改动。pendingRemote 时绝不能把 appliedHash 提前更新：写回失败/崩溃后要能继续拦住旧原件。
+                }
+                // 记下「本机内容已经对齐到哪个 head 内容」（忽略归属设备）；pendingRemote/冲突/非归属只读时不更新，
+                // 以保证写回失败或崩溃后下次仍能拦住旧原件反盖远端。
+                if (action != CalendarCapturePolicy.Action.SKIP_PENDING_REMOTE &&
+                    action != CalendarCapturePolicy.Action.SKIP_CONFLICT &&
+                    action != CalendarCapturePolicy.Action.SKIP_READONLY_NON_OWNER
+                ) {
                     val afterSig = outcomeOfLocked(db, row.todoId)?.content?.let { signatureForApply(it) } ?: ""
                     if (afterSig.isNotEmpty() && row.appliedHash != afterSig) {
                         val freshRow = SyncDb.loadCalendarMaps(db).firstOrNull { it.todoId == row.todoId } ?: row
@@ -952,7 +1004,7 @@ class SyncEngine(context: Context) {
                 }
             }
 
-            // 2) 新出现的系统事件（或 eventId 变了但 originKey 还能唯一重认的）
+            // 2) 新出现的系统事件（含镜像日历里用户新建的；或 eventId 变了但 originKey 还能唯一重认的）
             val missingByOrigin = missingRows.filter { it.originKey.isNotBlank() }.associateBy { it.originKey }
             for (ev in candidates) {
                 if (ev.eventId in ownEventIds) continue
@@ -966,7 +1018,10 @@ class SyncEngine(context: Context) {
                 val key = CalendarScope.originKey(ev)
                 val missing = missingByOrigin[key]
                 if (missing != null && rebound.add(missing.todoId)) {
-                    if (CalendarWritePolicy.mayEmitLocalVersion(true, content.readOnly, true)) {
+                    val head = outcomeOfLocked(db, missing.todoId)?.content
+                    if (head == null || CalendarScope.sameVisible(head, content)) {
+                        // 内容与当前 head 一致（或已墓碑）：仅重绑 eventId
+                    } else if (!(head.readOnly && head.ownerDevice != deviceId)) {
                         emitCalendarIfChangedLocked(db, missing.todoId, content)
                     }
                     SyncDb.saveCalendarMap(
@@ -989,17 +1044,31 @@ class SyncEngine(context: Context) {
                 if (!insertLocalCalendarVersionLocked(db, todoId, content)) failed++
             }
 
-            // 3) 其余找不到的已映射原件 → 墓碑（同一个原件的 tombstone 只写一次：当前已是墓碑时 emit 返回 false）
+            // 3) 其余找不到的已映射行：按策略写墓碑（同一条墓碑只写一次；只读仅归属端可写；有未落库远端 head 时不写）
             for (row in missingRows) {
                 if (row.todoId in rebound) continue
                 val outcome = outcomeOfLocked(db, row.todoId) ?: continue
-                val current = outcome.content ?: continue
                 if (outcome.conflict) continue
+                val current = outcome.content ?: continue
                 val tomb = Tombstone.of(current)
-                if (!emitCalendarIfChangedLocked(db, row.todoId, tomb)) failed++
-                val after = outcomeOfLocked(db, row.todoId)?.content
-                val tombSig = Tombstone.of(current).let { signatureForApply(it) }
-                SyncDb.saveCalendarMap(db, row.copy(appliedHash = tombSig, readOnly = current.readOnly))
+                val headSig = signatureForApply(current)
+                val pendingRemote = row.appliedHash.isNotBlank() && headSig != row.appliedHash
+                val action = CalendarCapturePolicy.decide(
+                    localDeviceId = deviceId,
+                    isReadOnlyRecord = current.readOnly,
+                    ownerDevice = current.ownerDevice,
+                    livePresent = false,
+                    headPresent = true,
+                    headConflict = false,
+                    pendingRemote = pendingRemote,
+                    unchanged = false
+                )
+                if (action == CalendarCapturePolicy.Action.EMIT_TOMBSTONE) {
+                    if (!emitCalendarIfChangedLocked(db, row.todoId, tomb)) failed++
+                    val after = outcomeOfLocked(db, row.todoId)?.content
+                    val tombSig = applySignatureOfTombstone(current)
+                    SyncDb.saveCalendarMap(db, row.copy(appliedHash = tombSig, readOnly = current.readOnly))
+                }
             }
             db.setTransactionSuccessful()
         } catch (e: Exception) {
@@ -1015,6 +1084,9 @@ class SyncEngine(context: Context) {
         if (failed > 0) Log.w(TAG, "系统日历捕捉有 $failed 条没写成（下次触发会重试）")
         return skipped
     }
+
+    private fun applySignatureOfTombstone(current: TodoContent): String =
+        signatureForApply(Tombstone.of(current))
 
     private fun contentSignature(c: TodoContent): String {
         val raw = listOf(
@@ -1039,20 +1111,15 @@ class SyncEngine(context: Context) {
         val deviceId = SyncPrefs.deviceId(app)
         if (!SyncIds.isHexId(deviceId)) return 0
         if (!Prefs.hasCalendarPermission(app)) {
-            // 没日历写权限：把有镜像需求的标进 pending（可见提示），下次有权限再重试
+            // 没日历写权限：把有日历需求的标进 pending（可见提示），下次有权限再重试
             val db0 = repo.database()
             val ledger0 = SyncLedger(SyncDb.loadAll(db0))
-            val maps0 = SyncDb.loadCalendarMaps(db0).associateBy { it.todoId }
             var pending = 0
             for (o in ledger0.outcomes()) {
                 if (o.heads.none { it.content.isCalendar }) continue
-                val row = maps0[o.todoId]
-                if (row == null || !row.ownerLocal) {
-                    if (o.content != null) {
-                        SyncDb.addPendingEvent(db0, o.todoId)
-                        pending++
-                    }
-                }
+                if (o.conflict) continue
+                SyncDb.addPendingEvent(db0, o.todoId)
+                pending++
             }
             return pending
         }
@@ -1076,68 +1143,113 @@ class SyncEngine(context: Context) {
         }
         var failures = 0
         for (o in calendarOutcomes) {
+            // B2：冲突未选（有 base / 无 base 都一样）→ 绝不改/删任何原件与镜像；等 resolveConflict 后再来
+            if (o.conflict) continue
             val desired = o.content
             val row = maps[o.todoId]
+            val desiredReadOnly = desired?.readOnly == true ||
+                (desired == null && (row?.readOnly == true || o.heads.any { it.content.readOnly }))
             if (row == null) {
                 if (desired == null) continue
                 val ok = upsertMirrorLocked(db, o.todoId, null, desired, deviceId, boundMirrorEvents, ::mirrorCal)
-                if (!ok) {
+                if (ok) SyncDb.removePendingEvent(db, o.todoId)
+                else {
                     SyncDb.addPendingEvent(db, o.todoId)
                     failures++
                 }
                 continue
             }
-            if (row.ownerLocal) {
-                val ok = applyCalendarToLocalOriginalLocked(db, row, o, desired)
-                if (!ok) failures++
-                continue
-            }
-            if (desired == null) {
-                val ok = deleteMirrorLocked(db, row)
-                if (ok) {
-                    SyncDb.removePendingEvent(db, o.todoId)
-                } else {
-                    SyncDb.addPendingEvent(db, o.todoId)
-                    failures++
+            // B3：三态查询；查询不可用 ≠ 不存在 → 不写不删，标 pending 下次重试
+            val lookup: CalendarRepository.EventLookup = if (row.eventId > 0) {
+                try {
+                    calendars.lookupExternalEvent(row.eventId)
+                } catch (e: Exception) {
+                    CalendarRepository.EventLookup.Unavailable
                 }
             } else {
-                val ok = upsertMirrorLocked(db, o.todoId, row, desired, deviceId, boundMirrorEvents, ::mirrorCal)
-                if (ok) {
-                    SyncDb.removePendingEvent(db, o.todoId)
-                } else {
-                    SyncDb.addPendingEvent(db, o.todoId)
-                    failures++
+                CalendarRepository.EventLookup.Absent
+            }
+            if (lookup is CalendarRepository.EventLookup.Unavailable) {
+                SyncDb.addPendingEvent(db, o.todoId)
+                failures++
+                continue
+            }
+            val live = (lookup as? CalendarRepository.EventLookup.Found)?.event
+            val existing = live != null
+            val localContent = live?.let { CalendarScope.toContent(it, deviceId) }
+            val localValid = !existing || localContent != null
+            val action = CalendarApplyPolicy.decide(
+                conflict = false,
+                desiredPresent = desired != null,
+                rowOwnerLocal = row.ownerLocal,
+                desiredReadOnly = desiredReadOnly,
+                lookupAvailable = true,
+                existingLocal = existing,
+                localValid = localValid
+            )
+            var ok = true
+            when (action) {
+                CalendarApplyPolicy.Action.SKIP_CONFLICT,
+                CalendarApplyPolicy.Action.SKIP_READONLY,
+                CalendarApplyPolicy.Action.SKIP_UNAVAILABLE -> Unit
+                CalendarApplyPolicy.Action.SKIP_INVALID_LOCAL -> {
+                    // B6：本机内容被改成超长/不合法（toContent==null）→ 绝不用旧值反盖；标 pending 等用户修正后再 capture
+                    ok = false
                 }
+                CalendarApplyPolicy.Action.SKIP_MISSING -> {
+                    // 本机原件/镜像已经不在了：不往用户账号/镜像里重建。
+                    // 若还有没落库的可写远端 head，记成已对齐，让下一次 capture 能把「本机确实删了」写成墓碑传出去。
+                    if (row.ownerLocal && desired != null && !desiredReadOnly) {
+                        SyncDb.saveCalendarMap(db, row.copy(appliedHash = signatureForApply(desired)))
+                    }
+                }
+                CalendarApplyPolicy.Action.APPLY_ORIGINAL -> {
+                    val d = desired!!
+                    // B5 双保险：原件现在带参会人/不确定 → 绝不写回
+                    if (live?.maybeAttendees == true) {
+                        ok = true
+                    } else if (localContent != null && CalendarScope.sameVisible(localContent, d)) {
+                        SyncDb.saveCalendarMap(db, row.copy(appliedHash = signatureForApply(d)))
+                    } else {
+                        ok = try {
+                            calendars.updateExternalEvent(row.eventId, d)
+                        } catch (e: Exception) {
+                            false
+                        }
+                        if (ok) SyncDb.saveCalendarMap(db, row.copy(appliedHash = signatureForApply(d)))
+                    }
+                }
+                CalendarApplyPolicy.Action.DELETE_ORIGINAL -> {
+                    ok = try {
+                        calendars.deleteEvent(row.eventId)
+                    } catch (e: Exception) {
+                        false
+                    }
+                }
+                CalendarApplyPolicy.Action.APPLY_MIRROR -> {
+                    ok = upsertMirrorLocked(db, o.todoId, row, desired!!, deviceId, boundMirrorEvents, ::mirrorCal)
+                }
+                CalendarApplyPolicy.Action.DELETE_MIRROR -> {
+                    ok = try {
+                        calendars.deleteEvent(row.eventId)
+                    } catch (e: Exception) {
+                        false
+                    }
+                }
+            }
+            if (ok) SyncDb.removePendingEvent(db, o.todoId)
+            else {
+                SyncDb.addPendingEvent(db, o.todoId)
+                failures++
             }
         }
         return failures
     }
 
-    private fun deleteMirrorLocked(db: SQLiteDatabase, row: CalendarMapRow): Boolean {
-        val eventId = row.eventId
-        if (eventId <= 0) return true
-        val live = try {
-            calendars.loadExternalEvent(eventId)
-        } catch (e: Exception) {
-            null
-        }
-        if (live == null) return true
-        val ok = try {
-            calendars.deleteEvent(eventId)
-        } catch (e: Exception) {
-            false
-        }
-        if (ok) return true
-        return try {
-            calendars.loadExternalEvent(eventId) == null
-        } catch (e: Exception) {
-            false
-        }
-    }
-
     /**
-     * 往「同步日程」写/更新镜像：只写本机日历（独立 local account），绝不写用户账号、绝不写参会人/
-     * 组织者、不发邀请。内容已经一致就不写；崩溃遗留的镜像按 exact 标题+开始+全天认回，避免重复。
+     * 往「同步日程」写/更新镜像（B3/B6）：只写本机日历（独立 local account），绝不写用户账号、绝不写
+     * 参会人/组织者、不发邀请。三态查询：查询失败不当 missing 去重复插入；本机镜像被改成不合法时不反盖。
+     * 内容已经一致就不写；崩溃遗留的镜像按 exact 标题+开始+全天认回，避免重复。
      */
     private fun upsertMirrorLocked(
         db: SQLiteDatabase,
@@ -1152,14 +1264,17 @@ class SyncEngine(context: Context) {
         if (calId <= 0) return false
         val existingId = row?.eventId ?: -1L
         if (existingId > 0) {
-            val live = try {
-                calendars.loadExternalEvent(existingId)
+            val lk = try {
+                calendars.lookupExternalEvent(existingId)
             } catch (e: Exception) {
-                null
+                CalendarRepository.EventLookup.Unavailable
             }
+            if (lk is CalendarRepository.EventLookup.Unavailable) return false
+            val live = (lk as? CalendarRepository.EventLookup.Found)?.event
             if (live != null && live.calendarId == calId) {
                 val actual = CalendarScope.toContent(live, deviceId)
-                if (actual != null && CalendarScope.sameMirrorContent(actual, desired)) {
+                if (actual == null) return false // B6：用户本地改成超长/不合法 → 不反盖
+                if (CalendarScope.sameMirrorContent(actual, desired)) {
                     if (row != null) {
                         SyncDb.saveCalendarMap(
                             db,
@@ -1182,13 +1297,13 @@ class SyncEngine(context: Context) {
                     }
                     return true
                 }
-                // 更新失败：如果事件还在就不盲插（防重复）；真没了再走下面重建
-                val still = try {
-                    calendars.loadExternalEvent(existingId)
+                // 更新失败再查一次三态：只有确认事件没了才重建，否则不盲插（不重复）
+                val again = try {
+                    calendars.lookupExternalEvent(existingId)
                 } catch (e: Exception) {
-                    null
+                    CalendarRepository.EventLookup.Unavailable
                 }
-                if (still != null) return false
+                if (again !is CalendarRepository.EventLookup.Absent) return false
             }
         }
         // 崩溃恢复：镜像日历里已有 exact 匹配且没绑给别的同步号
@@ -1216,60 +1331,6 @@ class SyncEngine(context: Context) {
             )
         )
         return true
-    }
-
-    /**
-     * 本机原件的远端结果处理：
-     *  - 可双向（无参会人）：远端合并结果写回本机原件；墓碑则删本机原件。
-     *  - 只读（含参会人）：绝不把远端内容写回原账号原件，也绝不因远端/合并结论删原件。
-     *  - 本机原件已经没了：不往用户账号里重建（删除就是删除，由捕捉写墓碑）。
-     */
-    private fun applyCalendarToLocalOriginalLocked(
-        db: SQLiteDatabase,
-        row: CalendarMapRow,
-        outcome: TodoOutcome,
-        desired: TodoContent?
-    ): Boolean {
-        val live = try {
-            calendars.loadExternalEvent(row.eventId)
-        } catch (e: Exception) {
-            null
-        }
-        if (desired != null) {
-            if (desired.readOnly) return true
-            if (live == null) return true
-            // 原件现在带参会人了（本机后来加的）：远端结果一律不写回
-            if (live.hasAttendees) return true
-            val actual = CalendarScope.toContent(live, SyncPrefs.deviceId(app))
-            if (actual != null && CalendarScope.sameVisible(actual, desired)) {
-                SyncDb.saveCalendarMap(db, row.copy(appliedHash = signatureForApply(desired)))
-                return true
-            }
-            val ok = try {
-                calendars.updateExternalEvent(row.eventId, desired)
-            } catch (e: Exception) {
-                false
-            }
-            if (ok) {
-                SyncDb.saveCalendarMap(db, row.copy(appliedHash = signatureForApply(desired)))
-            }
-            return ok
-        }
-        // 墓碑
-        val anyReadOnly = row.readOnly || outcome.heads.any { it.content.readOnly }
-        if (anyReadOnly) return true
-        if (live == null) return true
-        val ok = try {
-            calendars.deleteEvent(row.eventId)
-        } catch (e: Exception) {
-            false
-        }
-        if (ok) return true
-        return try {
-            calendars.loadExternalEvent(row.eventId) == null
-        } catch (e: Exception) {
-            false
-        }
     }
 
     // ---------------- 小工具 ----------------
@@ -1316,6 +1377,7 @@ class SyncEngine(context: Context) {
             if (skipped > 0) lines.append("\n有 $skipped 条旧待办数据不合法，没纳入同步（点开看处理办法）")
             val skippedSys = SyncPrefs.skippedSystemEvents(context)
             if (skippedSys > 0) lines.append("\n有 $skippedSys 条系统日程超长/不合法，这次跳过了")
+            if (SyncPrefs.calendarUnavailable(context)) lines.append("\n系统日历/参会人暂时读不到：本轮没有把读不到当删除，下次自动重试")
             return lines.toString()
         }
 

@@ -436,14 +436,6 @@ object CalendarScope {
             desired.copy(ownerDevice = "", readOnly = false).normalized()
 }
 
-/** 旧接口（引擎重写前过渡用；下个 commit 删除）。 */
-object CalendarWritePolicy {
-    fun mayEmitLocalVersion(isLocalOriginal: Boolean, isReadOnly: Boolean, localDeviceIsOwner: Boolean): Boolean {
-        if (!isLocalOriginal) return false
-        return !isReadOnly || localDeviceIsOwner
-    }
-}
-
 /**
  * 本机扫描 → 要不要生成新版本的**纯决策**（B4 / B8）。
  *

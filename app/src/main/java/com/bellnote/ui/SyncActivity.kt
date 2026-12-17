@@ -195,6 +195,12 @@ class SyncActivity : AppCompatActivity() {
                     "账本已保存，打开 App / 对账时会自动重试。"
             )
         }
+        if (st.calendarUnavailable) {
+            warnings.add(
+                "这次没能完整读取系统日历或参会人（可能没给日历权限，或被系统暂时拒绝）。" +
+                    "为了不误删，本轮没有把任何读不到的事件当成被删除，也没有改动原件；恢复权限/下次同步会自动重试。"
+            )
+        }
         if (st.skippedSystemEvents > 0) {
             warnings.add(
                 "有 ${st.skippedSystemEvents} 条系统日程因为标题/备注/地点/重复规则超长或格式不合法，这次跳过了（原样留在本机日历，没有截断也没有上传）。" +

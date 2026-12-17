@@ -33,6 +33,7 @@ object SyncPrefs {
     private const val KEY_LAST_NET_SUMMARY = "net_last_summary"
     private const val KEY_SCOPE = "scope"
     private const val KEY_SKIPPED_SYSTEM_EVENTS = "skipped_system_events"
+    private const val KEY_CALENDAR_UNAVAILABLE = "calendar_read_unavailable"
 
     private fun sp(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -62,6 +63,12 @@ object SyncPrefs {
     fun skippedSystemEvents(context: Context): Int = sp(context).getInt(KEY_SKIPPED_SYSTEM_EVENTS, 0)
     fun setSkippedSystemEvents(context: Context, count: Int) {
         sp(context).edit().putInt(KEY_SKIPPED_SYSTEM_EVENTS, count).apply()
+    }
+
+    /** 最近一次系统日历扫描是否因查询失败/无权限/参会人查不到而整轮保守跳过（界面可见，下次成功清除）。 */
+    fun calendarUnavailable(context: Context): Boolean = sp(context).getBoolean(KEY_CALENDAR_UNAVAILABLE, false)
+    fun setCalendarUnavailable(context: Context, unavailable: Boolean) {
+        sp(context).edit().putBoolean(KEY_CALENDAR_UNAVAILABLE, unavailable).apply()
     }
 
     /** 每生成一个版本取一个全新的、本设备单调递增的序号。用 commit 保证落盘后才返回。 */

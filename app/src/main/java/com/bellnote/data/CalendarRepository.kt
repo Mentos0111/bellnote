@@ -363,28 +363,58 @@ class CalendarRepository(private val context: Context) {
 
     // ---------------- 跨设备同步：系统日历扫描与「同步日程」镜像 ----------------
 
-    /** 可写「来源」日历：listCalendars() 口径，排除 Bellnote 自己的「待办」日历和镜像「同步日程」。 */
-    fun syncSourceCalendarIds(): Set<Long> = listCalendars().filter {
-        it.accountName != ACCOUNT_NAME && it.accountName != LEGACY_ACCOUNT_NAME &&
-            it.accountName != SYNC_ACCOUNT_NAME
-    }.map { it.id }.toSet()
+    /** Attendees 三态（B5）：查不到/无权限/异常 = UNKNOWN（调用方必须按可能含参会人 → 只读）。 */
+    enum class AttendeeState { NONE, PRESENT, UNKNOWN }
 
-    private fun attendeesTableNonEmpty(eventId: Long): Boolean = try {
-        context.contentResolver.query(
-            android.provider.CalendarContract.Attendees.CONTENT_URI,
-            arrayOf(android.provider.CalendarContract.Attendees._ID),
-            "${android.provider.CalendarContract.Attendees.EVENT_ID} = ?", arrayOf(eventId.toString()), null
-        )?.use { it.moveToFirst() } ?: false
-    } catch (e: Exception) {
-        // 参会人表读不到时按「没有参会人」处理（Events 表没有 hasAttendees 列可查）
-        false
+    /** 按 eventId 查一条事件的三态结果（B3）：Found / 成功且确无此事件(含已删) / 查询不可用（异常、无权限、cursor=null）。 */
+    sealed class EventLookup {
+        data class Found(val event: com.bellnote.sync.ExternalCalendarEvent) : EventLookup()
+        object Absent : EventLookup()
+        object Unavailable : EventLookup()
     }
 
     /**
-     * 扫描候选：可写来源日历里 DELETED=0 且（开始 >= fromMillis 或带 RRULE）的事件。
+     * 可写来源日历（含镜像日历「同步日程」——可编辑镜像的本地改动也要能被扫描并生成版本，B4）；
+     * 只排除 Bellnote 自己的「待办」日历。查询失败/无读权限返回空集（调用方不得据此写墓碑）。
+     */
+    fun syncSourceCalendarIds(): Set<Long> {
+        if (!Prefs.hasCalendarReadPermission(context)) return emptySet()
+        return listCalendars().filter {
+            it.accountName != ACCOUNT_NAME && it.accountName != LEGACY_ACCOUNT_NAME
+        }.map { it.id }.toSet()
+    }
+
+    /** Attendees 三态查询（B5 fail-closed）：异常 / cursor=null / 表不存在都返回 UNKNOWN。 */
+    fun attendeeState(eventId: Long): AttendeeState {
+        if (eventId <= 0) return AttendeeState.UNKNOWN
+        return try {
+            val cursor = context.contentResolver.query(
+                android.provider.CalendarContract.Attendees.CONTENT_URI,
+                arrayOf(android.provider.CalendarContract.Attendees._ID),
+                "${android.provider.CalendarContract.Attendees.EVENT_ID} = ?",
+                arrayOf(eventId.toString()), null
+            )
+            if (cursor == null) {
+                AttendeeState.UNKNOWN
+            } else {
+                cursor.use { if (it.moveToFirst()) AttendeeState.PRESENT else AttendeeState.NONE }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "查询参会人失败（按不确定→只读处理）", e)
+            AttendeeState.UNKNOWN
+        }
+    }
+
+    /**
+     * 扫描候选（B7）：可写来源日历里 DELETED=0 且 可能还没结束的事件——
+     * `DTSTART >= fromMillis` OR 有 RRULE OR `DTEND > fromMillis`（开始早于两天前但还没结束）
+     * OR `DTEND IS NULL AND DURATION IS NOT NULL`（只有 DURATION 的长事件）。真正纳入与否由
+     * 纯函数 CalendarScope.include 判。
+     * B3：查询异常 / cursor=null / 无读权限 → 返回 null（调用方必须整轮不写墓碑、不删）。成功且没有 → emptyList。
      * Bellnote 账本自己写的事件（标记/组织者）在这里就排除，绝不重复纳入。
      */
-    fun listScopeCandidateEvents(fromMillis: Long): List<com.bellnote.sync.ExternalCalendarEvent> {
+    fun listScopeCandidateEventsOrNull(fromMillis: Long): List<com.bellnote.sync.ExternalCalendarEvent>? {
+        if (!Prefs.hasCalendarReadPermission(context)) return null
         val allowed = syncSourceCalendarIds()
         if (allowed.isEmpty()) return emptyList()
         val projection = arrayOf(
@@ -394,67 +424,83 @@ class CalendarRepository(private val context: Context) {
         )
         val out = ArrayList<com.bellnote.sync.ExternalCalendarEvent>()
         try {
-            val selection = "${Events.DELETED} = 0 AND (${Events.DTSTART} >= ? OR ${Events.RRULE} IS NOT NULL)"
-            context.contentResolver.query(
-                Events.CONTENT_URI, projection, selection, arrayOf(fromMillis.toString()), "${Events.DTSTART} ASC"
-            )?.use { cursor ->
-                val idxId = cursor.getColumnIndexOrThrow(Events._ID)
-                val idxTitle = cursor.getColumnIndex(Events.TITLE)
-                val idxStart = cursor.getColumnIndexOrThrow(Events.DTSTART)
-                val idxEnd = cursor.getColumnIndex(Events.DTEND)
-                val idxDur = cursor.getColumnIndex(Events.DURATION)
-                val idxRule = cursor.getColumnIndex(Events.RRULE)
-                val idxDesc = cursor.getColumnIndex(Events.DESCRIPTION)
-                val idxLoc = cursor.getColumnIndex(Events.EVENT_LOCATION)
-                val idxCal = cursor.getColumnIndex(Events.CALENDAR_ID)
-                val idxAllDay = cursor.getColumnIndex(Events.ALL_DAY)
-                val idxOrg = cursor.getColumnIndex(Events.ORGANIZER)
-                while (cursor.moveToNext()) {
-                    val calId = if (idxCal >= 0) cursor.getLong(idxCal) else -1L
+            val selection = "${Events.DELETED} = 0 AND (" +
+                "${Events.DTSTART} >= ? OR ${Events.RRULE} IS NOT NULL OR ${Events.DTEND} > ? OR " +
+                "(${Events.DTEND} IS NULL AND ${Events.DURATION} IS NOT NULL))"
+            val cursor = context.contentResolver.query(
+                Events.CONTENT_URI, projection, selection,
+                arrayOf(fromMillis.toString(), fromMillis.toString()), "${Events.DTSTART} ASC"
+            ) ?: return null
+            cursor.use { c ->
+                val idxId = c.getColumnIndexOrThrow(Events._ID)
+                val idxTitle = c.getColumnIndex(Events.TITLE)
+                val idxStart = c.getColumnIndexOrThrow(Events.DTSTART)
+                val idxEnd = c.getColumnIndex(Events.DTEND)
+                val idxDur = c.getColumnIndex(Events.DURATION)
+                val idxRule = c.getColumnIndex(Events.RRULE)
+                val idxDesc = c.getColumnIndex(Events.DESCRIPTION)
+                val idxLoc = c.getColumnIndex(Events.EVENT_LOCATION)
+                val idxCal = c.getColumnIndex(Events.CALENDAR_ID)
+                val idxAllDay = c.getColumnIndex(Events.ALL_DAY)
+                val idxOrg = c.getColumnIndex(Events.ORGANIZER)
+                while (c.moveToNext()) {
+                    val calId = if (idxCal >= 0) c.getLong(idxCal) else -1L
                     if (calId !in allowed) continue
-                    val desc = if (idxDesc >= 0) cursor.getString(idxDesc) else null
-                    val org = if (idxOrg >= 0) cursor.getString(idxOrg) else null
+                    val desc = if (idxDesc >= 0) c.getString(idxDesc) else null
+                    val org = if (idxOrg >= 0) c.getString(idxOrg) else null
                     if (isOwnMarker(desc, org)) continue
-                    val id = cursor.getLong(idxId)
-                    val end = if (idxEnd >= 0 && !cursor.isNull(idxEnd)) cursor.getLong(idxEnd) else null
+                    val id = c.getLong(idxId)
+                    val end = if (idxEnd >= 0 && !c.isNull(idxEnd)) c.getLong(idxEnd) else null
+                    val att = attendeeState(id)
                     out.add(
                         com.bellnote.sync.ExternalCalendarEvent(
                             eventId = id,
                             calendarId = calId,
-                            title = if (idxTitle >= 0) cursor.getString(idxTitle).orEmpty() else "",
-                            startMillis = cursor.getLong(idxStart),
+                            title = if (idxTitle >= 0) c.getString(idxTitle).orEmpty() else "",
+                            startMillis = c.getLong(idxStart),
                             endMillis = end,
-                            allDay = idxAllDay >= 0 && cursor.getInt(idxAllDay) == 1,
-                            location = if (idxLoc >= 0) cursor.getString(idxLoc) else null,
+                            allDay = idxAllDay >= 0 && c.getInt(idxAllDay) == 1,
+                            location = if (idxLoc >= 0) c.getString(idxLoc) else null,
                             description = desc,
-                            rrule = if (idxRule >= 0) cursor.getString(idxRule) else null,
-                            durationRaw = if (idxDur >= 0) cursor.getString(idxDur) else null,
-                            hasAttendees = attendeesTableNonEmpty(id)
+                            rrule = if (idxRule >= 0) c.getString(idxRule) else null,
+                            durationRaw = if (idxDur >= 0) c.getString(idxDur) else null,
+                            hasAttendees = att == AttendeeState.PRESENT,
+                            attendeesUnknown = att == AttendeeState.UNKNOWN
                         )
                     )
                 }
             }
         } catch (e: Exception) {
             Log.w(TAG, "扫描系统日历失败", e)
+            return null
         }
         return out
     }
 
-    /** 按 eventId 读一条系统日历事件（已映射事件是否被改/删的核对用）；不存在/已删返回 null。 */
-    fun loadExternalEvent(eventId: Long): com.bellnote.sync.ExternalCalendarEvent? {
-        if (eventId <= 0) return null
+    /** 旧签名，保留给不关心三态的老调用（范围引擎已改用 OrNull 版本）。 */
+    fun listScopeCandidateEvents(fromMillis: Long): List<com.bellnote.sync.ExternalCalendarEvent> =
+        listScopeCandidateEventsOrNull(fromMillis) ?: emptyList()
+
+    /**
+     * 按 eventId 读一条系统日历事件的三态结果（B3）：Found / 成功且确无此事件（含 DELETED != 0）/ Unavailable
+     * （无读权限、查询异常、cursor=null）。只有 Absent 才能当 missing。
+     */
+    fun lookupExternalEvent(eventId: Long): EventLookup {
+        if (eventId <= 0) return EventLookup.Absent
+        if (!Prefs.hasCalendarReadPermission(context)) return EventLookup.Unavailable
         val projection = arrayOf(
             Events._ID, Events.TITLE, Events.DTSTART, Events.DTEND, Events.DURATION, Events.RRULE,
             Events.DESCRIPTION, Events.EVENT_LOCATION, Events.CALENDAR_ID, Events.ALL_DAY,
             Events.ORGANIZER, Events.DELETED
         )
         return try {
-            context.contentResolver.query(
+            val cursor = context.contentResolver.query(
                 ContentUris.withAppendedId(Events.CONTENT_URI, eventId), projection, null, null, null
-            )?.use { c ->
-                if (!c.moveToFirst()) return null
+            ) ?: return EventLookup.Unavailable
+            cursor.use { c ->
+                if (!c.moveToFirst()) return EventLookup.Absent
                 val del = c.getColumnIndex(Events.DELETED)
-                if (del >= 0 && c.getInt(del) != 0) return null
+                if (del >= 0 && c.getInt(del) != 0) return EventLookup.Absent
                 val id = c.getLong(c.getColumnIndexOrThrow(Events._ID))
                 val descIdx = c.getColumnIndex(Events.DESCRIPTION)
                 val endIdx = c.getColumnIndex(Events.DTEND)
@@ -463,25 +509,33 @@ class CalendarRepository(private val context: Context) {
                 val locIdx = c.getColumnIndex(Events.EVENT_LOCATION)
                 val calIdx = c.getColumnIndex(Events.CALENDAR_ID)
                 val allDayIdx = c.getColumnIndex(Events.ALL_DAY)
-                com.bellnote.sync.ExternalCalendarEvent(
-                    eventId = id,
-                    calendarId = if (calIdx >= 0) c.getLong(calIdx) else -1L,
-                    title = c.getString(c.getColumnIndex(Events.TITLE)).orEmpty(),
-                    startMillis = c.getLong(c.getColumnIndex(Events.DTSTART)),
-                    endMillis = if (endIdx >= 0 && !c.isNull(endIdx)) c.getLong(endIdx) else null,
-                    allDay = allDayIdx >= 0 && c.getInt(allDayIdx) == 1,
-                    location = if (locIdx >= 0) c.getString(locIdx) else null,
-                    description = if (descIdx >= 0) c.getString(descIdx) else null,
-                    rrule = if (ruleIdx >= 0) c.getString(ruleIdx) else null,
-                    durationRaw = if (durIdx >= 0) c.getString(durIdx) else null,
-                    hasAttendees = attendeesTableNonEmpty(id)
+                val att = attendeeState(id)
+                EventLookup.Found(
+                    com.bellnote.sync.ExternalCalendarEvent(
+                        eventId = id,
+                        calendarId = if (calIdx >= 0) c.getLong(calIdx) else -1L,
+                        title = c.getString(c.getColumnIndex(Events.TITLE)).orEmpty(),
+                        startMillis = c.getLong(c.getColumnIndex(Events.DTSTART)),
+                        endMillis = if (endIdx >= 0 && !c.isNull(endIdx)) c.getLong(endIdx) else null,
+                        allDay = allDayIdx >= 0 && c.getInt(allDayIdx) == 1,
+                        location = if (locIdx >= 0) c.getString(locIdx) else null,
+                        description = if (descIdx >= 0) c.getString(descIdx) else null,
+                        rrule = if (ruleIdx >= 0) c.getString(ruleIdx) else null,
+                        durationRaw = if (durIdx >= 0) c.getString(durIdx) else null,
+                        hasAttendees = att == AttendeeState.PRESENT,
+                        attendeesUnknown = att == AttendeeState.UNKNOWN
+                    )
                 )
             }
         } catch (e: Exception) {
-            Log.w(TAG, "读取系统日历事件失败", e)
-            null
+            Log.w(TAG, "读取系统日历事件失败（按不可用处理，不当 missing）", e)
+            EventLookup.Unavailable
         }
     }
+
+    /** 旧便捷签名（null 无法区分「确实不存在」与「查询失败」；同步引擎已改用 lookupExternalEvent）。 */
+    fun loadExternalEvent(eventId: Long): com.bellnote.sync.ExternalCalendarEvent? =
+        (lookupExternalEvent(eventId) as? EventLookup.Found)?.event
 
     /** 镜像日历「同步日程」的 id；还没建过返回 -1。 */
     fun syncCalendarId(): Long = listCalendars().firstOrNull { it.accountName == SYNC_ACCOUNT_NAME }?.id ?: -1L
