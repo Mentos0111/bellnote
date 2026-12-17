@@ -120,3 +120,8 @@ cd harmony
 - `Index.aboutToAppear` → `autoCheckUpdate()`：写 `run_version_code`=32200，静默 GET Gitee version.json（8s），存 `update_latest_*`；`versionCode<=32200` 不弹；有新版且未 dismissed → AlertDialog「发现新版本」/去下载（openLink）/以后再说（记 update_dismissed_code）。失败只写 hilog BellnoteUpdate。
 - 真机冷启动 hilog `auto check latestCode=32200 lastRun=0`；无弹窗（已是最新）。
 - **没做**：刚更新完弹更新日志；有新版/失败/去下载等分支未真机验。构建 build_update2.log；HAP signed 561,508 B `40CB4F5C…` / unsigned 520,068 B `EE5D1D75…`。
+
+## 外观「进度条」样式（2026-12-17 18:05）
+- 设置→外观→进度条 可点 ActionSheet「整卡铺色 / 条状进度条」，选中即写 `ended_style` 立刻生效（对齐 Android setupEndedStyleSpinner）。
+- 首页 bar 模式：整卡铺色透明，底部 3vp 进度条（进度百分比宽；结束 MUTED 0.55，否则 PRIMARY 0.95），已结束显示「已结束」；wash 原样。Index 读 `ended_style` 并在 leaveSettings 重读。
+- 真机 evidence 167–173：进行中卡片 wash→改 bar→底部进度条+整卡铺色消失→改回 wash→删测试待办 count=0。未验：已结束文字/灰条、重启保留、像素并排。构建 build_style1.log。

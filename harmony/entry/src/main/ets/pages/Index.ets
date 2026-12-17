@@ -89,6 +89,7 @@ struct Index {
   @State widthVp: number = 0;
   @State heightVp: number = 0;
   @State showDayProgress: boolean = true;
+  @State endedStyle: string = 'wash';
 
   private prefs: preferences.Preferences | null = null;
   private scroller: Scroller = new Scroller();
@@ -235,6 +236,7 @@ struct Index {
       const expanded = await this.prefs.get('expandedGroups', '[]') as string;
       this.expandedGroups = JSON.parse(expanded) as string[];
       this.showDayProgress = await this.prefs.get('day_progress_visible', true) as boolean;
+      this.endedStyle = await this.prefs.get('ended_style', 'wash') as string;
     } catch (e) {
       // 读偏好失败不影响系统日历待办的读取
     }
@@ -681,6 +683,7 @@ struct Index {
         this.prefs = await preferences.getPreferences(ctx, { name: 'bellnote_harmony' });
       }
       this.showDayProgress = await this.prefs.get('day_progress_visible', true) as boolean;
+      this.endedStyle = await this.prefs.get('ended_style', 'wash') as string;
     } catch (e) {
       // 读偏好失败保持当前值
     }
@@ -887,6 +890,10 @@ struct Index {
   }
 
   private itemProgressLabel(item: TodoItem): string {
+    const end = item.startMillis + item.durationMinutes * 60000;
+    if (this.endedStyle === 'bar' && Date.now() >= end) {
+      return '已结束';
+    }
     return progressLabel(item.startMillis, item.durationMinutes, Date.now());
   }
 
@@ -952,7 +959,8 @@ struct Index {
 
   @Builder
   todoCard(it: TodoItem) {
-    Row() {
+    Stack({ alignContent: Alignment.BottomStart }) {
+      Row() {
       Column() {
         Text(clock(it.startMillis))
           .fontSize(16)
@@ -1012,8 +1020,8 @@ struct Index {
     .linearGradient({
       angle: 90,
       colors: [
-        ['#241F2321', 0.0],
-        ['#241F2321', this.progressFractionValue(it)],
+        [this.washStart(it), 0.0],
+        [this.washStart(it), this.progressFractionValue(it)],
         ['#001F2321', this.progressFractionValue(it)],
         ['#001F2321', 1.0]
       ]
@@ -1023,8 +1031,6 @@ struct Index {
       width: this.isWide() && this.editExistingId === it.id ? 2 : 1,
       color: this.isWide() && this.editExistingId === it.id ? PRIMARY : CARD_STROKE
     })
-    .shadow({ radius: 10, color: '#331F2321', offsetX: 0, offsetY: 3 })
-    .margin({ bottom: 10 })
     .onClick(() => {
       this.openEditExisting(it);
     })
@@ -1034,10 +1040,34 @@ struct Index {
           this.confirmDelete(it);
         })
     )
+
+      if (this.endedStyle === 'bar') {
+        Row()
+          .width(this.progressPercent(it))
+          .height(3)
+          .backgroundColor(this.barEnded(it) ? MUTED : PRIMARY)
+          .opacity(this.barEnded(it) ? 0.55 : 0.95)
+      }
+    }
+    .width('100%')
+    .borderRadius(15)
+    .clip(true)
+    .shadow({ radius: 10, color: '#331F2321', offsetX: 0, offsetY: 3 })
+    .margin({ bottom: 10 })
   }
 
   private progressFractionValue(item: TodoItem): number {
     return progressFraction(item.startMillis, item.durationMinutes, Date.now());
+  }
+
+  /** 整卡铺色模式下卡片进度层的起始色；条状模式下铺色层完全透明。 */
+  private washStart(item: TodoItem): string {
+    return this.endedStyle === 'bar' ? '#001F2321' : '#241F2321';
+  }
+
+  /** 条状模式：这条待办是否已经结束（结束的文字显示「已结束」、条转弱色）。 */
+  private barEnded(item: TodoItem): boolean {
+    return Date.now() >= item.startMillis + item.durationMinutes * 60000;
   }
 
   @Builder

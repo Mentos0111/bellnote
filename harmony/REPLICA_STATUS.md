@@ -236,6 +236,15 @@
 - **未验**：有新版时启动弹窗/去下载/以后再说/失败分支（远程现在不是新版，无法真机造）；`update_latest_*` 写入后的读取（本轮没人读这些键）。截图无（自动检查静默）；证据是上句 hilog。
 - 产物：`Index.ets`（autoCheckUpdate 等）、evidence 无新图（hilog 证据见本段）；构建 `build_update2.log` BUILD SUCCESSFUL；unsigned 520,068 B sha256 `EE5D1D75…`、signed 561,508 B sha256 `40CB4F5C…`。
 
+## 五-J、外观「进度条」样式：整卡铺色 / 条状进度条（2026-12-17 18:05）
+- 按 Android `Prefs.endedStyle`（键 `ended_style`，默认 `wash`；另一值 `bar`）、`SettingsActivity.setupEndedStyleSpinner`（**选完立即生效、不等保存**）、`TodoAdapter.bindProgress/styleProgressLook`：
+  - 设置页「外观 → 进度条」由静态 spinner 改为可点：ActionSheet 两项「整卡铺色」「条状进度条」，选中即写 Preferences `ended_style`（不 toast）。
+  - 首页按 `endedStyle`：`bar` 时去掉整卡铺色层（linearGradient 全透明），卡片底部画 3vp 进度条（宽=进度百分比；未结束 PRIMARY 0.95、已结束 MUTED 0.55）；已结束时进度文字显示「已结束」（wash 时仍不显示）；` wash` 原样。
+  - `Index` 新增 `@State endedStyle`，`loadTodos` 读 `ended_style`；`leaveSettings → reloadDisplayPrefs` 也重读；`isWide` 分栏同样生效。保存的 `day_progress_visible`/`remind_list` 不受影响。
+- **真机已验**（evidence 167–173）：快速记「今天HH:mm 样式自测」（进行中）→ 首页 wash 基线（167）；设置→外观→点「进度条」→ ActionSheet 两项（168）→ 选「条状进度条」→ 设置页显示「条状进度条」（169）→ 返回首页：卡片整卡铺色消失、底部出现黑色进度条、文字「进行中 · 还剩 8 分钟」（170）；重开设置→选回「整卡铺色」→ 恢复（171/172）→ 删除测试待办 286 → `getEvents count=0`（173 干净首页）。
+- **未验/未做**：已结束项的「已结束」文字与灰色条没有截图（只验了进行中；代码按 Android 逻辑写）；`ended_style` 重启后仍在未单独验；未做像素并排。其余外观项（配色主题/明暗/显示今天进度条已完成）未动。
+- 产物：`SettingsPage.ets`（endedStyle state/load/chooseEndedStyle/applyEndedStyle/endedStyleSpinner）、`Index.ets`（endedStyle/washStart/barEnded/bar 渲染）、evidence 167–173；构建 `build_style1.log` BUILD SUCCESSFUL；unsigned ``、signed `+signed`。
+
 ## 六、下一步
 1. **需要本人拍板/操作**：提醒走 ① 打开系统「日历」通知，还是 ② 去 AGC 申请「代理提醒」权益。
 2. 下一屏：设置页「保存」真正落 Preferences + 按 Android Prefs.kt 默认值/键位接线所有开关/选择器/只读输入；做到真存、重开仍在、拒绝路径不写。

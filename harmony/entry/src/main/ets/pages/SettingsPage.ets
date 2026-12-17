@@ -63,6 +63,7 @@ export struct SettingsPage {
   @State viewportHeight: number = 0;
   @State showDayProgress: boolean = true;
   @State remindText: string = '1440,60';
+  @State endedStyle: string = 'wash';
   onBack: () => void = () => {
   };
   onOpenAbout: () => void = () => {
@@ -100,6 +101,7 @@ export struct SettingsPage {
       this.showDayProgress = await p.get('day_progress_visible', true) as boolean;
       const raw = await p.get('remind_list', '1440,60') as string;
       this.remindText = raw.length > 0 ? raw : '1440,60';
+      this.endedStyle = await p.get('ended_style', 'wash') as string;
     } catch (e) {
       // 读偏好失败保持默认值；不崩
     }
@@ -145,6 +147,46 @@ export struct SettingsPage {
     } finally {
       this.savingSettings = false;
     }
+  }
+
+  private async applyEndedStyle(style: string): Promise<void> {
+    if (style === this.endedStyle) {
+      return;
+    }
+    this.endedStyle = style;
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const p = await preferences.getPreferences(ctx, { name: 'bellnote_harmony' });
+      await p.put('ended_style', style);
+      await p.flush();
+    } catch (e) {
+      this.toast('保存失败，请再试一次');
+    }
+  }
+
+  /** 原版「进度条」Spinner 是选完立即生效（不复等保存）：整卡铺色 / 条状进度条。 */
+  private chooseEndedStyle(): void {
+    const sheets: SheetInfo[] = [
+      {
+        title: '整卡铺色',
+        action: () => {
+          this.applyEndedStyle('wash');
+        }
+      },
+      {
+        title: '条状进度条',
+        action: () => {
+          this.applyEndedStyle('bar');
+        }
+      }
+    ];
+    ActionSheet.show({
+      title: '进度条',
+      message: '',
+      sheets: sheets,
+      cancel: () => {
+      }
+    });
   }
 
   private openDownload(url: string): void {
@@ -585,6 +627,29 @@ export struct SettingsPage {
   }
 
   @Builder
+  endedStyleSpinner() {
+    Row() {
+      Text(this.endedStyle === 'bar' ? '条状进度条' : '整卡铺色')
+        .layoutWeight(1)
+        .fontSize(16)
+        .fontColor(TEXT_PRIMARY)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .width('100%')
+    .height(48)
+    .padding({ left: 10, right: 10 })
+    .backgroundColor(SURFACE)
+    .borderRadius(14)
+    .border({ width: 1, color: CARD_STROKE })
+    .margin({ top: 0 })
+    .alignItems(VerticalAlign.Center)
+    .onClick(() => {
+      this.chooseEndedStyle();
+    })
+  }
+
+  @Builder
   inputBox(value: string, marginTop: number) {
     Row() {
       Text(value)
@@ -762,7 +827,7 @@ export struct SettingsPage {
       this.formLabel('明暗', 16)
       this.spinnerRow('跟随系统', 0)
       this.formLabel('进度条', 16)
-      this.spinnerRow('整卡铺色', 0)
+      this.endedStyleSpinner()
       this.checkboxRowToggle('显示今天进度条', this.showDayProgress, 12)
     }
     .width('100%')
