@@ -1,16 +1,16 @@
-# Bellnote 鸿蒙原生版（1:1 复刻 Android 3.21.9 · 进行中）
+# Bellnote 鸿蒙原生版（1:1 复刻 Android 3.22.0 · 进行中）
 
-> **当前状态（2026-12-17 16:25 真机实测）**：占位页已删，源码是按 Android 3.21.9 原版 XML/Activity/strings/colors 复刻的
+> **当前状态（2026-12-17 16:25 真机实测）**：占位页已删，源码是按 Android 3.22.0 原版 XML/Activity/strings/colors 复刻的
 > **首页 + 抽屉 + 编辑页 + 快速记一条解析 + 设置页首轮**（`Index.ets`、`SettingsPage.ets`、`model/TodoModel.ets`、`parser/QuickParse.ets`），已用 Bellnote 独立 key 签名并装到 MatePad 11.5 真机。
 > 真机已看到：竖屏首页/编辑页单屏（与 Android 原版同控件同文案）、横屏左右分列（左首页+右编辑表单、中间明显分界线、选中卡片描边）、抽屉、新建保存「模电实验」后列表出现并在重装后保留、快速记「明天下午三点交实验报告」→ 编辑页「交实验报告 / 2026-12-18 15:00 / 15 分」、横竖多轮旋转未保存标题草稿保持（临时方向驱动，已卸掉后重装干净包）。
-> **设置页首轮（2026-12-17 真机对照）**：从抽屉「设置」进入；3.21.9 实际 8 组（识别方式/输入渠道/日历与同步/备份/跨设备同步/外观/版本信息/诊断与帮助）全部从收起开始，标题/展开收起+20dp 箭头 90°/150ms、展开后定位、页面滚动、底部「保存」、返回首页；4 个原版帮助弹窗（文案逐字，按钮「知道了」）已做，其中「其他入口」真机点开/关闭；所有未接能力的开关/选择器/只读输入/按钮保持原版外观与默认初始值，点按只提示「该功能暂未适配」，不写入任何配置（保存也不生效）；旋转时展开态/滚动保持（临时方向驱动验证后已删除并重装干净包）。**结构/文案已对照，细节未量测**；全部日程/对账/同步/冲突/体检/关于/隐私/引导/模型/ntfy 等页面和 OCR/AI/系统日历/提醒/同步仍未做；未做像素级并排量测；编辑已有保存与删除未真机点按验证。详见 `REPLICA_STATUS.md` 与 `evidence/`。
+> **设置页首轮（2026-12-17 真机对照）**：从抽屉「设置」进入；3.22.0 实际 8 组（识别方式/输入渠道/日历与同步/备份/跨设备同步/外观/版本信息/诊断与帮助）全部从收起开始，标题/展开收起+20dp 箭头 90°/150ms、展开后定位、页面滚动、底部「保存」、返回首页；4 个原版帮助弹窗（文案逐字，按钮「知道了」）已做，其中「其他入口」真机点开/关闭；所有未接能力的开关/选择器/只读输入/按钮保持原版外观与默认初始值，点按只提示「该功能暂未适配」，不写入任何配置（保存也不生效）；旋转时展开态/滚动保持（临时方向驱动验证后已删除并重装干净包）。**结构/文案已对照，细节未量测**；全部日程/对账/同步/冲突/体检/关于/隐私/引导/模型/ntfy 等页面和 OCR/AI/系统日历/提醒/同步仍未做；未做像素级并排量测；编辑已有保存与删除未真机点按验证。详见 `REPLICA_STATUS.md` 与 `evidence/`。
 > 用户可见界面/文案里不出现「鸿蒙/原生版/平板版」等字样；只在开发文档里写 HarmonyOS。
 
 ## 目录结构
 
 ```
 harmony/
-  AppScope/app.json5                  bundleName=com.azure.bellnote，versionName=3.21.9，minAPI/targetAPI=26
+  AppScope/app.json5                  bundleName=com.azure.bellnote，versionName=3.22.0，minAPI/targetAPI=26
   AppScope/resources/                 应用名 Bellnote、app_icon（Bellnote 自己的安卓图标）
   build-profile.json5                 compatibleSdkVersion "26.0.1"，runtimeOS HarmonyOS（API26）
   hvigorfile.ts / oh-package.json5 / hvigor/hvigor-config.json5
@@ -67,8 +67,17 @@ cd harmony
 
 ## 已做 / 未做 / 已清除
 
-- 已写真机可操作：Android 原版浅色 Ink 主题的竖屏首页（菜单/品牌名+v3.21.9/快速记一条输入+发送+截图圆按钮/两颗状态灯/空状态/分组列表含「已过期」默认收起、「今天」进度条、卡片进度铺色、时间列/时长/备注/点击编辑/长按删除确认）、抽屉（286dp、分组与 8 个原版入口顺序/文案/图标）、编辑页（标题/时间卡/选日期/选时间/时长/重复/备注/保存到日历/删除这条待办/确认弹窗/校验 toast）、快速记一条本地解析、竖屏原版单屏、横屏左右分栏（右栏常驻原版编辑表单）。
+- 已写真机可操作：Android 原版浅色 Ink 主题的竖屏首页（菜单/品牌名+v3.22.0/快速记一条输入+发送+截图圆按钮/两颗状态灯/空状态/分组列表含「已过期」默认收起、「今天」进度条、卡片进度铺色、时间列/时长/备注/点击编辑/长按删除确认）、抽屉（286dp、分组与 8 个原版入口顺序/文案/图标）、编辑页（标题/时间卡/选日期/选时间/时长/重复/备注/保存到日历/删除这条待办/确认弹窗/校验 toast）、快速记一条本地解析、竖屏原版单屏、横屏左右分栏（右栏常驻原版编辑表单）。
 - 真机已验证：新建「模电实验」保存后首页出现，重装覆盖后仍在；快速记「明天下午三点交实验报告」→「交实验报告 / 2026-12-18 15:00 / 15 分」带入编辑页；横竖（1600×2456 ↔ 2456×1600）多轮旋转草稿「模电实验（草稿）」不丢、进程存活。未真机点按：编辑已有保存、删除确认、长按删除、空标题 toast。
 - **设置页第一轮（2026-12-17 真机）已做**：抽屉「设置」进入/返回；8 组标题/顺序/初始全收起；展开收起+箭头 90°/150ms；展开后 `bringIntoView`（识别方式+日历与同步时标题滚到顶部附近，诊断长组尽可能向上滚到 clamp）；页面滚动到「保存」；「其他入口」帮助弹窗点开/「知道了」关闭；点已勾 AI 开关出现「该功能暂未适配」toast 且不变；点「保存」toast 且不保存、不退页；临时方向驱动下设置页横竖多轮保持展开态/滚动/进程，随后已删除驱动并重装 365545 字节干净包，12s 后仍竖屏。其余未适配控件未逐个真机点按（同 handler），其余 3 个帮助弹窗仅代码接线，不能算逐个通过。
 - 未做（不冒充）：设置页的保存/偏好写入与所有底层能力（AI/OCR/模型/系统日历/提醒/ntfy/同步/对账/备份导出/配置码/主题换肤/更新检查/权限跳转/关于/隐私/引导/体检/日志）；全部日程、对账、同步/冲突、体检/关于/隐私/引导/导入导出/配置码/模型/ntfy 等其余原版页面与功能；OCR/截图识别/AI/ntfy/系统日历/提醒/权限/同步；状态灯真实计算（现为原版默认静态文案）；未做与 Android 的像素级并排量测（设置页仅结构/文案对照，细节未量测）。
 - 已清除（此前被本人否决）：勾选完成、自创「横/竖」按钮、自创简化表单/卡片/副标题/配色、占位启动页与「鸿蒙原生版启动中」用户可见文案。`harmony/REPLICA_STATUS.md` 第二节列出反例与 grep 自查。
+
+
+## 3.22.0 基线 + 系统日历数据底座（2026-12-17 17:20 真机）
+- 蓝本换成 Android **3.22.0**（已发布 tag `v3.22.0`）：首页 `v3.22.0`、设置版本提示 3.22.0、`AppScope/app.json5` `versionName 3.22.0`/`versionCode 32200`；`REPLICA_STATUS.md` 第 〇 节列了 3.21.9→3.22.0 的实际用户可见差异（新增同步页/冲突页/设置跨设备同步组）。
+- 新增 `harmony/API_PROBE.md`（按 SDK d.ts 实测/核对官方能力：CalendarKit、ReminderAgent、NotificationKit、Preferences、权限授予方式）。
+- 新增 `entry/src/main/ets/data/CalendarStore.ets`：**真实读写系统日历**（`calendarManager.getCalendarManager(ctx).getCalendar()` 默认日历；`getEvents()`；按 description 的 `[bellnote]` 标记筛本应用待办；`addEvent`/`updateEvent`/`deleteEvent`；`reminderTime` 取 Preferences `remindMinutes` 默认 1440,60）。`module.json5` 声明 READ_CALENDAR / WRITE_CALENDAR（user_grant，运行时申请）+ PUBLISH_AGENT_REMINDER。`Index.ets` 的读/新建/改已有/删全部改走系统日历；旧 Preferences `todos` 一次性搬进系统日历（本轮无旧数据、未验迁移）。
+- **真机已验**（截图 `evidence/80–94`，hilog tag `BellnoteCal`）：权限弹窗→允许；空列表；新建「日历自测-数据底座」→ `addEvent id=273` → 首页出现；重启/重装后 `getEvents count=1` 仍在；点卡片回填编辑→保存→`updateEvent id=273`、count 仍 1；确认弹窗→删除→`deleteEvent id=273`、count=0、首页空；快速记「明天17:17 提醒自测」→编辑回填→保存 `addEvent id=274`。测试事件 274/275 最终删光，`getEvents count=0`（94，停在干净首页）。
+- **提醒未通**：日历事件 `reminderTime` 已写；到点系统日志 `ANS_REMINDER: Not allow to notify[com.huawei.hmos.calendar]`，截图无通知（系统日历 App 通知被系统关）；改试 `reminderAgentManager.publishReminder` 报 `1700002`（普通应用需在 AGC 申请「代理提醒」开放能力，否则上限 0）。最终代码回到 Android 模型写日历 `reminderTime`（不调 reminderAgentManager，`scheduleEventReminders` 留着等权益）。**等本人选：打开系统日历通知 / AGC 申请代理提醒权益。**
+- 构建：`build_data_final.log` `BUILD SUCCESSFUL`；unsigned 366,968 B sha256 `546714D0…`；signed 403,130 B sha256 `FF3A8C12…`；`verify-app success`、`install bundle successfully`。**不是全量 1:1；设置保存/其余页面未做；独立审查未审查（子代理配额失败）。**

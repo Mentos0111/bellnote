@@ -1,6 +1,9 @@
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import {
+  addCalendarTodo, deleteCalendarTodo, ensureCalendarAccess, loadCalendarTodos, updateCalendarTodo
+} from '../data/CalendarStore';
+import {
   alignedNextHour, clock, dayLabel, defaultEditStart, EXPIRED_LABEL, fullTime, groupByDay, GroupedTodos,
   humanize, isGroupCollapsed, MANUAL_DEFAULT_DURATION_MINUTES, newId, progressFraction, progressLabel,
   REPEAT_LABELS, TodoItem, TodoRow, todayProgress, TODAY_LABEL
@@ -9,7 +12,7 @@ import { uiState } from '../model/UiState';
 import { quickParse } from '../parser/QuickParse';
 import { SettingsPage } from './SettingsPage';
 
-// Android 3.21.9 values/colors.xml（默认 Ink 浅色主题）
+// Android 3.22.0 values/colors.xml（默认 Ink 浅色主题）
 const WINDOW_BG = '#F7F7F6';
 const SURFACE = '#FFFFFF';
 const CARD_STROKE = '#E6EDEB';
@@ -24,11 +27,11 @@ const WARN_COLOR = '#E8A33C';
 const DANGER = '#C94848';
 const MUTED = '#9AA5A0';
 const ON_PRIMARY = '#FFFFFF';
-const APP_VERSION_LABEL = 'v3.21.9';
+const APP_VERSION_LABEL = 'v3.22.0';
 const WIDE_BREAKPOINT = 720;
 
 /**
- * Bellnote：按 Android 3.21.9 的布局/文案/颜色/交互复刻。
+ * Bellnote：按 Android 3.22.0 的布局/文案/颜色/交互复刻。
  * 首页（activity_main.xml + item_header.xml + item_todo.xml + 抽屉）+ 编辑页（activity_edit.xml）。
  * 本页不出现任何 Android 原版没有的控件或文案；未适配的入口保留原版外观与点击提示。
  */
@@ -101,29 +104,53 @@ struct Index {
   }
 
   private async loadTodos(): Promise<void> {
+    const ctx = getContext(this) as common.UIAbilityContext;
     try {
-      const ctx = getContext(this) as common.UIAbilityContext;
       this.prefs = await preferences.getPreferences(ctx, { name: 'bellnote_harmony' });
-      const raw = await this.prefs.get('todos', '[]') as string;
-      const arr = JSON.parse(raw) as TodoItem[];
-      const list: TodoItem[] = [];
-      if (arr !== null && arr !== undefined) {
-        for (let i = 0; i < arr.length; i++) {
-          const t = arr[i];
-          if (t !== null && t !== undefined && t.id !== undefined && t.id !== '') {
-            list.push(new TodoItem(t.id, t.title ? t.title : '', t.startMillis ? t.startMillis : 0,
-              t.durationMinutes ? t.durationMinutes : 60, t.note ? t.note : '', t.repeat ? t.repeat : '不重复'));
-          }
-        }
-      }
-      this.todos = list;
       const collapsed = await this.prefs.get('collapsedGroups', '[]') as string;
       this.collapsedGroups = JSON.parse(collapsed) as string[];
       const expanded = await this.prefs.get('expandedGroups', '[]') as string;
       this.expandedGroups = JSON.parse(expanded) as string[];
     } catch (e) {
-      this.todos = [];
+      // 读偏好失败不影响系统日历待办的读取
     }
+    const granted = await ensureCalendarAccess(ctx);
+    if (!granted) {
+      this.todos = [];
+      this.loaded = true;
+      this.toast('需要日历权限才能读取待办');
+      this.restoreScrollSoon();
+      return;
+    }
+    let list = await loadCalendarTodos(ctx);
+    // 上一轮只存在本机 Preferences 的测试待办，一次性搬进系统日历（写成功的才清掉）
+    try {
+      if (this.prefs !== null) {
+        const legacyRaw = await this.prefs.get('todos', '[]') as string;
+        const legacy = JSON.parse(legacyRaw) as TodoItem[];
+        if (legacy !== null && legacy !== undefined && legacy.length > 0) {
+          const left: TodoItem[] = [];
+          for (let i = 0; i < legacy.length; i++) {
+            const t = legacy[i];
+            if (t === null || t === undefined) {
+              continue;
+            }
+            const item = new TodoItem('', t.title ? t.title : '', t.startMillis ? t.startMillis : 0,
+              t.durationMinutes ? t.durationMinutes : 60, t.note ? t.note : '', t.repeat ? t.repeat : '不重复');
+            const newId = await addCalendarTodo(ctx, item);
+            if (newId.length === 0) {
+              left.push(t);
+            }
+          }
+          await this.prefs.put('todos', JSON.stringify(left));
+          await this.prefs.flush();
+          list = await loadCalendarTodos(ctx);
+        }
+      }
+    } catch (e) {
+      // 迁移失败不崩：旧数据继续留在 Preferences，下次再试
+    }
+    this.todos = list;
     this.loaded = true;
     this.restoreScrollSoon();
   }
@@ -133,7 +160,6 @@ struct Index {
       return;
     }
     try {
-      await this.prefs.put('todos', JSON.stringify(this.todos));
       await this.prefs.put('collapsedGroups', JSON.stringify(this.collapsedGroups));
       await this.prefs.put('expandedGroups', JSON.stringify(this.expandedGroups));
       await this.prefs.flush();
@@ -275,7 +301,7 @@ struct Index {
     this.stashUi();
   }
 
-  private saveEdit(): void {
+  private async saveEdit(): Promise<void> {
     const titleText = this.editTitle.trim();
     if (titleText.length === 0) {
       this.toast('标题不能为空');
@@ -288,44 +314,56 @@ struct Index {
     duration = Math.max(5, Math.min(24 * 60, duration));
     const note = this.editNote.trim();
     const repeat = REPEAT_LABELS[this.editRepeatIndex] ?? '不重复';
-    let list: TodoItem[] = this.todos.slice();
+    const ctx = getContext(this) as common.UIAbilityContext;
+    const granted = await ensureCalendarAccess(ctx);
+    if (!granted) {
+      this.toast('没有日历权限，写不进系统日历');
+      return;
+    }
     if (this.editExistingId.length > 0) {
-      for (let i = 0; i < list.length; i++) {
-        if (list[i].id === this.editExistingId) {
-          list[i] = new TodoItem(list[i].id, titleText, this.editStartMillis, duration, note, repeat);
-          break;
-        }
+      const item = new TodoItem(this.editExistingId, titleText, this.editStartMillis, duration, note, repeat);
+      const ok = await updateCalendarTodo(ctx, this.editExistingId, item);
+      if (!ok) {
+        this.toast('写入失败：换个目标日历再试');
+        return;
       }
       this.toast('已更新');
     } else {
-      list.push(new TodoItem(newId(Date.now()), titleText, this.editStartMillis, duration, note, repeat));
+      const item = new TodoItem('', titleText, this.editStartMillis, duration, note, repeat);
+      const newEventId = await addCalendarTodo(ctx, item);
+      if (newEventId.length === 0) {
+        this.toast('写入失败：换个目标日历再试');
+        return;
+      }
       this.toast('已写入日历，双提醒已设置');
     }
-    list.sort((a: TodoItem, b: TodoItem) => a.startMillis - b.startMillis);
-    this.todos = list;
-    this.persistTodos();
+    this.todos = await loadCalendarTodos(ctx);
     this.editTitle = '';
     this.editNote = '';
     this.editExistingId = '';
     this.editDurationText = '60';
     this.editRepeatIndex = 0;
-    this.editStartMillis = 0;
+    this.editStartMillis = defaultEditStart(Date.now());
     this.screen = 'home';
     this.stashUi();
   }
 
-  private deleteTodo(id: string): void {
-    const list: TodoItem[] = [];
-    for (let i = 0; i < this.todos.length; i++) {
-      if (this.todos[i].id !== id) {
-        list.push(this.todos[i]);
-      }
+  private async deleteTodo(id: string): Promise<void> {
+    const ctx = getContext(this) as common.UIAbilityContext;
+    const ok = await deleteCalendarTodo(ctx, id);
+    if (!ok) {
+      this.toast('删除失败');
+      return;
     }
-    this.todos = list;
     this.toast('已删除');
-    this.persistTodos();
+    this.todos = await loadCalendarTodos(ctx);
     if (this.screen === 'edit' && this.editExistingId === id) {
       this.editExistingId = '';
+      this.editTitle = '';
+      this.editNote = '';
+      this.editDurationText = '60';
+      this.editRepeatIndex = 0;
+      this.editStartMillis = defaultEditStart(Date.now());
       this.screen = 'home';
     }
     this.stashUi();

@@ -1,15 +1,22 @@
-# 鸿蒙原生版 · 1:1 复刻 Android 3.21.9 · 对照表与现状（2026-12-17）
+# 鸿蒙原生版 · 1:1 复刻 Android 3.22.0 · 对照表与现状（2026-12-17）
 
-> **先说实话（2026-12-17 16:25 更新）**：首页/抽屉/编辑页/快速记一条以及本轮新增的**设置页首轮**已在 MatePad 11.5 真机运行并留截图。设置页的 8 组标题/顺序/控件/文案/默认全收起/展开收起/滚动/帮助弹窗/未适配 toast/返回，按 3.21.9 资源与真机截图为「**结构/文案已对照，细节未量测**」；全量 1:1 **仍未完成**，不能写 1:1 已通过。
+> **先说实话（2026-12-17 16:25 更新）**：首页/抽屉/编辑页/快速记一条以及本轮新增的**设置页首轮**已在 MatePad 11.5 真机运行并留截图。设置页的 8 组标题/顺序/控件/文案/默认全收起/展开收起/滚动/帮助弹窗/未适配 toast/返回，按 3.22.0 资源与真机截图为「**结构/文案已对照，细节未量测**」；全量 1:1 **仍未完成**，不能写 1:1 已通过。
 > 之前的简化版（勾选完成等）已撤下，代码里不再有那些自创控件；启动占位页和「鸿蒙原生版启动中」文案已从工程删除。设置页仅做外观与安全本地交互，所有底层设置写入/能力均未接，不冒充已实现。
 
-## 一、从 Android 3.21.9 抄下来的基准（逐项）
+## 〇、3.22.0 基线差异（2026-12-17，按 `git diff v3.21.9..v3.22.0` 逐条核）
+- **安卓 3.22.0 = 3.21.9 + 跨设备同步**（本地 `main` 早先已合入的 11 个 sync 提交）：新增同步页 `SyncActivity`（`activity_sync.xml` +217 行）、冲突页 `SyncConflictActivity`（`activity_sync_conflict.xml` +34 行）、`item_sync_version.xml`（+28 行）；`SettingsActivity.kt` +15 行（`btnOpenSync` 跳 SyncActivity、`renderSyncEntry()`、`bindSection(headSync…)`）；`activity_settings.xml` +43 行（「跨设备同步」组：`headSync/groupSync/arrowSync` + `tvSyncSummary` 摘要 + `btnOpenSync`「打开跨设备同步」）。
+- `strings.xml` 在 3.22.0 相对 3.21.9 **无改动**；3.22.0 同步页里的文案都在 `SyncActivity.kt` 写死。
+- **已同步到鸿蒙的**：首页 `v3.22.0`（`APP_VERSION_LABEL`）、设置页版本提示「当前版本 3.22.0」、`AppScope/app.json5` `versionName 3.22.0` / `versionCode 32200`；设置页「跨设备同步」8 组之外的摘要长文案/按钮外观上一轮已按 3.22 Kotlin `SyncEngine.summaryText` 默认值写。**未做**：同步页、冲突页、同步范围 UI、ntfy 加密网络同步、离线同步包；鸿蒙设置页的 `btnOpenSync` 现在只提示「该功能暂未适配」。
+- **3.22.0 新增的同步能力（全部未做）**：新建/加入同步空间、配对码、范围二选一（仅 Bellnote / 系统日历全部待办）、ntfy 专用主题端到端加密互传、立即同步、冲突逐条选择、导出/导入 `.bnsync`、系统日历范围与只读副本「同步日程」。
+- 3.22.0 其它用户可见变化：无（除上面同步相关）。
+
+## 一、从 Android 3.22.0 抄下来的基准（逐项）
 
 ### 1) 首页 —— `activity_main.xml` + `MainActivity.kt` + `item_header.xml` + `item_todo.xml` + `TodoAdapter.kt`
 | Android 原版 | 原版尺寸/内容 | Harmony 当前实现（`entry/src/main/ets/pages/Index.ets`） | 状态 |
 |---|---|---|---|
 | 根 LinearLayout | paddingLeft/Right 20dp，windowBg `#F7F7F6` | `homeBody()` 左右 20vp、`WINDOW_BG #F7F7F6` | 代码对齐，未真机对照 |
-| 顶栏 FrameLayout 52dp：`btnMenu` 36dp（ic_menu，padding 7，marginStart -8，tint textSecondary #6D7375）；右侧 `brandPill`：`tvBrandName` "Bellnote" 15sp bold textPrimary `#15181A` + `tvVersionTop` "v3.21.9" 10sp textSecondary 6dp；`brandHalo/brandGlyph` 默认 gone | 见左 | `topBar()` + `ic_menu.svg`（从原矢量转）；`Text('Bellnote')` 15 bold + `Text('v3.21.9')` 10 + 6 | 代码对齐 |
+| 顶栏 FrameLayout 52dp：`btnMenu` 36dp（ic_menu，padding 7，marginStart -8，tint textSecondary #6D7375）；右侧 `brandPill`：`tvBrandName` "Bellnote" 15sp bold textPrimary `#15181A` + `tvVersionTop` "v3.22.0" 10sp textSecondary 6dp；`brandHalo/brandGlyph` 默认 gone | 见左 | `topBar()` + `ic_menu.svg`（从原矢量转）；`Text('Bellnote')` 15 bold + `Text('v3.22.0')` 10 + 6 | 代码对齐 |
 | 快速一行 marginTop 10dp：`etQuick` weight1 高44dp、`bg_input_hero`（surface 白 + 1dp primary `#1F2321` 描边、圆角100、padding LR 16）、hint "记一条待办…"，15sp；`btnQuickGo` 42dp圆、marginStart 10、bg `#0E1110`、白 ic_send；`btnShotIcon` 46dp圆、marginStart 8、bg `#F1F5F4` 1dp `#E6EDEB` 描边、ic_screenshot | 见左 | `quickRow()`：TextInput h44/border1 PRIMARY/radius22/padding LR16/font15/placeholder "记一条待办…"/enterKey Go；发送圆 42 bg PRIMARY_DARK + ic_send（白）；截图圆 46 bg ICON_BG + 描边 + ic_screenshot；截图入口点击提示「该功能暂未适配」 | 代码对齐；快速解析已移植（未真机验） |
 | 两颗状态灯 marginTop 8dp：`healthChip`（dot_warn `#E8A33C` + "N 项可优化"/"状态正常" + 右箭头，11sp textSecondary，1dp cardStroke、圆角100、padding L9 T/B4 R7，8dp 圆点）；`statusChip` marginStart 7（dot_idle `#9AA5A0` + "推送未开"/"同步正常" 等，7dp 圆点） | 见左 | `chipsRow()` 里 `healthChip()`（"1 项可优化"，warn 点 8dp）与 `statusChip()`（"推送未开"，muted 点 7dp）；原版这俩进 HealthActivity / 同步状态，本版点击提示「该功能暂未适配」 | 外观代码对齐；底层状态未接（缺口） |
 | `emptyView`：文字 "暂无待办\n收到推送或手动添加后会出现在这里"，14sp secondary，居中，行距 4dp | 见左 | `homeList()` 空状态同文案/14/行高22/居中 | 代码对齐 |
@@ -46,10 +53,10 @@
 - 引导页 OnboardingActivity、隐私政策同意页、首次截图引擎选择弹窗、开屏动效、版本更新检查、通知/权限/日历/系统日历/提醒、OCR/截图识别/AI/ntfy/同步网络：未做。原版能看见的这些入口/状态未逐屏实现；未自造替代页面。
 - 首页两颗状态灯目前是原版未配置时的静态文案（「1 项可优化」/「推送未开」）；没有原版 HealthInspector / StatusLines 真实逻辑（缺口）。
 
-### 5) 设置页 —— `activity_settings.xml` + `SettingsActivity.kt`（3.21.9，本轮）
+### 5) 设置页 —— `activity_settings.xml` + `SettingsActivity.kt`（3.22.0，本轮）
 唯一蓝本：`app/src/main/res/layout/activity_settings.xml` 全 795 行、`SettingsActivity.kt`、`strings.xml` 被引用条目、`colors.xml`、`themes.xml` 的 Settings/Section/Hint/Form/Btn 样式、`bg_card*`/`bg_input`/`bg_button_tonal`/`bg_button_primary`/`bg_icon_circle`/`ic_chevron_right`/`ic_nav_check`/`ic_nav_help`。实现：`harmony/entry/src/main/ets/pages/SettingsPage.ets`（独立组件），`Index.ets` 只接抽屉/返回。**运行时基准优先于 XML 初值**：`SettingsActivity.onCreate → setupSections()` 把 8 组全部 `GONE`、箭头旋转 0（覆盖 XML 里 `groupEngine` 默认可见与 `arrowInput rotation=90` 的静态初值），每次打开都从全收起开始、不记展开态。默认勾选/选项值抄 `Prefs.kt` 首次安装默认值 + Kotlin 选中逻辑（只为还原原版默认外观；静态勾选不会随点按改变、不写盘）。
 
-| 原版控件（id） | 原版 3.21.9 样式/文案/默认态 | 本轮 Harmony 实现与状态 |
+| 原版控件（id） | 原版 3.22.0 样式/文案/默认态 | 本轮 Harmony 实现与状态 |
 |---|---|---|
 | 根 `settingsScroll` | ScrollView，背景 `bnWindowBg #F7F7F6`；内 LinearLayout 左右 20dp、上 8dp、下 28dp，单列竖排 | `SettingsPage.build()`：topBar 56 高 `#0E1110` + Scroll + Column padding L/R20 T8 B28；竖/横屏都保持原版单列（不套首页分栏） |
 | ActionBar | `Theme.NtfyCalendar` 深色底 `#0E1110`；白返回箭头、标题 `title_settings`「设置」20sp bold 白；返回 finish | 同规格 56 高顶栏、`←` + 「设置」20 bold 白；点箭头 `onBack` 回首页；系统返回键 `onIndex.onBackPress` 也回首页 |
@@ -110,7 +117,7 @@
 | 组 6 `spEndedStyle` | Spinner 默认 `endedStyle=wash` → 「整卡铺色」 | `spinnerRow('整卡铺色',0)`；点按提示 |
 | 组 6 `cbDayProgress` | CheckBox marginTop12「显示今天进度条」默认 `showDayProgress=true` 已勾 | `checkboxRow(...,true,false,12)` 仅默认外观；点按提示不切换，首页进度条逻辑未改 |
 | 组 7 `btnCheckUpdate` | BtnTonal marginTop10 `version_check_entry`「检查更新」 | 同；点按提示，不联网检查 |
-| 组 7 `tvVersionHint` | HintText marginTop6 `version_check_hint` 格式化 `UpdateChecker.currentVersionName`=3.21.9 →「当前版本 3.21.9。每次打开 App 会自动查一次；这里可以手动再查。」 | `hint(VERSION_HINT,6,0)` 同文案（版本号仍 3.21.9） |
+| 组 7 `tvVersionHint` | HintText marginTop6 `version_check_hint` 格式化 `UpdateChecker.currentVersionName`=3.22.0 →「当前版本 3.22.0。每次打开 App 会自动查一次；这里可以手动再查。」 | `hint(VERSION_HINT,6,0)` 同文案（版本号仍 3.22.0） |
 | 组 7 `btnAbout` | BtnTonal marginTop10 `about_entry`「关于 Bellnote」 | 同；点按提示，不跳关于页 |
 | 组 8 `btnFeedback` | BtnTonal marginTop10 `feedback_entry`「诊断与反馈」 | 同；点按提示，不打包/不写文件 |
 | 组 8 提示 | HintText marginTop6 `feedback_entry_hint`「版本、机型、设置和运行信息，自动打成一个包」 | 同文案 `hint(...,6,0)` |
@@ -142,7 +149,7 @@
 
 ## 三、当前验证状态（2026-12-17 真机实测，必须诚实）
 - **已装真机验证**：`hvigor assembleHap` BUILD SUCCESSFUL（`build_replica_final.log`）；Bellnote 独立 key `bellnoteDebug` + `debug.cer` + `debug.p7b` 签名 `verify-app success`；`hdc install -r` 成功；`aa start` 成功；`com.azure.bellnote` 在 MatePad 11.5（2456x1600 / 1600x2456，API26）运行。
-- **竖屏首页**：`evidence/50_portrait_home_clean.jpeg`、`evidence/31_portrait_home.jpeg`。菜单 / Bellnote v3.21.9 / 圆角输入 + 发送圆 + 截图圆 / 两颗状态灯 / 今天分组 + 进度线 / 原版卡片（时间列 16:00 + "60 分" + "还有 N 分钟"、竖分隔、标题）。与 Android 3.21.9 模拟器截图 `.testlab/shots/android15-20261217-151542.png`（空态/收起旧组）按控件与文案逐项核对；**未做像素级并排图**，不算像素 1:1 通过。
+- **竖屏首页**：`evidence/50_portrait_home_clean.jpeg`、`evidence/31_portrait_home.jpeg`。菜单 / Bellnote v3.22.0 / 圆角输入 + 发送圆 + 截图圆 / 两颗状态灯 / 今天分组 + 进度线 / 原版卡片（时间列 16:00 + "60 分" + "还有 N 分钟"、竖分隔、标题）。与 Android 3.22.0 模拟器截图 `.testlab/shots/android15-20261217-151542.png`（空态/收起旧组）按控件与文案逐项核对；**未做像素级并排图**，不算像素 1:1 通过。
 - **编辑页**：`evidence/32_portrait_edit_draft.jpeg`（竖屏单屏）、`evidence/33_landscape_edit_draft.jpeg`（横屏右栏，标题草稿"模电实验（草稿）"、删除按钮出现）、`evidence/34_portrait_edit_after_rot2.jpeg`、`evidence/35_landscape_after_rot3.jpeg`。表单卡片、时间大字、选日期/选时间、时长/重复、备注、保存到日历、删除这条待办均按 XML 复刻；深色 ActionBar 顶栏与白箭头/标题已还原。
 - **旋转**：页面内用**未提交的临时方向驱动**调系统 `window.setPreferredOrientation` 自动切换（不是 UI 控件）：从竖屏首页点条目 → 编辑页输入未保存草稿"（草稿）" → 13 秒/25 秒周期横竖切换共 3 次（1600x2456 ↔ 2456x1600），每次 dump 的标题文本均为"模电实验（草稿）"、编辑页/左右分栏状态保持、进程仍存活（pid 在）。最终已卸载临时驱动并重装**干净构建**（无 `__tmpOrientationHarness`、无窗口方向 API），在竖屏下截图 `evidence/50_portrait_home_clean.jpeg`、`51_portrait_drawer_clean.jpeg`。
 - **交叉验证发现并已修的问题**：① 卡片曾因 `height('100%')` 撑满整屏，改为 `linearGradient` 进度铺色后恢复原版卡片高度（20:1 截图证据修复前已弃用、当前 31–35/50）；② 竖屏曾被误判为宽屏双栏（当初只按 width≥720vp），现 `isWide = widthVp>=720 && widthVp>heightVp`，竖屏是 Android 原版单屏；③ 横屏从「居中手机单列」改为左右分列：左=原版首页、右=原版编辑表单常驻，中间 1vp `#D2DBD7` 分界线，选中卡片 2vp PRIMARY 描边，点列表条目填充右栏，返回箭头把右栏重置为空白新建；④ 占位页已删、用户可见文案无「鸿蒙/原生版/平板版」。
@@ -154,10 +161,22 @@
   - **真机点按通过（结构/文案）**：抽屉点「设置」进入（`evidence/61_drawer_settings_entry.jpeg`）→ 8 组全部收起、顺序/标题/问号/底部「保存」正确（`78_final_clean_settings_initial.jpeg`、`62_settings_initial_collapsed.jpeg`）；点「识别方式」长组展开，眼睛/卡片/勾选/提示如原版默认（`63_settings_engine_expanded.jpeg`）→ 再点标题收起（`63b_settings_first_collapsed_again.jpeg`）；再展开「识别方式」+「输入渠道」（`68_settings_engine_input_expanded.jpeg`）；在展开状态多点滑动到页面底部，底部「保存」可见（`64_settings_bottom_save.jpeg`）；在「识别方式」展开后点「日历与同步」触发 `bringIntoView`，日历标题自动滚到顶部附近（`67_settings_calendar_bring_to_top.jpeg`，因内容到底被 clamp，标题距内容顶约 8vp+内容余量）；展开「诊断与帮助」长组（`65_settings_diagnostics_autoscroll.jpeg`，滚到尽量靠上/底部 clamp）；点已勾的「允许用 AI 识别」→ 出现「该功能暂未适配」toast（`69_settings_unavailable_toast.jpeg`），2.4s 后仍为原勾选、没有变化（`69b_settings_switch_unchanged_after_toast.jpeg`）；点「其他入口」问号 → 原版标题/正文/「知道了」弹窗（`70_settings_help_entry_dialog.jpeg`）→ 点「知道了」关闭（`71_settings_help_dialog_closed.jpeg`）；点底部「保存」→ 出现「该功能暂未适配」toast（`72_settings_save_unavailable_toast.jpeg`），等待后仍停留本页、滚动/展开不丢（`72b_settings_after_save_still_page.jpeg`）；点左返回箭头回首页（`66_settings_back_home.jpeg`、`79_final_clean_back_home.jpeg`）；再次进入设置恢复 8 组全收起（`62b_settings_reenter_all_collapsed.jpeg`、`78_final_clean_settings_initial.jpeg`）。
   - **旋转**：用**未提交的临时方向驱动** `__tmpOrientationHarness`（`EntryAbility` 里 10s 定时 `setPreferredOrientation(LANDSCAPE/PORTRAIT)`，不是 UI 控件）验证：设置页「识别方式+输入渠道」已展开并滚到较下方时，1600x2456 ↔ 2456x1600 连续切换（`73_rotation_before_portrait.jpeg` 为临时包横屏时的设置页；`74_rotation_after1.jpeg` 竖屏；`75_rotation_after2.jpeg` 横屏；`76_rotation_after3.jpeg` 竖屏）；页面、两组展开态、滚动位置保持，进程 pid 42548 跨多次旋转存活、无崩溃、无重叠。**随后已删掉临时驱动源码（grep 0）、重建干净包、签名/安装/启动，等 12s 仍保持竖屏**（`77_final_clean_home_portrait.jpeg`），重新进设置（`78`）并返回首页（`79`）；最终设备停在干净包首页，无临时方向驱动。
   - **只写代码未逐个真机点按**：另 3 个帮助弹窗（对账/备份/系统权限，走同一个 `showHelp` 的独立文案分支）、其余未适配按钮/选择器/只读输入框（走同一个 `notAvailable`）没有逐个点按，不能算逐控件真机通过；仅对上面列出的 AI 开关、保存按钮和「其他入口」帮助做了真机点击证据。
-  - **未做/差异**：未做 Android 3.21.9 同尺寸并排图像与像素量测，不能写像素 1:1 通过；帮助弹窗由 ArkUI `AlertDialog` 呈现（正文居中、按钮蓝色，原版 AppCompat 正文左对齐），样式未对齐；勾选框/选择器/只读输入框是 ArkUI 复刻的静态外观，行高/字体与平台原生控件细节未量测；所有底层能力未接、保存不生效。
+  - **未做/差异**：未做 Android 3.22.0 同尺寸并排图像与像素量测，不能写像素 1:1 通过；帮助弹窗由 ArkUI `AlertDialog` 呈现（正文居中、按钮蓝色，原版 AppCompat 正文左对齐），样式未对齐；勾选框/选择器/只读输入框是 ArkUI 复刻的静态外观，行高/字体与平台原生控件细节未量测；所有底层能力未接、保存不生效。
 - **仍是大量未完成**：设置页仅首轮外观与安全本地交互；全部日程/对账/同步/冲突/体检/关于/隐私/引导/导入导出/配置码/模型/ntfy 等页面未做；状态灯是原版静态默认文案；OCR/AI/ntfy/系统日历/提醒/同步/云更新未做；抽屉其余 6 个入口仍提示「该功能暂未适配」；未做与 Android 截图逐像素并排量测；未对「编辑已有保存/删除/长按」真机验证。**不能称全量 1:1 完成；可对照的首轮实现为首页/抽屉/编辑/快速记/宽屏双栏 + 设置页（结构/文案已对照，细节未量测）。**
 
-## 四、下一步
-1. 对照 `evidence/31`、`50`、`32`、`33` 与 Android 3.21.9 截图并排检查偏差（间距/字号/阴影/日期按钮圆角/Select 外观），做量测返工。
+## 四、3.22.0 基线 + 系统日历数据底座（2026-12-17 17:20 真机，本轮）
+- **已改**：harmony 版本号到 v3.22.0（首页 `APP_VERSION_LABEL`、设置版本提示、`AppScope/app.json5` versionName 3.22.0 / versionCode 32200）；新增 `harmony/API_PROBE.md`（SDK d.ts 实际接口结论）；新增 `entry/src/main/ets/data/CalendarStore.ets`：用 `calendarManager.getCalendarManager(ctx).getCalendar()` 取本应用默认日历 → `getEvents()`（**不带 key 参数**：带 key 参数实测 `getEvents error={"code":401}`）→ 按 description 里的 `[bellnote]` 标记筛本应用待办 → 映射 title/start/endTime→duration/description→note/recurrenceRule→repeat；新建 `addEvent`、改 `updateEvent`、删 `deleteEvent`；事件带上 `reminderTime`（来自 Preferences `remindMinutes`，默认 1440,60）。`module.json5` 声明 READ_CALENDAR/WRITE_CALENDAR（user_grant，运行时 `requestPermissionsFromUser`）与 PUBLISH_AGENT_REMINDER（system_grant）。`Index.ets` 的读/新建/改已有/删（含长按确认）全部改走系统日历；旧 Preferences `todos` 会一次性搬进系统日历（本轮启动时没有旧数据可搬，迁移路径未真机验）。
+- **真机已验（MatePad 11.5 API26，hilog tag BellnoteCal + 截图 harmony/evidence/80–94）**：首次进首页弹「允许 Bellnote 读取和修改此应用的日程?」→ 点允许后空列表（80→81）；标题「日历自测-数据底座」→「保存到日历」→首页出现「今天 18:00 60 分」（82→83；hilog `addEvent id=273`；重启/重装后 `getEvents count=1`、`event id=273 title=日历自测-数据底座 desc=— 由 Bellnote 创建 [bellnote]`）；点卡片→编辑页回填（84）→再保存→`updateEvent id=273`、`getEvents count=1`（没有多出重复，85）；编辑页「删除这条待办」→确认弹窗（86）→点删除→`deleteEvent id=273`、`getEvents count=0`、首页空态（87）；快速记一条「明天17:17 提醒自测」→编辑页标题「提醒自测」/时间 2026-12-18 17:17 →保存 → `addEvent id=274`（88→89）。最终把测试事件 274/275 都删掉：`deleteEvent id=274`→`count=1`→`deleteEvent id=275`→`getEvents count=0`，首页空态、右栏回到空白「新建待办」18:00（94）；**测试日历事件已清光**。
+- **提醒没通（阻塞，如实写）**：第一轮用日历事件的 `reminderTime=[1440,60]` 建事件 274，到点（17:17:00）系统日志 `ANS_REMINDER: Not allow to notify[com.huawei.hmos.calendar]`，到点截图 90 没有任何通知 → 提醒已生成，但**系统日历 App 的通知权限被系统关了**。改试官方 `reminderAgentManager.publishReminder`（代理提醒）：`validReminders count=0` 仍报 `1700002 The number of reminders exceeds the limit`（华为文档：普通应用须先在 AppGallery Connect 申请「代理提醒」开放能力权益，否则上限按 0 算；见 API_PROBE.md）。最终代码按 Android 原版模型写日历事件 `reminderTime`（不调用 reminderAgentManager；`scheduleEventReminders()` 代码留着，等权益批了再接线）。**即：现在日历事件里带「双提醒」设置，但测试机到点没有弹通知。** 两条路：① 平板系统设置里给「日历」App 打开通知（系统日历的提醒才会弹）；② AGC 给 Bellnote 申请「代理提醒」开放能力（批了才可用自己应用的提醒）。**等本人拍板/操作。**
+- **未做/未验**：权限点「不允许」后的空态与提示（代码有，未真机点）；重复规则写入/提醒（每天/每周/每月/每年枚举已写，未真机验）；全天/参会人/多日历选择（Harmony `getAllCalendars()` **只能拿本应用默认/自建日历**，读不了 Android 那种全部系统日历）；杀进程重启未单独验（重装后读到事件已验）；旧 Preferences 迁移未遇数据；**设置页保存/真实设置持久化未做**；独立审查：**未审查**（派的 harmony-data 执行器因账号额度失败、无改动；本轮是总管自测）。
+- **产物**：`harmony/API_PROBE.md`、`harmony/evidence/80–94`、`harmony/build_data_final.log`（`BUILD SUCCESSFUL`）；未签名 366,968 B sha256 `546714D0…`、签名 403,130 B sha256 `FF3A8C12…`、`verify-app success`、`install bundle successfully`；装完停干净首页（94）。**本轮远未全量 1:1。**
+
+## 五、下一步
+1. **需要本人拍板/操作**：提醒走 ① 打开系统「日历」通知，还是 ② 去 AGC 申请「代理提醒」权益。
+2. 下一屏：设置页「保存」真正落 Preferences + 按 Android Prefs.kt 默认值/键位接线所有开关/选择器/只读输入；做到真存、重开仍在、拒绝路径不写。
+3. 然后依次做全部日程 → 对账 → 同步/冲突页 → 体检/关于/隐私/引导/诊断 → OCR/AI → 截屏提醒；不能接的保留原版入口并提示「该功能暂未适配」。
+4. 最后与 Android 3.22.0 同尺寸截图并排量测、旧路径回归（长按删除、空标题、旋转等）并补独立审查。
+
+1. 对照 `evidence/31`、`50`、`32`、`33` 与 Android 3.22.0 截图并排检查偏差（间距/字号/阴影/日期按钮圆角/Select 外观），做量测返工。
 2. 真机补验：编辑已有待办保存、删除这条待办确认、长按卡片删除确认、空标题/无时间校验 toast、进程重启数据保留、横竖多轮旋转后滚动位置/选中项。
 3. 然后依次做设置 → 全部日程 → 对账 → 同步/冲突页及其它原版页面与功能（不能接的保留原版入口/文案并提示或列缺口）；补对应截图与代码 commit。

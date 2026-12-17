@@ -1,5 +1,5 @@
 /**
- * 首页「一句话记一条」本地解析：Android 3.21.9 parser/QuickParse.kt 的 ArkTS 移植。
+ * 首页「一句话记一条」本地解析：Android 3.22.0 parser/QuickParse.kt 的 ArkTS 移植。
  * 认时间不调模型/不联网；认不出返回 null，调用方把原文当标题并打开编辑页让人确认。
  */
 import { PARSED_DEFAULT_DURATION_MINUTES } from '../model/TodoModel';

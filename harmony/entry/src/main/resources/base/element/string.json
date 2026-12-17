@@ -11,6 +11,10 @@
     {
       "name": "EntryAbility_label",
       "value": "Bellnote"
+    },
+    {
+      "name": "perm_calendar_reason",
+      "value": "用于读写待办所在的系统日历并设置提醒"
     }
   ]
 }

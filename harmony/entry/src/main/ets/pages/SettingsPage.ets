@@ -1,6 +1,6 @@
 import { uiState } from '../model/UiState';
 
-// Android 3.21.9 values/colors.xml + themes.xml（默认 Ink 浅色主题）
+// Android 3.22.0 values/colors.xml + themes.xml（默认 Ink 浅色主题）
 const WINDOW_BG = '#F7F7F6';
 const SURFACE = '#FFFFFF';
 const CARD_STROKE = '#E6EDEB';
@@ -13,11 +13,11 @@ const ON_PRIMARY = '#FFFFFF';
 const ACCENT = '#9A7B2E';
 
 const SYNC_OFF_SUMMARY = '未开启（默认关闭）。只同步 Bellnote 自己的待办账本；开启时可选「仅 Bellnote」或「系统日历全部待办」（可写日历、今天起未结束；含参会人的只读副本不回写）。不同步日历账号、设置、AI Key、ntfy 收件设置和日志。';
-const VERSION_HINT = '当前版本 3.21.9。每次打开 App 会自动查一次；这里可以手动再查。';
+const VERSION_HINT = '当前版本 3.22.0。每次打开 App 会自动查一次；这里可以手动再查。';
 const VERBOSE_HINT_OFF = '默认关闭。打开后会记录消息标题、正文和请求 URL，只存本机应用私有目录，24 小时后自动清除；关掉开关立即删除。';
 
 /**
- * Android 3.21.9「设置」页（activity_settings.xml + SettingsActivity.kt）。
+ * Android 3.22.0「设置」页（activity_settings.xml + SettingsActivity.kt）。
  * 8 个分组每次打开都从全收起开始（Kotlin setupSections 的运行时初值，覆盖 XML 里 groupEngine 可见、arrowInput rotation=90 的静态初值）。
  * 本轮只接：标题展开/收起、箭头旋转、展开后滚动定位、页面滚动、返回、4 个原版帮助弹窗。
  * 其它控件保留原版外观/顺序/文案，点击统一提示「该功能暂未适配」，不写入任何设置。
