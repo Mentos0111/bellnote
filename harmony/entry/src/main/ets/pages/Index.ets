@@ -2233,6 +2233,12 @@ struct Index {
           onRecognized: (spec: AiTodoSpec) => {
             this.editReturnScreen = '';
             this.openEditNew(spec.title, spec.startMillis, spec.durationMinutes, spec.repeatIndex, spec.note);
+          },
+          onBatchSaved: (written: number, failed: number) => {
+            // 批量写入成功后回首页并重读日历/账本，让刚写入的多条马上出现
+            this.screen = 'home';
+            this.stashUi();
+            this.loadTodos();
           }
         })
       } else if (this.screen === 'voice') {

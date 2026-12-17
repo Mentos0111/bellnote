@@ -1,7 +1,9 @@
 import { common } from '@kit.AbilityKit';
 import { picker } from '@kit.CoreFileKit';
 import { T } from '../theme/Theme';
-import { fullTime } from '../model/TodoModel';
+import { fullTime, REPEAT_LABELS, TodoItem } from '../model/TodoModel';
+import { ensureCalendarAccess, loadCalendarTodos } from '../data/CalendarStore';
+import { addTodoWithLedger, recoverPendingTodoOps } from '../data/TodoOps';
 import {
   openAiPrefs, readAiAllowed, readAiImageEnabled, readCloudModelEnabled, readCloudBaseUrl, readApiKey,
   readCloudModel, readLocalModelEnabled
@@ -11,6 +13,21 @@ import {
 } from '../ai/TodoAiExtractor';
 import { recognizeLocalOcr, loadJpegBase64 } from '../ai/LocalOcr';
 import { parseScreenText, fallbackScreenSpec } from '../parser/ScreenTextParser';
+
+/** 批量预览的一行（Android showBatchDialog 的 labels + checked）。 */
+class BatchItem {
+  spec: AiTodoSpec = new AiTodoSpec('', 0, 15, 0, '');
+  label: string = '';
+  checked: boolean = true;
+  duplicate: boolean = false;
+
+  constructor(spec: AiTodoSpec, label: string, checked: boolean, duplicate: boolean) {
+    this.spec = spec;
+    this.label = label;
+    this.checked = checked;
+    this.duplicate = duplicate;
+  }
+}
 
 /**
  * 截图识别待办页（Android 3.22.0 ImportActivity + activity_import.xml 的最小垂直切片）。
@@ -24,12 +41,16 @@ export struct RecognizePage {
   @State status: string = '';
   @State busy: boolean = false;
   @State ocrText: string = '';
+  @State batchItems: BatchItem[] = [];
+  @State batchBusy: boolean = false;
   /** 抽屉「拍照识别」从系统相机返回后带进来的图片（对齐 ImportActivity 的 incoming intent + auto=true）。 */
   initialUri: string = '';
   autoRecognize: boolean = false;
   onBack: () => void = () => {
   };
   onRecognized: (spec: AiTodoSpec) => void = () => {
+  };
+  onBatchSaved: (written: number, failed: number) => void = () => {
   };
   private scroll: Scroller = new Scroller();
 
@@ -80,14 +101,207 @@ export struct RecognizePage {
     }, 320);
   }
 
-  private finishWithSpec(spec: AiTodoSpec, count: number, hint: string): void {
+  private pad2(n: number): string {
+    return n < 10 ? '0' + n.toString() : n.toString();
+  }
+
+  /** 对齐 Android TimeFormat.monthDay 的 "MM-dd HH:mm"。 */
+  private monthDayClock(millis: number): string {
+    const d = new Date(millis);
+    return this.pad2(d.getMonth() + 1) + '-' + this.pad2(d.getDate()) + ' ' +
+      this.pad2(d.getHours()) + ':' + this.pad2(d.getMinutes());
+  }
+
+  private finishWithSpec(spec: AiTodoSpec, hint: string): void {
     this.busy = false;
+    this.batchItems = [];
     this.status = '识别完成：' + spec.title + ' / ' + fullTime(spec.startMillis) +
       '\n请在编辑页确认后再保存' + (hint.length > 0 ? '\n' + hint : '');
-    if (count > 1) {
-      this.toast('AI 认出 ' + count + ' 条，先填了第一条；其余的在首页分开记');
-    }
     this.onRecognized(spec);
+  }
+
+  /** 多条结果：对齐 ImportActivity.confirmBatch/showBatchDialog 的预览+勾选（先查日历里同标题同开始时间的「已在日历里」，默认不勾）。 */
+  private async handleSpecs(specs: AiTodoSpec[], hint: string): Promise<void> {
+    this.busy = false;
+    if (specs.length === 1) {
+      this.finishWithSpec(specs[0], hint);
+      return;
+    }
+    if (specs.length === 0) {
+      return;
+    }
+    // 先跟日历里已有的比一遍：同标题同开始时间 → 标「（已在日历里）」并默认不勾（读失败按 Android catch 当不重复）
+    let existing: TodoItem[] = [];
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const loaded = await loadCalendarTodos(ctx);
+      if (loaded.ok) {
+        existing = loaded.items;
+      }
+    } catch (e) {
+      existing = [];
+    }
+    const items: BatchItem[] = [];
+    let allDuplicate = true;
+    for (let i = 0; i < specs.length; i++) {
+      const s = specs[i];
+      let duplicate = false;
+      for (let j = 0; j < existing.length; j++) {
+        if (existing[j].title === s.title && existing[j].startMillis === s.startMillis) {
+          duplicate = true;
+          break;
+        }
+      }
+      const suffix = duplicate ? '（已在日历里）' : '';
+      const label = s.title + '｜' + this.monthDayClock(s.startMillis) + ' · ' +
+        s.durationMinutes + ' 分钟' + suffix;
+      items.push(new BatchItem(s, label, !duplicate, duplicate));
+      if (!duplicate) {
+        allDuplicate = false;
+      }
+    }
+    if (allDuplicate) {
+      this.status = '这几条日历里都有了，没有重复写入';
+      this.toast('这几条日历里都有了');
+      return;
+    }
+    this.batchItems = items;
+    this.status = '识别完成：' + specs.length + ' 条待办，勾选后写入';
+  }
+
+  private toggleBatch(index: number): void {
+    if (index < 0 || index >= this.batchItems.length) {
+      return;
+    }
+    const next = this.batchItems.slice();
+    next[index].checked = !next[index].checked;
+    this.batchItems = next;
+  }
+
+  private allBatchChecked(): boolean {
+    if (this.batchItems.length === 0) {
+      return false;
+    }
+    for (let i = 0; i < this.batchItems.length; i++) {
+      if (!this.batchItems[i].checked) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** 需求里的「可全选」：一键全选 / 取消全选（Android 是初始全勾，没有单独按钮）。 */
+  private toggleAllBatch(): void {
+    const target = !this.allBatchChecked();
+    const next = this.batchItems.slice();
+    for (let i = 0; i < next.length; i++) {
+      next[i].checked = target;
+    }
+    this.batchItems = next;
+  }
+
+  private firstOnly(): void {
+    if (this.batchItems.length === 0) {
+      return;
+    }
+    const first = this.batchItems[0].spec;
+    this.batchItems = [];
+    this.status = '识别完成：' + first.title + ' / ' + fullTime(first.startMillis) +
+      '\n请在编辑页确认后再保存';
+    this.onRecognized(first);
+  }
+
+  private cancelBatch(): void {
+    this.batchItems = [];
+    this.status = '已取消批量写入';
+  }
+
+  private describeOpError(error: string, calendarWritten: boolean): string {
+    if (error === 'conflict-pending') {
+      return '有同步冲突还没选';
+    }
+    if (error === 'sync-state-unreadable') {
+      return '同步状态读不出来';
+    }
+    if (calendarWritten) {
+      return '日历已写入但本地清单没记上';
+    }
+    if (error === 'calendar') {
+      return '写日历失败';
+    }
+    if (error === 'pending') {
+      return '本地清单写入中断';
+    }
+    return error.length > 0 ? error : '写入失败';
+  }
+
+  /**
+   * 对齐 ImportActivity.saveAll：逐条经 TodoOps.addTodoWithLedger（先 pending → 写日历 → 记账本 → 清 pending，
+   * 出错保留 pending 待恢复）→ 只数 ok 的；失败条数+原因如实报，不把失败说成成功。
+   */
+  private async saveBatch(): Promise<void> {
+    if (this.batchBusy) {
+      return;
+    }
+    const picked: AiTodoSpec[] = [];
+    for (let i = 0; i < this.batchItems.length; i++) {
+      if (this.batchItems[i].checked) {
+        picked.push(this.batchItems[i].spec);
+      }
+    }
+    if (picked.length === 0) {
+      this.toast('一条都没选，没有写入');
+      return;
+    }
+    this.batchBusy = true;
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const granted = await ensureCalendarAccess(ctx);
+      if (!granted) {
+        this.toast('先给日历权限才能写入');
+        return;
+      }
+      const rec = await recoverPendingTodoOps(ctx);
+      if (!rec.ok || rec.remaining > 0) {
+        this.toast('上次的修改还没收尾，稍后再试');
+        return;
+      }
+      let done = 0;
+      let failed = 0;
+      const reasons: string[] = [];
+      for (let i = 0; i < picked.length; i++) {
+        const s = picked[i];
+        const item = new TodoItem('', s.title, s.startMillis, s.durationMinutes, s.note,
+          REPEAT_LABELS[s.repeatIndex] ?? '不重复');
+        const r = await addTodoWithLedger(ctx, item, '', 'shot', 0);
+        if (r.ok) {
+          done++;
+        } else {
+          failed++;
+          const why = this.describeOpError(r.error, r.calendarWritten);
+          if (reasons.indexOf(why) < 0) {
+            reasons.push(why);
+          }
+        }
+      }
+      const total = picked.length;
+      const reasonText = reasons.join('；');
+      const summary = failed > 0
+        ? '已写入 ' + done + ' / ' + total + ' 条（' + failed + ' 条没保存：' + reasonText + '）'
+        : '已写入 ' + done + ' / ' + total + ' 条';
+      this.toast(summary);
+      if (done > 0) {
+        this.status = failed > 0
+          ? '已写入 ' + done + ' 条；' + failed + ' 条没保存（' + reasonText + '）'
+          : '已写入 ' + done + ' 条，可在主页查看、点开修改或长按删除';
+        this.batchItems = [];
+        this.onBatchSaved(done, failed);
+      } else {
+        this.status = '写入失败：' + reasonText;
+      }
+    } finally {
+      this.batchBusy = false;
+    }
   }
 
   /** 对齐 ImportActivity.recognize 的最小链路：云端视觉（如可用）→ 本机 OCR → 本地规则解析。 */
@@ -128,7 +342,7 @@ export struct RecognizePage {
             if (out.error.length > 0) {
               hint = out.error + '\n' + hint;
             }
-            this.finishWithSpec(out.specs[0], out.specs.length, hint);
+            await this.handleSpecs(out.specs, hint);
             return;
           }
           notes.push('云端：' + (out.error.length > 0 ? out.error : '没有结果'));
@@ -159,17 +373,20 @@ export struct RecognizePage {
             hint = notes.join('；') + '\n' + hint;
           }
           hint = hint + '\n（本地 OCR，' + ocr.millis + 'ms）';
-          this.finishWithSpec(spec, 1, hint);
+          this.finishWithSpec(spec, hint);
           this.toast('本地没认出时间，先按明天 9:00 填，点进去改');
           return;
         }
       }
       if (specs.length > 0) {
-        const s = specs[0];
-        const spec = new AiTodoSpec(s.title, s.startMillis, s.durationMinutes, 0, s.note);
+        const aiSpecs: AiTodoSpec[] = [];
+        for (let i = 0; i < specs.length; i++) {
+          const s = specs[i];
+          aiSpecs.push(new AiTodoSpec(s.title, s.startMillis, s.durationMinutes, 0, s.note));
+        }
         let hint = notes.length > 0 ? notes.join('；') + '\n' : '';
         hint = hint + '（本地 OCR，' + ocr.millis + 'ms）';
-        this.finishWithSpec(spec, 1, hint);
+        await this.handleSpecs(aiSpecs, hint);
         return;
       }
       notes.push('本地：没认出待办');
@@ -225,7 +442,8 @@ export struct RecognizePage {
       .onClick(action)
   }
 
-  build() {
+  @Builder
+  mainContent() {
     Column() {
       this.topBar()
       Scroll(this.scroll) {
@@ -288,6 +506,148 @@ export struct RecognizePage {
       .layoutWeight(1)
       .scrollBar(BarState.Auto)
       .align(Alignment.Top)
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(T.windowBg)
+  }
+
+  /** 多条结果预览弹层：标题/逐条勾选（已在日历里默认不勾）/全选/只看第一条/取消/写入选中。 */
+  @Builder
+  batchOverlay() {
+    Stack() {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#66000000')
+
+      Column() {
+        Text('识别到 ' + this.batchItems.length + ' 条待办')
+          .width('100%')
+          .fontSize(20)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(T.textPrimary)
+          .textAlign(TextAlign.Center)
+          .margin({ top: 4, bottom: 10 })
+
+        Scroll() {
+          Column() {
+            ForEach(this.batchItems, (item: BatchItem, index: number) => {
+              Row() {
+                Stack() {
+                  if (item.checked) {
+                    Row()
+                      .width(20)
+                      .height(20)
+                      .borderRadius(3)
+                      .backgroundColor(T.accent)
+                    Image($r('app.media.ic_check_white'))
+                      .width(16)
+                      .height(16)
+                  } else {
+                    Row()
+                      .width(20)
+                      .height(20)
+                      .borderRadius(3)
+                      .border({ width: 2, color: T.textSecondary })
+                  }
+                }
+                .width(20)
+                .height(20)
+
+                Text(item.label)
+                  .layoutWeight(1)
+                  .fontSize(14)
+                  .lineHeight(21)
+                  .fontColor(item.duplicate ? T.textSecondary : T.textPrimary)
+                  .margin({ left: 12 })
+              }
+              .width('100%')
+              .constraintSize({ minHeight: 44 })
+              .padding({ top: 6, bottom: 6 })
+              .alignItems(VerticalAlign.Center)
+              .onClick(() => {
+                this.toggleBatch(index);
+              })
+            }, (item: BatchItem, index: number) => index.toString() + '-' +
+              (item.checked ? '1' : '0') + '-' + (item.duplicate ? 'd' : 'n'))
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+        }
+        .width('100%')
+        .constraintSize({ maxHeight: 360 })
+        .scrollBar(BarState.Auto)
+
+        Row() {
+          Text(this.allBatchChecked() ? '取消全选' : '全选')
+            .fontSize(14)
+            .fontColor(T.primary)
+            .padding({ top: 10, bottom: 10, right: 14 })
+            .onClick(() => {
+              this.toggleAllBatch();
+            })
+          Blank()
+          Text('只看第一条')
+            .fontSize(14)
+            .fontColor(T.primary)
+            .padding({ top: 10, bottom: 10, left: 14 })
+            .onClick(() => {
+              this.firstOnly();
+            })
+        }
+        .width('100%')
+        .margin({ top: 4 })
+
+        Row({ space: 12 }) {
+          Button('取消', { type: ButtonType.Normal })
+            .layoutWeight(1)
+            .height(44)
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(T.primary)
+            .backgroundColor(T.surface)
+            .borderRadius(16)
+            .border({ width: 1, color: T.cardStroke })
+            .onClick(() => {
+              this.cancelBatch();
+            })
+
+          Button(this.batchBusy ? '写入中…' : '写入选中', { type: ButtonType.Normal })
+            .layoutWeight(1)
+            .height(44)
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(T.onPrimary)
+            .backgroundColor(T.primary)
+            .borderRadius(16)
+            .opacity(this.batchBusy ? 0.55 : 1)
+            .onClick(() => {
+              this.saveBatch();
+            })
+        }
+        .width('100%')
+        .margin({ top: 8 })
+      }
+      .width('88%')
+      .constraintSize({ maxWidth: 680 })
+      .backgroundColor(T.card)
+      .borderRadius(20)
+      .border({ width: 1, color: T.cardEdge })
+      .padding({ left: 20, right: 20, top: 20, bottom: 16 })
+      .alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .height('100%')
+    .alignContent(Alignment.Center)
+  }
+
+  build() {
+    Stack() {
+      this.mainContent()
+      if (this.batchItems.length > 0) {
+        this.batchOverlay()
+      }
     }
     .width('100%')
     .height('100%')
