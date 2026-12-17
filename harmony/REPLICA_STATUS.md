@@ -188,6 +188,12 @@
 - **真机回归（evidence 102–104，hilog BellnoteCal）**：新建「明天19:00 回归测试」选每天→`addEvent id=278`→`freq=3`；杀进程重启仍 `freq=3`（102 列表 15 分 · 每天）；改不重复保存→`recreated event new=279 for old=278`→`deleted old repeating event id=278`→`getEvents count=1`、`event id=279 freq=-1`（103 列表无「每天」后缀）→删 279→`getEvents count=0`（104 干净首页）。
 - **仍未验**：三轮失败注入（add 失败/delete 旧失败/核对读失败）没有真机或单测；迁移 identifier 路径没有旧数据可走（未真机验）；权限拒绝、每周/每月/每年、全天/参会人/多日历、提醒投递仍未验。**等第三轮复核**。
 
+## 五-C、第三轮复核与返工（2026-12-17 17:35，commit `0391f35`）
+- 复核 `7daf183`：**仍有 1 阻塞**——「先 add 新、后 delete 旧」在 add 成功后、delete 前进程被杀（或 delete 旧失败且回滚删新也失败）会留下两条同样带 `[bellnote]` 的待办（一份旧重复 + 一份新不重复），首页出现重复条目。
+- `0391f35`：改「清重复而重建」为**先落盘 pending**（Preferences `pendingReplace`：`{oldId, newIdentifier}`，savePending 成功才继续）→ add 新事件（带专属 `identifier`）→ delete 旧事件。delete 报错时重读核对旧是否还在（已不在→清 pending 成功；还在/读不清→保留 pending）。`loadCalendarTodos` 开头先 `reconcilePending`：新旧都在→删旧；新不在→保留旧原样并清 pending；旧不在→清 pending。新事件不改名不见；下次载入/启动会对账收尾。`identifier` 也是迁移幂等的认领键。
+- **真机回归（evidence 105–106）**：新建「明天20:00 待办替换」选每天→`addEvent id=280` freq=3 → 杀进程重启 freq=3 → 改不重复 → `recreated event new=281 for old=280` → `deleted old repeating event id=280` → `getEvents count=1` `id=281 freq=-1`（105）→ 删 281 → `getEvents count=0`（106 干净首页）。
+- **仍未验**：崩溃/失败注⼊（add 后杀进程、delete 抛错、pending 恢复）没有真机或单测（只有代码与持久化设计）；真实旧 Preferences 的 identifier 迁移路径未走；权限拒绝、每周/每月/每年、全天/参会人/多日历、提醒投递未验。**第四轮复核结论：无阻塞（审查员 harmony-data-review 对 0391f35）。**
+
 ## 六、下一步
 1. **需要本人拍板/操作**：提醒走 ① 打开系统「日历」通知，还是 ② 去 AGC 申请「代理提醒」权益。
 2. 下一屏：设置页「保存」真正落 Preferences + 按 Android Prefs.kt 默认值/键位接线所有开关/选择器/只读输入；做到真存、重开仍在、拒绝路径不写。
