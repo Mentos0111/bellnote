@@ -21,6 +21,8 @@ import { HealthPage } from './HealthPage';
 import { ReconcilePage } from './ReconcilePage';
 import { SyncPage } from './SyncPage';
 import { SyncConflictPage } from './SyncConflictPage';
+import { CloudModelPage } from './CloudModelPage';
+import { LocalModelPage } from './LocalModelPage';
 import { requestAutoSync, setAutoSyncContext } from '../sync/SyncAuto';
 import {
   addTodoWithLedger, deleteTodoWithLedger, recoverPendingTodoOps, updateTodoWithLedger
@@ -1008,6 +1010,11 @@ struct Index {
       this.stashUi();
       return true;
     }
+    if (this.screen === 'cloudModel' || this.screen === 'localModel') {
+      this.screen = 'settings';
+      this.stashUi();
+      return true;
+    }
     if (this.screen === 'sync') {
       this.screen = 'settings';
       this.stashUi();
@@ -1927,6 +1934,28 @@ struct Index {
           },
           onOpenSync: () => {
             this.screen = 'sync';
+            this.stashUi();
+          },
+          onOpenCloudModel: () => {
+            this.screen = 'cloudModel';
+            this.stashUi();
+          },
+          onOpenLocalModel: () => {
+            this.screen = 'localModel';
+            this.stashUi();
+          }
+        })
+      } else if (this.screen === 'cloudModel') {
+        CloudModelPage({
+          onBack: () => {
+            this.screen = 'settings';
+            this.stashUi();
+          }
+        })
+      } else if (this.screen === 'localModel') {
+        LocalModelPage({
+          onBack: () => {
+            this.screen = 'settings';
             this.stashUi();
           }
         })

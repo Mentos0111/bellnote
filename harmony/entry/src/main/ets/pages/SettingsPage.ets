@@ -7,6 +7,10 @@ import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { http } from '@kit.NetworkKit';
 import { syncSummaryText } from '../sync/SyncEngine';
+import {
+  readAiAllowed, readAiTextEnabled, readAiImageEnabled, readCloudModelEnabled, readApiKey,
+  readCloudModel, readLocalModelEnabled, readLocalModelId, localModelById, isLocalModelReady
+} from '../model/AiSettings';
 
 // Android 3.22.0 values/colors.xml + themes.xml（默认 Ink 浅色主题）
 
@@ -62,6 +66,16 @@ export struct SettingsPage {
   @State themeMode: string = 'system';
   @State themePalette: string = 'ink';
   @State syncSummary: string = SYNC_OFF_SUMMARY;
+  // 识别方式（Android Prefs 同名键，默认值照 Prefs.kt）
+  @State aiAllowed: boolean = true;
+  @State aiText: boolean = false;
+  @State aiImage: boolean = true;
+  @State cloudOn: boolean = true;
+  @State hasCloudKey: boolean = false;
+  @State cloudModelName: string = 'deepseek-flash';
+  @State localOn: boolean = false;
+  @State localReady: boolean = false;
+  @State localShort: string = 'Gemma 1B';
   onBack: () => void = () => {
   };
   onOpenAbout: () => void = () => {
@@ -75,6 +89,10 @@ export struct SettingsPage {
   onOpenOnboarding: () => void = () => {
   };
   onOpenSync: () => void = () => {
+  };
+  onOpenCloudModel: () => void = () => {
+  };
+  onOpenLocalModel: () => void = () => {
   };
   private scroller: Scroller = new Scroller();
   private savingSettings: boolean = false;
@@ -111,8 +129,99 @@ export struct SettingsPage {
       this.themeMode = normalizeThemeMode(await p.get('theme_mode', 'system') as string);
       this.themePalette = normalizeThemePalette(await p.get('theme_palette', 'ink') as string);
       this.syncSummary = await syncSummaryText(ctx);
+      this.aiAllowed = await readAiAllowed(p);
+      this.aiText = await readAiTextEnabled(p);
+      this.aiImage = await readAiImageEnabled(p);
+      this.cloudOn = await readCloudModelEnabled(p);
+      this.hasCloudKey = (await readApiKey(p)).trim().length > 0;
+      this.cloudModelName = await readCloudModel(p);
+      this.localOn = await readLocalModelEnabled(p);
+      const localId = await readLocalModelId(p);
+      this.localShort = localModelById(localId).shortName;
+      this.localReady = isLocalModelReady(ctx, localModelById(localId));
     } catch (e) {
       // 读偏好失败保持默认值；不崩
+    }
+  }
+
+  private async toggleAiAllowed(): Promise<void> {
+    const next = !this.aiAllowed;
+    this.aiAllowed = next;
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const p = await preferences.getPreferences(ctx, { name: 'bellnote_harmony' });
+      await p.put('ai_allow', next);
+      await p.flush();
+    } catch (e) {
+      this.aiAllowed = !next;
+      this.toast('保存失败，请再试一次');
+    }
+  }
+
+  private async toggleAiText(): Promise<void> {
+    if (!this.aiAllowed) {
+      return;
+    }
+    const next = !this.aiText;
+    this.aiText = next;
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const p = await preferences.getPreferences(ctx, { name: 'bellnote_harmony' });
+      await p.put('ai_text', next);
+      await p.flush();
+    } catch (e) {
+      this.aiText = !next;
+      this.toast('保存失败，请再试一次');
+    }
+  }
+
+  private async toggleAiImage(): Promise<void> {
+    if (!this.aiAllowed) {
+      return;
+    }
+    const next = !this.aiImage;
+    this.aiImage = next;
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const p = await preferences.getPreferences(ctx, { name: 'bellnote_harmony' });
+      await p.put('ai_image', next);
+      await p.flush();
+    } catch (e) {
+      this.aiImage = !next;
+      this.toast('保存失败，请再试一次');
+    }
+  }
+
+  private cloudStateText(): string {
+    if (!this.cloudOn) {
+      return '未启用';
+    }
+    if (!this.hasCloudKey) {
+      return '已开 · 缺 Key';
+    }
+    return '已启用 · ' + this.cloudModelName;
+  }
+
+  private localStateText(): string {
+    if (!this.localOn) {
+      return '未启用';
+    }
+    if (!this.localReady) {
+      return '已开 · 未下载';
+    }
+    return '已启用 · ' + this.localShort;
+  }
+
+  /** SettingsActivity.setupEngineCards：AI 总开关关着时先拦住，不让进两张卡。 */
+  private openEngineCard(kind: string): void {
+    if (!this.aiAllowed) {
+      this.toast('先打开上面的「允许用 AI 识别」');
+      return;
+    }
+    if (kind === 'cloud') {
+      this.onOpenCloudModel();
+    } else {
+      this.onOpenLocalModel();
     }
   }
 
@@ -831,30 +940,157 @@ export struct SettingsPage {
     })
   }
 
+  /** 「允许用 AI 识别」总开关：直接读 @State（按值传参的 @Builder 不刷新）。 */
   @Builder
-  engineCard(title: string, state: string, lit: boolean) {
+  aiMasterRow() {
+    Row() {
+      Stack() {
+        if (this.aiAllowed) {
+          Row()
+            .width(20)
+            .height(20)
+            .borderRadius(3)
+            .backgroundColor(T.accent)
+          Image($r('app.media.ic_check_white'))
+            .width(16)
+            .height(16)
+        } else {
+          Row()
+            .width(20)
+            .height(20)
+            .borderRadius(3)
+            .border({ width: 2, color: T.textSecondary })
+        }
+      }
+      .width(20)
+      .height(20)
+
+      Text('允许用 AI 识别')
+        .layoutWeight(1)
+        .fontSize(15)
+        .lineHeight(22)
+        .fontColor(T.textPrimary)
+        .margin({ left: 12 })
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 48 })
+    .padding({ top: 8, bottom: 8 })
+    .alignItems(VerticalAlign.Center)
+    .margin({ top: 4 })
+    .onClick(() => {
+      this.toggleAiAllowed();
+    })
+  }
+
+  /** 「文字识别用 AI」：master 关时灰掉且不可点（对齐 CheckBox.isEnabled/alpha 0.45）。 */
+  @Builder
+  aiTextRow() {
+    Row() {
+      Stack() {
+        if (this.aiText) {
+          Row()
+            .width(20)
+            .height(20)
+            .borderRadius(3)
+            .backgroundColor(T.accent)
+          Image($r('app.media.ic_check_white'))
+            .width(16)
+            .height(16)
+        } else {
+          Row()
+            .width(20)
+            .height(20)
+            .borderRadius(3)
+            .border({ width: 2, color: T.textSecondary })
+        }
+      }
+      .width(20)
+      .height(20)
+
+      Text('文字识别用 AI（编辑页的「让 AI 再认一次」）')
+        .layoutWeight(1)
+        .fontSize(15)
+        .lineHeight(22)
+        .fontColor(T.textPrimary)
+        .margin({ left: 12 })
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 48 })
+    .padding({ top: 8, bottom: 8 })
+    .alignItems(VerticalAlign.Center)
+    .opacity(this.aiAllowed ? 1 : 0.45)
+    .onClick(() => {
+      this.toggleAiText();
+    })
+  }
+
+  /** 「截图识别用 AI」：默认跟着两张卡（cloud || local）。 */
+  @Builder
+  aiImageRow() {
+    Row() {
+      Stack() {
+        if (this.aiImage) {
+          Row()
+            .width(20)
+            .height(20)
+            .borderRadius(3)
+            .backgroundColor(T.accent)
+          Image($r('app.media.ic_check_white'))
+            .width(16)
+            .height(16)
+        } else {
+          Row()
+            .width(20)
+            .height(20)
+            .borderRadius(3)
+            .border({ width: 2, color: T.textSecondary })
+        }
+      }
+      .width(20)
+      .height(20)
+
+      Text('截图识别用 AI（下面两张卡里选云端 / 本地模型）')
+        .layoutWeight(1)
+        .fontSize(15)
+        .lineHeight(22)
+        .fontColor(T.textPrimary)
+        .margin({ left: 12 })
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 48 })
+    .padding({ top: 8, bottom: 8 })
+    .alignItems(VerticalAlign.Center)
+    .opacity(this.aiAllowed ? 1 : 0.45)
+    .onClick(() => {
+      this.toggleAiImage();
+    })
+  }
+
+  /** 云端模型卡：状态照 SettingsActivity.renderEngineCards（未启用 / 已开 · 缺 Key / 已启用 · 模型名）。 */
+  @Builder
+  engineCardCloud() {
     Column() {
       Row() {
-        Text(title)
+        Text('云端模型')
           .layoutWeight(1)
           .fontSize(14)
           .fontWeight(FontWeight.Bold)
-          .fontColor(lit ? T.onPrimary : T.textPrimary)
+          .fontColor(this.cloudOn ? T.onPrimary : T.textPrimary)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         Image($r('app.media.ic_check_white'))
           .width(16)
           .height(16)
           .colorFilter(T.onPrimary)
-          .visibility(lit ? Visibility.Visible : Visibility.Hidden)
+          .visibility(this.cloudOn ? Visibility.Visible : Visibility.Hidden)
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
 
-      Text(state)
+      Text(this.cloudStateText())
         .width('100%')
         .fontSize(12)
-        .fontColor(lit ? T.onPrimary : T.textSecondary)
+        .fontColor(this.cloudOn ? T.onPrimary : T.textSecondary)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .margin({ top: 6 })
@@ -864,11 +1100,53 @@ export struct SettingsPage {
     .padding({ left: 14, right: 12 })
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Start)
-    .backgroundColor(lit ? T.primary : T.card)
+    .backgroundColor(this.cloudOn ? T.primary : T.card)
     .borderRadius(15)
-    .border({ width: lit ? 0 : 1, color: T.cardEdge })
+    .border({ width: this.cloudOn ? 0 : 1, color: T.cardEdge })
     .onClick(() => {
-      this.notAvailable();
+      this.openEngineCard('cloud');
+    })
+  }
+
+  /** 本地模型卡：未启用 / 已开 · 未下载 / 已启用 · 短名。 */
+  @Builder
+  engineCardLocal() {
+    Column() {
+      Row() {
+        Text('本地模型')
+          .layoutWeight(1)
+          .fontSize(14)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.localOn ? T.onPrimary : T.textPrimary)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Image($r('app.media.ic_check_white'))
+          .width(16)
+          .height(16)
+          .colorFilter(T.onPrimary)
+          .visibility(this.localOn ? Visibility.Visible : Visibility.Hidden)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      Text(this.localStateText())
+        .width('100%')
+        .fontSize(12)
+        .fontColor(this.localOn ? T.onPrimary : T.textSecondary)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .margin({ top: 6 })
+    }
+    .layoutWeight(1)
+    .height(92)
+    .padding({ left: 14, right: 12 })
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Start)
+    .backgroundColor(this.localOn ? T.primary : T.card)
+    .borderRadius(15)
+    .border({ width: this.localOn ? 0 : 1, color: T.cardEdge })
+    .onClick(() => {
+      this.openEngineCard('local');
     })
   }
 
@@ -878,14 +1156,14 @@ export struct SettingsPage {
   sectionEngine() {
     Column() {
       this.hint('AI 是可选的增强：关着的时候只用本机规则，不联网、也不上传；开了才会把文字或图片发给模型。', 8, 4)
-      this.checkboxRow('允许用 AI 识别', true, false, 4)
-      this.checkboxRow('文字识别用 AI（编辑页的「让 AI 再认一次」）', false, false, 0)
-      this.checkboxRow('截图识别用 AI（下面两张卡里选云端 / 本地模型）', true, false, 0)
+      this.aiMasterRow()
+      this.aiTextRow()
+      this.aiImageRow()
       this.hint('看图识字一直开着（本地 OCR，不联网）。两张卡决定要不要再加模型，点卡片进设置。', 2, 8)
 
       Row({ space: 12 }) {
-        this.engineCard('云端模型', '已开 · 缺 Key', true)
-        this.engineCard('本地模型', '未启用', false)
+        this.engineCardCloud()
+        this.engineCardLocal()
       }
       .width('100%')
 
