@@ -603,3 +603,13 @@
 - **改动**：`SyncAuto` 的 runner 改 `Promise<boolean>`（syncNow ok 且有 added/changed/deleted）；新增 `setSyncAppliedListener(fn)`（Index aboutToAppear 注册）/ `notifySyncApplied()`；runAutoSync 有变化 → notify（不写 prefs、不 requestAutoSync → 不循环）。Index 的 listener 只调 `refreshTodosFromCalendar()`（只改 this.todos，不动 editTitle/editStartTime/editNote 等编辑右栏字段，不调 loadTodos）。手动：「立即同步」result changed>0、导入 report 有变化、冲突 resolve ok → notify。
 - **真机**（两边同步保持开启，空间号 13b8e286…，用户真实 39 条未动）：① 手机新建 **R44PHONE**（不点立即同步）→ 平板退后台/回前台**一次** → 等 8s 首页**直接出现 R44PHONE**（hdc ledger 有它、last_result_at 01:10:32）✓；② 平板建 **R44TAB** → 手机退后台/回前台 → 手机同步页显示「导入 新增1 / 收到1份」（版本 97）但**手机首页要返回后才显示** = Android 原版行为（未改安卓）；③ 手机删 R44PHONE → 平板第二次回前台（第一次 01:12:41 疑竞速）→ ledger 无该条、**平板首页直接消失** ✓；④ 平板删 R44TAB → 平板发布 01:13:42 → 手机回前台后同步页「删除 1 · 收到 1 份」版本 99 → 返回首页 R44 全无。最终：**两边同步版本 99、同步保持开启**；平板 ledger 40 条（39 真实 + 原来「该复盘了」）、手机真实待办在；R44 测试待办两边已删。
 - **未验**：手动立即同步/导入/冲突后的列表刷新（代码走同一 notify 通路，未单独真机点）；编辑右栏在自动同步时的保持（代码只改 todos，未真机造）；Android 首页仍要在同步完成后返回/重进才刷新（原版行为，只能改安卓）。
+
+### Round 45：Round 41 零散设置 5 项真机验证（2026-12-18 01:15–01:20，evidence 625–628）
+
+- 前提：平板同步保持开启（13b8e286…）、ledger 40 条（39 用户真实 + 原「该复盘了」）未动；手机不动。
+- ① **允许通知**：设置→诊断与帮助→滑到允许通知→点→**系统弹窗「允许“Bellnote”向你发送通知？」** → 点允许 → 再点 → toast「把「横幅通知」打开（或重要程度调到高），截图提醒才会弹窗」 ✓。
+- ② **日历读写权限**：已在授权状态 → 点 → toast「日历权限已经有了」✓（**未测拒绝/未授权分支**：会撤现有日历权限，可能影响开启中的同步/真实待办）。
+- ③ **应用详情**：点 → 打开系统设置「Bellnote」应用详情页（版本3.22.0、卸载、强行停止、通知、应用联网…）→ 返回 ✓（626）。
+- ④ **创建本地日历**：点 → 目标行变「Phone（phone）、待办（bellnote-local@local）」、hint 共 2 个（625）→ 真创建可读回；**清理**：临时 patch 已存在时调 deleteLocalTodoCalendarForTest → 点后回到「Phone（phone）/1 个」→ 还原源码、重装最终构建 → 仍 1 个、sync enabled=true、ledger 40 条 ✓。
+- ⑤ **目标日历显示**：授权后真列「Phone（phone）」/「共 1 个本应用可访问日历（只显示，不改写入目标）」（非静态「先授权」）；创建后→2 个；删除后→1 个 ✓（627 清理后）。
+- 未验：② 拒绝/未授权分支、① 不允许分支、⑤ 无权限时的占位（权限本来已给）。见回执/HAP。
