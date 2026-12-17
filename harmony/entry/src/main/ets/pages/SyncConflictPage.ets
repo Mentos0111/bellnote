@@ -233,9 +233,9 @@ export struct SyncConflictPage {
     }
     .width('100%')
     .padding(14)
-    .backgroundColor(T.surface)
+    .backgroundColor(T.card)
     .borderRadius(15)
-    .border({ width: 1, color: T.cardStroke })
+    .border({ width: 1, color: T.cardEdge })
     .margin({ top: 10 })
     .alignItems(HorizontalAlign.Start)
   }

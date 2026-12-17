@@ -1,0 +1,116 @@
+配色主题 6 套 真机证据汇总（Android 3.22.0 蓝本；2026-12-17 20:50–21:02，round 22）
+================================================================================
+设备：HUAWEI MatePad 11.5（5HFUN26212G01023），HarmonyOS 7.0.0.130，API 26，2456×1600 横屏。
+构建： harmony/build_palette1.log  BUILD SUCCESSFUL（本轮最后一次构建，之后未改源码）
+  unsigned entry-default-unsigned.hap  1,567,805 B  SHA-256 98108ADBDF5C1614D91D2389ED2B061B4B1DC4C977DACC697BAAF0CFD7C87A40
+  signed   entry-default-signed.hap    1,612,637 B  SHA-256 9E9DDA306E5589BF27BA813D216BECE19D75F91C41B895E4A84FC31BDE5D59D4
+  verify-app success → install bundle successfully → start ability successfully
+终态：干净首页（ink 深色，系统显示模式=深色，与任务开始时一致）；Preferences theme_palette=ink，theme_mode=system；
+      todo_ledger=[]；todo_pending_ops=[]；hilog BellnoteCal: getEvents count=0（21:02:01）。
+      （验证中临时改过系统「显示和亮度→显示模式」浅色，已切回深色。）
+
+一、Android 依据
+----------------
+ThemeManager.kt palettes（顺序/显示名逐字）：
+  ink「墨黑（默认）」、indigo「靛蓝」、teal「青绿」、sand「暖沙」、pink「胭脂」、sakura「樱粉」
+Prefs.kt：KEY_THEME = "theme_palette"，默认 "ink"（theme() 空→ink）。
+SettingsActivity.setupThemeSpinner：选中 → 同值不写 → Prefs.setTheme(id) → ThemeManager.scheduleLauncherIcon()
+  → toast「已换成「${picked.label}」」→ recreate()。
+ThemeManager.apply：按当前 palette 叠 ThemeOverlay.Bellnote.<Palette>；applyNightMode 叠 values-night 的同一套。
+每个 ThemeOverlay 的 20 个字段逐字从 themes_palettes.xml / values-night/themes_palettes.xml 读取
+（Theme.ets 的 DAY_ROWS/NIGHT_ROWS），包括 card / cardEdge / ripple(ARGB) / navBg。
+
+各套主要值（完整 20 字段见 Theme.ets 每行；以下为便于核对的关键色）：
+- 墨黑（默认） (`ink`)
+  浅: primary #1F2321 / primaryDark #0E1110 / windowBg #F7F7F6 / surface #FFFFFF / card #FFFFFF / textPrimary #15181A
+  深: primary #E8EAE9 / primaryDark #2A2E2C / windowBg #0A0B0B / surface #141616 / card #181A1A / textPrimary #ECEEED
+- 靛蓝 (`indigo`)
+  浅: primary #2F55C9 / primaryDark #1E3A8C / windowBg #F6F8FD / surface #FFFFFF / card #FFFFFF / textPrimary #111A2E
+  深: primary #7C9BFF / primaryDark #172452 / windowBg #0A0D14 / surface #12151F / card #141826 / textPrimary #E7ECF7
+- 青绿 (`teal`)
+  浅: primary #0E7C6B / primaryDark #0A5A4D / windowBg #F6F9F8 / surface #FFFFFF / card #FFFFFF / textPrimary #0F1A17
+  深: primary #3FCBAB / primaryDark #0B3A33 / windowBg #0B100F / surface #121917 / card #141C1A / textPrimary #E9F2EF
+- 暖沙 (`sand`)
+  浅: primary #B2603A / primaryDark #8A4527 / windowBg #FBF6F0 / surface #FFFCF8 / card #FFFDFA / textPrimary #2A1F16
+  深: primary #E0956B / primaryDark #4A2A1B / windowBg #100C09 / surface #191310 / card #1E1713 / textPrimary #F3EAE1
+- 胭脂 (`pink`)
+  浅: primary #C41E3A / primaryDark #8E0F26 / windowBg #FDF6F8 / surface #FFFFFF / card #FFFFFF / textPrimary #241419
+  深: primary #FF8397 / primaryDark #6E1F2A / windowBg #120A0D / surface #1A1115 / card #1E1418 / textPrimary #F4E7EC
+- 樱粉 (`sakura`)
+  浅: primary #F48FB1 / primaryDark #D9558C / windowBg #FFF7FA / surface #FFFFFF / card #FFFFFF / textPrimary #2B171D
+  深: primary #F7B0CA / primaryDark #6B3550 / windowBg #140F12 / surface #1C1519 / card #20181D / textPrimary #F6E9EE
+
+二、实现（只改 harmony）
+------------------------
+- Theme.ets：新增 PALETTES（PaletteDef[id,label]，Android 顺序/原文案）；THEME_PALETTE_KEY='theme_palette'；
+  DAY_ROWS/NIGHT_ROWS 6×2 组；ThemeColors 增加 cardEdge、id；wideDivider 取该主题 cardStroke（仅 Ink 浅色保留原 #D2DBD7）；
+  themePaletteLabel/normalizeThemePalette 对齐 ThemeManager.labelOf / Prefs.theme 兜底；
+  bootTheme 同步读 theme_palette + theme_mode；setThemePalette(ctx,id) 只换 palette（保持当前深浅）；
+  setThemeMode/onConfigurationUpdate 只换深浅（保持当前 palette）→ 6 套 × 浅/深 × 3 种明暗模式全部成立。
+- SettingsPage：@State themePalette + loadSettings 读 theme_palette + chooseThemePalette（ActionSheet
+  「配色主题」6 项：墨黑（默认）/靛蓝/青绿/暖沙/胭脂/樱粉）+ applyThemePalette（同值不写 → 写 theme_palette →
+  flush → toast「已换成「<label>」」→ setThemePalette）+ themePaletteSpinner()（读 @State，避开按值 @Builder
+  不刷新），替换静态 spinnerRow('墨黑（默认）', 0)。
+- 顺带修正第 21 轮字段映射：Android bg_card = bnCard + bnCardEdge（不是 surface/cardStroke）。本轮把卡片
+  （关于信息卡、全部日程卡、体检卡、首页待办卡、编辑页三张卡、对账 summary/diff 卡、冲突版本卡、设置引擎卡
+  非亮态、隐私 Gate 弹窗）改 T.card + T.cardEdge，抽屉底改 T.navBg（activity_main drawerPanel 的 bnNavBg）；
+  bg_input / bg_button_tonal / bg_status_pill 仍 T.surface + T.cardStroke。Sakura 浅色 cardEdge #FFFFFF 也按原值。
+  （round 21 evidence 里写的夜色 Ink 卡片 #181A1A 从本轮起真正用上；之前实际用的是 surface #141616。）
+
+三、真机走查（编号均在本目录）
+------------------------------
+372  配色主题 ActionSheet：六项、原文案、Android 顺序（墨黑（默认）/靛蓝/青绿/暖沙/胭脂/樱粉）
+373  选靛蓝后的 toast「已换成「靛蓝」」
+374–376  靛蓝·深色：设置（palette 显示「靛蓝」）/ 首页+编辑 / 关于
+377–379  青绿·深色：设置 / 首页+编辑 / 关于
+380–382  暖沙·深色：设置 / 首页+编辑 / 关于
+383–385  胭脂·深色：设置 / 首页+编辑 / 关于
+386–388  樱粉·深色：设置 / 首页+编辑 / 关于
+389–391  墨黑（默认）·深色：设置 / 首页+编辑 / 关于
+392→393  青绿深色 force-stop + aa start 重启前→后仍青绿深色；hilog boot mode=system palette=teal configColorMode=0 dark=true
+394–396  墨黑·浅色：toast「已换成「墨黑（默认）」」/ 设置 / 首页+编辑
+397–398  靛蓝·浅色：设置 / 首页+编辑
+399–400  青绿·浅色：设置 / 首页+编辑
+401–402  暖沙·浅色：设置 / 首页+编辑
+403–404  胭脂·浅色：设置 / 首页+编辑
+405–406  樱粉·浅色：设置 / 首页+编辑
+407–408  青绿浅色：toast「已换成「青绿」」/ 关于
+409–411  青绿 + 明暗=跟随系统：选跟随系统 toast（暗色系统）→ 设置/首页为青绿深色
+412  青绿 + 跟随系统：在系统设置把显示模式切到浅色 → App 自动变青绿浅色（未重进页面）
+413  同上：系统显示模式切回深色 → App 自动变青绿深色
+414  切回默认：toast「已换成「墨黑（默认）」」
+415  切回墨黑后干净首页（深色）
+416–417  开始状态：墨黑深色首页 / 外观初始（配色主题=墨黑（默认）、明暗=跟随系统）
+418  最终 force-stop 重启后的干净首页（墨黑深色；boot mode=system palette=ink configColorMode=0 dark=true）
+
+四、关键 hilog（BellnoteTheme，hilog -x | grep BellnoteTheme 实取；早期行抄自现场输出）
+--------------------------------------------------------------------------------------------
+20:51:25  apply palette=indigo dark=true epoch=2
+20:52:00  apply palette=teal dark=true epoch=3
+20:52:38  apply palette=sand dark=true epoch=4
+20:53:17  apply palette=pink dark=true epoch=5
+20:53:55  apply palette=sakura dark=true epoch=6
+20:54:34  apply palette=ink dark=true epoch=7
+20:55:29  apply palette=teal dark=true epoch=8（再选青绿）
+20:55:37  boot mode=system palette=teal configColorMode=0 dark=true（force-stop 重启后保留）
+20:56:01  set mode=light palette=teal configColorMode=1 dark=false；apply palette=teal dark=false epoch=2
+20:56:46  set mode=system palette=teal configColorMode=0 dark=true；apply palette=teal dark=true epoch=3
+20:57:24  config update colorMode=1 mode=system palette=teal；apply palette=teal dark=false epoch=4（系统切浅→自动）
+20:57:52  config update colorMode=0 mode=system palette=teal；apply palette=teal dark=true epoch=5（系统切深→自动）
+20:58:20  apply palette=ink dark=true epoch=6（切回墨黑）
+20:58:50  apply palette=ink dark=false epoch=7（切浅色）
+20:59:09..21:00:45  apply palette=indigo/teal/sand/pink/sakura/ink dark=false epoch=8..13（浅色逐套）
+21:01:12  set mode=system palette=ink configColorMode=0 dark=true（明暗回跟随系统）
+21:01:19  apply palette=indigo dark=true epoch=15（补拍靛蓝关于页）
+21:01:53  apply palette=ink dark=true epoch=16（再切回墨黑）
+21:02:00  boot mode=system palette=ink configColorMode=0 dark=true（最终干净重启）
+
+五、未验 / 差异（如实）
+------------------------
+- 未做 Android 的桌面图标随配色（ThemeManager.scheduleLauncherIcon + activity-alias）；Harmony 未实现，用户可见桌面图标不变。
+- 每套主题都截了 深色（设置/首页+编辑/关于）与 浅色（设置/首页+编辑）；其它页面（隐私/全部日程/对账/体检/同步/
+  冲突/引导等）只是同一套 T 字段，未逐主题逐页截图（Round 21 用默认墨黑深色截过）。
+- 「明暗=浅色/深色」与六套主题的所有 6×3 组合没有逐一截图；已验证：6 套 × 浅/深 各截、青绿 × {浅色, 跟随系统深, 跟随系统浅, 跟随系统深}。
+- 系统 ActionSheet / AlertDialog 仍是系统浅色组件；底部全面屏手势小横条无 API 改色（同 Round 21 已知限制）。
+- 未做与 Android 同尺寸并排像素量测；独立审查未派。
+- 配色主题的 Toast 文案按 Android `已换成「<label>」`（区别于明暗 `外观：<label>`）；ActionSheet 标题「配色主题」/「明暗」是 Harmony 的 ActionSheet 标题，Android Spinner 无标题。

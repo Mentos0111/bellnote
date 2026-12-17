@@ -1,4 +1,7 @@
-import { normalizeThemeMode, nightModeLabel, setThemeMode, T } from '../theme/Theme';
+import {
+  normalizeThemeMode, nightModeLabel, setThemeMode, normalizeThemePalette, themePaletteLabel, setThemePalette,
+  PALETTES, T
+} from '../theme/Theme';
 import { uiState } from '../model/UiState';
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
@@ -57,6 +60,7 @@ export struct SettingsPage {
   @State remindText: string = '1440,60';
   @State endedStyle: string = 'wash';
   @State themeMode: string = 'system';
+  @State themePalette: string = 'ink';
   @State syncSummary: string = SYNC_OFF_SUMMARY;
   onBack: () => void = () => {
   };
@@ -105,6 +109,7 @@ export struct SettingsPage {
       this.remindText = raw.length > 0 ? raw : '1440,60';
       this.endedStyle = await p.get('ended_style', 'wash') as string;
       this.themeMode = normalizeThemeMode(await p.get('theme_mode', 'system') as string);
+      this.themePalette = normalizeThemePalette(await p.get('theme_palette', 'ink') as string);
       this.syncSummary = await syncSummaryText(ctx);
     } catch (e) {
       // 读偏好失败保持默认值；不崩
@@ -241,6 +246,49 @@ export struct SettingsPage {
       this.themeMode = mode;
       this.toast('外观：' + nightModeLabel(mode));
       setThemeMode(ctx, mode);
+    } catch (e) {
+      this.toast('保存失败，请再试一次');
+    }
+  }
+
+  /** 配色主题：六套 ThemeManager.palettes 原文案与顺序（墨黑（默认）/靛蓝/青绿/暖沙/胭脂/樱粉），选中立即生效。 */
+  private chooseThemePalette(): void {
+    const sheets: SheetInfo[] = [];
+    for (let i = 0; i < PALETTES.length; i++) {
+      const id = PALETTES[i].id;
+      sheets.push({
+        title: PALETTES[i].label,
+        action: () => {
+          this.applyThemePalette(id);
+        }
+      });
+    }
+    ActionSheet.show({
+      title: '配色主题',
+      message: '',
+      sheets: sheets,
+      cancel: () => {
+      }
+    });
+  }
+
+  /**
+   * 对齐 Android setupThemeSpinner.onItemSelected：
+   * 同一个不写；否则写同名键 theme_palette → toast「已换成「<label>」」→ 立即换色并整套重建
+   * （Android 那里还会 scheduleLauncherIcon 换桌面图标；Harmony 没有 activity-alias 那套，未做）。
+   */
+  private async applyThemePalette(id: string): Promise<void> {
+    if (id === this.themePalette) {
+      return;
+    }
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const p = await preferences.getPreferences(ctx, { name: 'bellnote_harmony' });
+      await p.put('theme_palette', id);
+      await p.flush();
+      this.themePalette = id;
+      this.toast('已换成「' + themePaletteLabel(id) + '」');
+      setThemePalette(ctx, id);
     } catch (e) {
       this.toast('保存失败，请再试一次');
     }
@@ -740,6 +788,30 @@ export struct SettingsPage {
     })
   }
 
+  /** 配色主题 Spinner：在 builder 里直接读 @State themePalette（按值传参的 @Builder 不刷新）。 */
+  @Builder
+  themePaletteSpinner() {
+    Row() {
+      Text(themePaletteLabel(this.themePalette))
+        .layoutWeight(1)
+        .fontSize(16)
+        .fontColor(T.textPrimary)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .width('100%')
+    .height(48)
+    .padding({ left: 10, right: 10 })
+    .backgroundColor(T.surface)
+    .borderRadius(14)
+    .border({ width: 1, color: T.cardStroke })
+    .margin({ top: 0 })
+    .alignItems(VerticalAlign.Center)
+    .onClick(() => {
+      this.chooseThemePalette();
+    })
+  }
+
   @Builder
   inputBox(value: string, marginTop: number) {
     Row() {
@@ -792,9 +864,9 @@ export struct SettingsPage {
     .padding({ left: 14, right: 12 })
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Start)
-    .backgroundColor(lit ? T.primary : T.surface)
+    .backgroundColor(lit ? T.primary : T.card)
     .borderRadius(15)
-    .border({ width: lit ? 0 : 1, color: T.cardStroke })
+    .border({ width: lit ? 0 : 1, color: T.cardEdge })
     .onClick(() => {
       this.notAvailable();
     })
@@ -926,7 +998,7 @@ export struct SettingsPage {
   sectionAppearance() {
     Column() {
       this.formLabel('配色主题', 4)
-      this.spinnerRow('墨黑（默认）', 0)
+      this.themePaletteSpinner()
       this.formLabel('明暗', 16)
       this.themeModeSpinner()
       this.formLabel('进度条', 16)

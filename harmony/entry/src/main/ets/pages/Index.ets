@@ -1382,7 +1382,7 @@ struct Index {
     .width('100%')
     .padding({ left: 15, right: 15, top: 13, bottom: 13 })
     .alignItems(VerticalAlign.Center)
-    .backgroundColor(T.surface)
+    .backgroundColor(T.card)
     .linearGradient({
       angle: 90,
       colors: [
@@ -1395,7 +1395,7 @@ struct Index {
     .borderRadius(15)
     .border({
       width: this.isWide() && this.editExistingId === it.id ? 2 : 1,
-      color: this.isWide() && this.editExistingId === it.id ? T.primary : T.cardStroke
+      color: this.isWide() && this.editExistingId === it.id ? T.primary : T.cardEdge
     })
     .onClick(() => {
       this.openEditExisting(it);
@@ -1578,7 +1578,7 @@ struct Index {
     }
     .width(286)
     .height('100%')
-    .backgroundColor(T.surface)
+    .backgroundColor(T.navBg)
     .scrollBar(BarState.Off)
     .shadow({ radius: 24, color: T.textPrimary33, offsetX: 4, offsetY: 0 })
   }
@@ -1688,9 +1688,9 @@ struct Index {
           }
           .width('100%')
           .padding(16)
-          .backgroundColor(T.surface)
+          .backgroundColor(T.card)
           .borderRadius(15)
-          .border({ width: 1, color: T.cardStroke })
+          .border({ width: 1, color: T.cardEdge })
           .margin({ top: 16 })
 
           // 时长 + 重复：一行两列，中间细线
@@ -1739,9 +1739,9 @@ struct Index {
           }
           .width('100%')
           .padding({ left: 20, right: 20, top: 16, bottom: 16 })
-          .backgroundColor(T.surface)
+          .backgroundColor(T.card)
           .borderRadius(15)
-          .border({ width: 1, color: T.cardStroke })
+          .border({ width: 1, color: T.cardEdge })
           .margin({ top: 12 })
 
           // 备注
@@ -1765,9 +1765,9 @@ struct Index {
           }
           .width('100%')
           .padding(16)
-          .backgroundColor(T.surface)
+          .backgroundColor(T.card)
           .borderRadius(15)
-          .border({ width: 1, color: T.cardStroke })
+          .border({ width: 1, color: T.cardEdge })
           .margin({ top: 12 })
 
           Button('保存到日历', { type: ButtonType.Normal })
@@ -1886,7 +1886,7 @@ struct Index {
       }
       .width('88%')
       .constraintSize({ maxWidth: 480 })
-      .backgroundColor(T.surface)
+      .backgroundColor(T.card)
       .borderRadius(20)
       .padding({ left: 24, right: 24, top: 24, bottom: 14 })
       .alignItems(HorizontalAlign.Start)

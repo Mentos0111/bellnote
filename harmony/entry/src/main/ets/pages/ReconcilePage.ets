@@ -253,9 +253,9 @@ export struct ReconcilePage {
     }
     .width('100%')
     .padding(14)
-    .backgroundColor(T.surface)
+    .backgroundColor(T.card)
     .borderRadius(15)
-    .border({ width: 1, color: T.cardStroke })
+    .border({ width: 1, color: T.cardEdge })
     .alignItems(HorizontalAlign.Start)
   }
 
@@ -360,9 +360,9 @@ export struct ReconcilePage {
     }
     .width('100%')
     .padding(14)
-    .backgroundColor(T.surface)
+    .backgroundColor(T.card)
     .borderRadius(15)
-    .border({ width: 1, color: T.cardStroke })
+    .border({ width: 1, color: T.cardEdge })
     .alignItems(HorizontalAlign.Start)
     .margin({ bottom: 8 })
   }

@@ -402,9 +402,9 @@ export struct OnboardingPage {
           }
           .width('100%')
           .padding({ left: 16, right: 16 })
-          .backgroundColor(T.surface)
+          .backgroundColor(T.card)
           .borderRadius(15)
-          .border({ width: 1, color: T.cardStroke })
+          .border({ width: 1, color: T.cardEdge })
           .margin({ top: 18 })
 
           if (!this.calGranted) {

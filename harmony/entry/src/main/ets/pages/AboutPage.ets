@@ -165,9 +165,9 @@ export struct AboutPage {
           }
           .width('100%')
           .padding({ left: 18, right: 18, top: 4, bottom: 4 })
-          .backgroundColor(T.surface)
+          .backgroundColor(T.card)
           .borderRadius(15)
-          .border({ width: 1, color: T.cardStroke })
+          .border({ width: 1, color: T.cardEdge })
           .margin({ top: 24 })
 
           Text(PRIVACY_NOTE)

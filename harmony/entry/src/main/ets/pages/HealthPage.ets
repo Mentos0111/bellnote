@@ -505,9 +505,9 @@ export struct HealthPage {
     }
     .width('100%')
     .padding(18)
-    .backgroundColor(T.surface)
+    .backgroundColor(T.card)
     .borderRadius(15)
-    .border({ width: 1, color: T.cardStroke })
+    .border({ width: 1, color: T.cardEdge })
     .alignItems(HorizontalAlign.Start)
   }
 
@@ -566,9 +566,9 @@ export struct HealthPage {
     .width('100%')
     .padding(16)
     .margin({ bottom: 10 })
-    .backgroundColor(T.surface)
+    .backgroundColor(T.card)
     .borderRadius(15)
-    .border({ width: 1, color: T.cardStroke })
+    .border({ width: 1, color: T.cardEdge })
     .alignItems(HorizontalAlign.Start)
   }
 
@@ -590,9 +590,9 @@ export struct HealthPage {
     .width('100%')
     .padding(16)
     .margin({ top: 12 })
-    .backgroundColor(T.surface)
+    .backgroundColor(T.card)
     .borderRadius(15)
-    .border({ width: 1, color: T.cardStroke })
+    .border({ width: 1, color: T.cardEdge })
     .alignItems(HorizontalAlign.Start)
   }
 

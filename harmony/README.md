@@ -194,3 +194,11 @@ cd harmony
 - 已覆盖（深色真机截图）：首页/编辑（宽屏同屏）、设置、关于、隐私、全部日程空态、对账一致空态、体检、同步未开启表单、冲突空态（临时入口验证后已还原源码并重新干净构建/安装）、引导第 1 页；浅色截图：首页、设置外观、toast。杀进程重启保留深色、改回跟随系统（默认）；系统由深切浅、由浅切深时 App 自动跟（hilog `BellnoteTheme` config update → effective dark）；终态 `theme_mode=system`、ledger/pending 空、getEvents count=0，系统显示模式已还原为深色。
 - 已知差异/未验：底部全面屏手势小横条无 API 改色（`navigationBarColor` 只对三键导航有效；冷启动后仍是系统默认色）；ActionSheet/AlertDialog 是系统浅色组件；未逐态截图同步已开启态/冲突卡片态/引导 2–6 页/对账有差异态/全部日程有数据态；未与 Android 同尺寸并排量测；配色主题 6 套未做；独立审查未派。
 - 构建 `build_theme_final.log` BUILD SUCCESSFUL；unsigned 1,550,997 B SHA-256 `4EBC6A5C43024844371FED2B095A1B932F45FFDFA2A1A1721C5AA7183C8BEE89`；signed 1,611,465 B SHA-256 `166B9349D9DFBCEE1ED150889FA40A355E9AA7B6E17BBAE19F5EE7E6D54B1149`；`verify-app success`、`install bundle successfully`。
+
+## 配色主题 6 套（2026-12-17 20:50–21:02，第 22 轮，evidence 371–418）
+
+- **设置→外观→配色主题** 真接线：墨黑（默认）/ 靛蓝 / 青绿 / 暖沙 / 胭脂 / 樱粉（`ThemeManager.palettes` 原文案与顺序）；选中写 `theme_palette`（默认 `ink`）→ toast「已换成「<label>」」→ 立即换色；「明暗」不变。桌面图标随配色（activity-alias）未做。
+- `Theme.ets`：`PALETTES` + `PALETTE_DAY/NIGHT` 6×2 组、20 字段/组逐字取自 values(-night)/themes_palettes.xml 六个 ThemeOverlay（含 cardEdge/ripple/navBg）；`bootTheme` 读 `theme_palette`+`theme_mode`；`setThemePalette` 保持当前深浅；`setThemeMode`/`onConfigurationUpdate` 保持当前 palette。修正第 21 轮：卡片→`T.card`+`T.cardEdge`（bg_card 的 bnCard/bnCardEdge），抽屉→`T.navBg`；输入/tonal 按钮/状态 chip 仍 `T.surface`+`T.cardStroke`。
+- 真机 evidence 371–418：6 套 ActionSheet 原文案（372）；每套深色 设置/首页+编辑/关于（374–391）、每套浅色 设置+首页（395–406）；toast「已换成「…」」；青绿 force-stop 重启保留（392→393）；青绿 + 明暗=浅色/跟随系统、系统深↔浅自动跟随（20:56–20:57 hilog `apply palette=teal dark=false/true`）；切回墨黑、明暗改回跟随系统，最终重启 `boot mode=system palette=ink configColorMode=0 dark=true`（418），`theme_palette=ink`、`theme_mode=system`、ledger/pending 空、getEvents count=0，干净首页。
+- 未做/未验：桌面图标换色未做；各主题只逐套截了设置/首页/关于（+青绿浅↔深切换），其它页未逐套截；ActionSheet 系统浅色、底部手势条无 API 改色同 Round 21；未做 Android 同尺寸并排量测；独立审查未派。
+- 构建 `build_palette1.log` BUILD SUCCESSFUL；unsigned 1,567,805 B SHA-256 `98108ADBDF5C1614D91D2389ED2B061B4B1DC4C977DACC697BAAF0CFD7C87A40`；signed 1,612,637 B SHA-256 `9E9DDA306E5589BF27BA813D216BECE19D75F91C41B895E4A84FC31BDE5D59D4`；`verify-app success`、`install bundle successfully`。
