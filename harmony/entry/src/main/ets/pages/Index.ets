@@ -12,6 +12,7 @@ import { uiState } from '../model/UiState';
 import { quickParse } from '../parser/QuickParse';
 import { SettingsPage } from './SettingsPage';
 import { AboutPage } from './AboutPage';
+import { PrivacyPage } from './PrivacyPage';
 
 // Android 3.22.0 values/colors.xml（默认 Ink 浅色主题）
 const WINDOW_BG = '#F7F7F6';
@@ -550,6 +551,11 @@ struct Index {
       return true;
     }
     if (this.screen === 'about') {
+      this.screen = 'settings';
+      this.stashUi();
+      return true;
+    }
+    if (this.screen === 'privacy') {
       this.screen = 'settings';
       this.stashUi();
       return true;
@@ -1267,10 +1273,21 @@ struct Index {
           onOpenAbout: () => {
             this.screen = 'about';
             this.stashUi();
+          },
+          onOpenPrivacy: () => {
+            this.screen = 'privacy';
+            this.stashUi();
           }
         })
       } else if (this.screen === 'about') {
         AboutPage({
+          onBack: () => {
+            this.screen = 'settings';
+            this.stashUi();
+          }
+        })
+      } else if (this.screen === 'privacy') {
+        PrivacyPage({
           onBack: () => {
             this.screen = 'settings';
             this.stashUi();

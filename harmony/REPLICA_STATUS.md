@@ -210,6 +210,13 @@
 - **真机已验**：设置→版本信息展开（131）→点「关于 Bellnote」→ About 顶图（132 顶部：图标/名/版本/tagline/5 行信息卡/隐私说明/按钮）→ 下滑到底（133：GitHub 按钮、© 2026 Mentos）→ 点「反馈问题」得 toast 未适配（134）→ 返回箭头回设置且版本信息仍展开、滚动位置保持（135）→ 系统返回回首页（136）。**未验**：openLink 真的拉起浏览器/剪贴板回退（未点、怕跳走）、两次点以上交互、像素级同 Android 并排（未做）；版本号 `3.22.0 (32200)` 是写死（和 AppScope 一致，后续升版要同步改）；长网址按 Ellipsis 末尾截断（Android 是 MIDDLE 截断，小差异）。
 - 产物：`AboutPage.ets`、`Index.ets`+`SettingsPage.ets` 路由/入口改动、evidence 131–136；构建 `build_about1.log` BUILD SUCCESSFUL；unsigned 421,913 B sha256 `81FFBE9B…`、signed 462,966 B sha256 `3E272EBC…`。
 
+## 五-F、「隐私政策」页 + 提醒打通（本人选 A，2026-12-17 17:50）
+- **隐私政策页**：新增 `entry/src/main/ets/model/PrivacyText.ets`（`PRIVACY_BODY` 逐字从 Android `util/PrivacyText.kt` 的 BODY 提取，3517 字，未改字）与 `entry/src/main/ets/pages/PrivacyPage.ets`（`activity_privacy.xml` + `PrivacyActivity.kt`）：深色 ActionBar「Bellnote」+ ←（PrivacyActivity 没另设 title，沿用应用名；左箭头是本实现补的返回入口）；内容：`隐私政策` 24 bold、`最后更新：2026-11-12`（**照 activity_privacy.xml 的静态字**；Activity 实际没把常量写到 tvUpdated）、中间可滚动的 14sp 正文（行高约 25）、底部固定按钮「我知道了」→ 回设置。设置 → 诊断与帮助 → 隐私政策 由 toast 改为真跳页；返回箭头/系统返回/「我知道了」都回设置（展开态与滚动保留，uiState 还在）。首次同意弹窗那条路（「同意并继续」）仍没做（Onboarding 未做）。
+- **真机已验**：设置→诊断与帮助展开（137）→ 点「隐私政策」→ 顶部（138：标题、最后更新、正文、按钮）→ 滚动到底（139）→ 点「我知道了」→ 回设置（140）→ 系统返回回首页。**未验**：像素并排；无「同意并继续」模式。
+- **提醒打通（本人选 A：给系统「日历」开通知）**：用 hdc 操作平板 设置 → 搜索「通知」→ 通知和状态栏 → 应用列表滚到「日历」→ 打开开关（原「已关闭通知」→ 开启，截图 144–148）。然后重新在 Bellnote 建一条「明天17:50 通知回归2」（开始 2026-12-18 17:50，`reminderTime=[1440,60]`，今天 17:50 = 24h 前的那条提醒），到点截到系统日历的横幅「通知回归2 · 明天 17:50-18:05 · 不再提醒 / 稍后提醒」（`155_reminder_banner_5.jpeg`）。17:48 那次（`149`/`150`）因为截图晚于横幅消失（日志 17:48:00 已有 `com.huawei.hmos.calendar_REMINDER_AGENT_283`、`BannerNotificationView --> banner onAppear`）只留下日志证据；17:50 这次有横幅截图。**→ 走日历事件 `reminderTime` 的「双提醒」现在能真实弹出（条件：系统日历通知开着，本人已开）。** 之前“提醒未通”的结论更新为：已通（用系统日历通知，需要该开关）。
+- 小插曲（不算产品问题）：为看通知栏从屏幕顶往下滑，触发了系统的悬浮窗模式；`aa force-stop` 后 `aa start` 恢复全屏，之后正常。不要再从顶部边缘下滑当“通知栏”。
+- 产物：`PrivacyText.ets`、`PrivacyPage.ets`、路由改动、evidence 137–156；构建 `build_privacy1.log` BUILD SUCCESSFUL；unsigned 447,054 B sha256 `09814C28…`、signed 486,817 B sha256 `5C4803BF…`；两个测试事件 283/284 已删，`getEvents count=0`（156 首页干净）。
+
 ## 六、下一步
 1. **需要本人拍板/操作**：提醒走 ① 打开系统「日历」通知，还是 ② 去 AGC 申请「代理提醒」权益。
 2. 下一屏：设置页「保存」真正落 Preferences + 按 Android Prefs.kt 默认值/键位接线所有开关/选择器/只读输入；做到真存、重开仍在、拒绝路径不写。

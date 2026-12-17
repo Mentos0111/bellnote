@@ -43,3 +43,7 @@
 - `updateEvent` 去掉 recurrenceRule 后**并不会清掉**旧的重复规则（实测仍 `freq=3`）；需 deleteEvent + addEvent 重建才能变成不重复（新 id）。
 - 日历事件 `reminderTime` 到点：系统日志 `ANS_REMINDER: Not allow to notify[com.huawei.hmos.calendar]` → 测试机没弹通知（系统日历 App 的通知被关）。
 - `reminderAgentManager.publishReminder`：`getValidReminders()` 返回 0 仍报 `1700002 The number of reminders exceeds the limit`；华为文档：普通应用须在 AGC 申请「代理提醒」开放能力权益，否则上限按 0 算。最终本轮未采用，移除试验代码与 PUBLISH_AGENT_REMINDER 声明。
+
+## 8. 补充（2026-12-17 17:50）：本人选 A，系统日历通知打开后提醒弹出成功
+- 在平板 设置 → 通知和状态栏 → 应用 → 「日历」打开通知开关（截图 148），之后用日历事件 `reminderTime=[1440,60]` 建「明天17:50 通知回归2」；17:50 系统弹出日历横幅通知「通知回归2 / 明天 17:50-18:05 / 不再提醒 / 稍后提醒」（`harmony/evidence/155_reminder_banner_5.jpeg`）；系统日志 `NotificationDataManager: SaveNtf __100_20020069_com.huawei.hmos.calendar_REMINDER_AGENT_284`、`BannerNotificationView --> banner onAppear` 对得上。
+- 结论：走日历 `reminderTime` 的提醒现在可用（与 Android 模型一致，依赖系统日历通知开关）。不再需要 reminderAgentManager（仍需 AGC 代理提醒权益）。

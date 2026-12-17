@@ -690,7 +690,7 @@ export struct SettingsPage {
       this.hint('版本、机型、设置和运行信息，自动打成一个包', 6, 0)
       this.checkboxRow('记录详细日志（24 小时）', false, false, 12)
       this.hint(VERBOSE_HINT_OFF, 0, 0)
-      this.tonalButton('隐私政策', 10)
+      this.tonalButtonOpen('隐私政策', 10, 'privacy')
       this.tonalButton('新手引导', 6)
       this.tonalButton('运行体检', 6)
       this.subHeadWithHelp('系统权限', 'a11y')

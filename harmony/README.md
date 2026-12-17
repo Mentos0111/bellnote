@@ -102,3 +102,8 @@ cd harmony
 - 新增 `pages/AboutPage.ets`（AboutActivity + activity_about.xml 对齐）：深色 ActionBar「关于 Bellnote」+ 返回；图标/名称/版本 3.22.0 (32200)/tagline；信息卡 5 行（版本、开发者 Mentos、反馈入口、项目主页、MIT License）；隐私说明；「反馈问题（附诊断包）」按钮（FeedbackActivity 未做 → 保留原文案，toast 未适配）；「在 GitHub 上查看」；版权 © 2026 Mentos。
 - 设置→版本信息→关于 Bellnote 进入；返回回到设置且保留展开/滚动；系统返回回首页。反馈/项目链接 `UIAbilityContext.openLink`，失败按原版 toast/复制剪贴板。
 - 真机 evidence 131–136；构建 build_about1.log；HAP unsigned 421,913 B `81FFBE9B…` / signed 462,966 B `3E272EBC…`。未验：openLink 拉起浏览器、剪贴板回退、像素同 Android 并排。
+
+## 隐私政策页 + 提醒打通（2026-12-17 17:50）
+- 新增 `model/PrivacyText.ets`（正文逐字取自 Android 3.22.0 PrivacyText.BODY，3517 字）与 `pages/PrivacyPage.ets`（activity_privacy.xml）：ActionBar「Bellnote」+ ←、`隐私政策` 24 bold、`最后更新：2026-11-12`（照 XML 静态字）、可滚动正文 14sp、底部「我知道了」→ 回设置。设置→诊断与帮助→隐私政策 真跳页；返回保留设置展开与滚动。evidence 137–140。
+- **提醒（本人选 A）**：平板 设置→通知和状态栏→应用→「日历」打开通知（evidence 148）。再建「明天17:50 通知回归2」（reminderTime=[1440,60]），17:50 截到日历提醒横幅「通知回归2 / 明天 17:50-18:05 / 不再提醒 / 稍后提醒」（`155_reminder_banner_5.jpeg`）。**「双提醒」现在能真实弹**（依赖系统日历通知开关）；测试事件 283/284 已删（156）。
+- 构建 build_privacy1.log；HAP signed 486,817 B `5C4803BF…` / unsigned 447,054 B `09814C28…`。
