@@ -1,0 +1,893 @@
+﻿/**
+ * 跨设备同步页（Android 3.22.0 SyncActivity.kt + activity_sync.xml 的 ArkUI 移植）。
+ * 结构/文案/按钮顺序照原版；本轮只接「仅 Bellnote 账本」范围：新建/加入/立即同步/导出/导入/停用/复制配对码。
+ * 「分享配对码」「处理冲突」「系统日历全部待办」未适配：保留原按钮/选项，点按如实提示，不假装成功。
+ */
+import { common } from '@kit.AbilityKit';
+import { pasteboard } from '@kit.BasicServicesKit';
+import { picker, fileIo as fs } from '@kit.CoreFileKit';
+import {
+  ApplyReport, ExportResult, ImportInspection, NetSyncResult, SyncEngine, SyncStatus, describeNetError,
+  syncUserMessage
+} from '../sync/SyncEngine';
+import { MAX_PACKAGE_BYTES, NTFY_DEFAULT, SyncFormatException, checkEndpoint } from '../sync/SyncModels';
+import { SCOPE_ALL_CALENDAR, SCOPE_BELLNOTE } from '../sync/SyncCodec';
+
+const WINDOW_BG = '#F7F7F6';
+const SURFACE = '#FFFFFF';
+const CARD_STROKE = '#E6EDEB';
+const PRIMARY = '#1F2321';
+const PRIMARY_DARK = '#0E1110';
+const TEXT_PRIMARY = '#15181A';
+const TEXT_SECONDARY = '#6D7375';
+const ON_PRIMARY = '#FFFFFF';
+const DANGER = '#C94848';
+const ACCENT = '#9A7B2E';
+
+const SYNC_INTRO = '默认关闭。可选两种同步范围：① 仅 Bellnote（默认）：只同步 Bellnote 自己的待办账本（标题、开始时间、时长、备注、重复规则、是否删除）；② 系统日历全部待办：另外同步可写日历里今天起未结束的日程（含其他 App 建的全天、重复、带地点/备注的日程）。不同步本机 eventId、日历账号、设置、AI Key、ntfy 收件设置和日志。';
+const SCOPE_LABEL = '同步范围（新建时选；加入时跟随对方配对码）';
+const SCOPE_EXPLAIN = '仅 Bellnote：只带 Bellnote 自己记的待办，行为和以前完全一样。\n系统日历全部待办：只扫可写的系统日历里「今天本地零点起还没结束」的日程（含全天、跨天、重复系列整条、地点、备注、原始重复规则；不含只读的节假日/生日订阅，也不含多年以前已结束的历史）。含参会人的账号日程只作只读单向复制：另一台只收到独立本机日历「同步日程」里的只读副本，参会人和组织者不外传、不发邀请，也绝不回写原账号；无参会人的日程才可双向，并发改动两份都留、到冲突页选。会加密上传更多日程（联网同步包上限 64KB，太大时请用离线同步包）。启用后不能直接改范围：要先停用，再重新新建/加入。';
+const SERVER_LABEL = 'ntfy 服务器地址（新建/加入后，只在打开 App、保存或点「立即同步」时加密中转）';
+const CREATE_HINT = '新建：随机生成 256 位钥匙、空间号和一个专用 ntfy 主题；加入：粘贴对方当面给的配对码（BNSYNC1. 开头）。配对可以不联网完成；加入后打开 App / 保存时自动同步，也可点「立即同步」或离线传同步包。';
+const PAIR_HINT = '配对码就是钥匙：只当面给信任的设备，不要发群里；谁拿到它就能解开同步包。丢了就停用同步后新建同步空间。';
+const OFFLINE_HINT = '同步包是压缩后加密的版本快照，要用这把钥匙打开；导入前会先显示「新增 / 修改 / 删除 / 冲突」预览，确认后才动账本和日历。导入同一个包两次不会重复新增。';
+const DISABLE_HINT = '停用只清这台手机上的同步配置、钥匙、同步版本、日历映射与冲突暂存；本机待办和日历不动（之前收进「同步日程」日历的副本会留成本机普通日程）。要换同步范围，先停用再重新新建/加入。';
+const FOOTER_PRIVACY = '隐私：默认关闭。开启后只在你打开 App / 保存后自动触发或点「立即同步」时，把端到端加密的同步快照经你选的 ntfy 服务器短期中转（服务器只看到随机主题和密文，看不到标题、备注、地点和钥匙）；它不是云端长期备份，设备都离线或清掉数据时无法找回。范围选「系统日历全部待办」时只上传可写日历里今天起未结束的日程（标题、时间、全天、地点、备注、原始重复规则）；参会人、组织者、邀请、通知、颜色、附件、时区细节和账号信息不传、不同步。收到的系统日程只写本机独立日历「同步日程」，不写进任何邮箱/Google 账号。不会自动同步设置或 AI Key。离线同步包照旧可用。';
+const NET_STATUS_DEFAULT = '联网同步已开启：打开 App / 本地保存后会自动同步，也可以点上面的「立即同步」。';
+const NET_STATUS_TAIL = '只在你触发时经 ntfy 短期中转端到端加密的账本快照；不是云端长期备份。';
+const JOIN_DIALOG_HINT = '加入会开启同一个同步空间。同步范围自动跟随对方的配对码：旧码 = 仅 Bellnote；带范围的码会显示在同步页顶部，加入后不能直接改（要换先停用再重新加入）。\n\n加入不会动你现有的系统日历原件；之后打开 App / 保存后会自动经 ntfy 加密同步，也可点「立即同步」；没网时导入对方导出的同步包也能传。本机已有的「同标题 + 同开始时间」同类型记录会按同一件事合并。若对方范围含系统日历：收到的是独立本机日历「同步日程」里的副本（含参会人的只读单向、不回写原账号、不发邀请）。\n\n配对码就是钥匙：只当面给信任的设备，不要发群里。';
+
+function pad2(n: number): string {
+  return n < 10 ? '0' + n.toString() : n.toString();
+}
+
+function formatTime(at: number): string {
+  const d = new Date(at);
+  return pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+}
+
+function stampForFile(): string {
+  const d = new Date();
+  return d.getFullYear().toString() + pad2(d.getMonth() + 1) + pad2(d.getDate()) + '-' +
+    pad2(d.getHours()) + pad2(d.getMinutes());
+}
+
+@Component
+export struct SyncPage {
+  onBack: () => void = () => {
+  };
+  @State loaded: boolean = false;
+  @State syncEnabled: boolean = false;
+  @State spaceId: string = '';
+  @State server: string = '';
+  @State versionCount: number = 0;
+  @State conflictCount: number = 0;
+  @State lastResult: string = '';
+  @State lastResultAt: number = 0;
+  @State skippedBootstrap: number = 0;
+  @State lastNetSuccessAt: number = 0;
+  @State lastNetError: string = '';
+  @State lastNetSummary: string = '';
+  @State lastNetErrorAt: number = 0;
+  @State scope: string = SCOPE_BELLNOTE;
+  @State pairCode: string = '';
+  @State serverText: string = NTFY_DEFAULT;
+  @State scopeIndex: number = 0;
+  @State joinOpen: boolean = false;
+  @State joinCode: string = '';
+  @State busy: boolean = false;
+  @State syncing: boolean = false;
+  private engine: SyncEngine | null = null;
+  private reloading: boolean = false;
+
+  aboutToAppear(): void {
+    const ctx = getContext(this) as common.UIAbilityContext;
+    this.engine = new SyncEngine(ctx);
+    this.reloadOnBackground();
+  }
+
+  private toast(message: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: message, duration: 3000 });
+    } catch (e) {
+      // ignore
+    }
+  }
+
+  private codeOf(e: Object): string {
+    if (e instanceof SyncFormatException) {
+      return (e as SyncFormatException).code;
+    }
+    return '';
+  }
+
+  private async refresh(): Promise<void> {
+    if (this.engine === null) {
+      return;
+    }
+    try {
+      const st: SyncStatus = await this.engine.status();
+      this.syncEnabled = st.enabled;
+      this.spaceId = st.spaceId;
+      this.server = st.server;
+      this.versionCount = st.versionCount;
+      this.conflictCount = st.conflictCount;
+      this.lastResult = st.lastResult;
+      this.lastResultAt = st.lastResultAt;
+      this.skippedBootstrap = st.skippedBootstrap;
+      this.lastNetSuccessAt = st.lastNetSuccessAt;
+      this.lastNetError = st.lastNetError;
+      this.lastNetSummary = st.lastNetSummary;
+      this.lastNetErrorAt = st.lastNetErrorAt;
+      this.scope = st.scope;
+      this.loaded = true;
+      if (st.enabled) {
+        this.pairCode = await this.engine.pairCode();
+      } else {
+        this.pairCode = '';
+      }
+    } catch (e) {
+      // 状态读失败保持上次渲染（不伪造成功）
+      this.loaded = true;
+    }
+  }
+
+  /** 对齐 Android reloadOnBackground：先幂等补齐（recoverAll），再读状态/配对码。 */
+  private async reloadOnBackground(): Promise<void> {
+    if (this.engine === null || this.reloading) {
+      return;
+    }
+    this.reloading = true;
+    try {
+      try {
+        await this.engine.recoverAll();
+      } catch (e) {
+        // 下次再打开 / 下次同步重试
+      }
+      await this.refresh();
+    } finally {
+      this.reloading = false;
+    }
+  }
+
+  // ---------------- 新建 / 加入 ----------------
+
+  private onCreateSpace(): void {
+    if (this.busy || this.engine === null) {
+      return;
+    }
+    if (this.scopeIndex === 1) {
+      // 本版未实现「系统日历全部待办」：明确提示，不假装新建成功
+      this.toast(syncUserMessage('calendar-unsupported'));
+      return;
+    }
+    const input = this.serverText.trim().length === 0 ? NTFY_DEFAULT : this.serverText;
+    const check = checkEndpoint(input);
+    if (!check.ok) {
+      AlertDialog.show({
+        title: '服务器地址不对',
+        message: check.reason,
+        confirm: { value: '知道了', action: () => {
+        } }
+      });
+      return;
+    }
+    this.busy = true;
+    const engine = this.engine;
+    engine.createSpace(check.normalized, SCOPE_BELLNOTE).then(() => {
+      this.busy = false;
+      this.reloadAndThen(true);
+    }).catch((e: Object) => {
+      this.busy = false;
+      this.toast('新建失败：' + this.describeError(e));
+    });
+  }
+
+  private describeError(e: Object): string {
+    const code = this.codeOf(e);
+    if (code.length > 0) {
+      return syncUserMessage(code);
+    }
+    return '内部错误';
+  }
+
+  private reloadAndThen(showCreated: boolean): void {
+    this.reloadOnBackground().then(() => {
+      if (showCreated) {
+        this.showCreatedDialog();
+      }
+    });
+  }
+
+  private showCreatedDialog(): void {
+    AlertDialog.show({
+      title: '已新建同步空间',
+      message: '同步范围：仅 Bellnote（配对码里带着范围，加入的设备会跟着用；要改范围须先停用再新建/加入）。\n\n' +
+        '配对码已经生成在本页——它就是钥匙，只当面给信任的设备，不要发群里。\n\n' +
+        '下一步：另一台设备粘贴配对码「加入同步空间」。两台都开着 App 时会经 ntfy 自动加密同步，' +
+        '也可以点「立即同步」。没网时仍可点「导出同步包」，用系统文件管理器或分享面板传给另一台，' +
+        '对方加入后再导入这个包。',
+      primaryButton: {
+        value: '复制配对码',
+        action: () => {
+          this.copyCode();
+        }
+      },
+      secondaryButton: {
+        value: '知道了',
+        action: () => {
+        }
+      }
+    });
+  }
+
+  private onJoinTap(): void {
+    if (this.joinOpen) {
+      this.doJoin();
+    } else {
+      this.joinOpen = true;
+    }
+  }
+
+  private doJoin(): void {
+    if (this.busy || this.engine === null) {
+      return;
+    }
+    this.busy = true;
+    this.engine.joinSpace(this.joinCode).then(() => {
+      this.busy = false;
+      this.joinOpen = false;
+      this.joinCode = '';
+      this.toast('已加入同步空间。打开 App / 保存后会自动联网同步，也可点「立即同步」或导入离线包');
+      this.reloadOnBackground();
+    }).catch((e: Object) => {
+      this.busy = false;
+      this.toast('加入失败：' + this.describeError(e));
+    });
+  }
+
+  // ---------------- 配对码 / 复制 ----------------
+
+  private async copyCode(): Promise<void> {
+    const code = this.pairCode;
+    if (code.length === 0) {
+      return;
+    }
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, code);
+      await pasteboard.getSystemPasteboard().setData(data);
+      this.toast('配对码已复制。它就是钥匙：只当面给信任的设备，不要发群里');
+    } catch (e) {
+      this.toast('复制失败：' + this.describeError(e));
+    }
+  }
+
+  // ---------------- 立即同步（联网中转） ----------------
+
+  private startNetSync(): void {
+    if (this.syncing || this.engine === null) {
+      return;
+    }
+    if (!this.syncEnabled) {
+      this.toast('同步还没开启');
+      return;
+    }
+    this.syncing = true;
+    const engine = this.engine;
+    engine.syncNow().then((result: NetSyncResult) => {
+      this.syncing = false;
+      if (result.ok) {
+        this.toast('同步完成：新增 ' + result.added + ' / 修改 ' + result.changed + ' / 删除 ' + result.deleted +
+          ' / 冲突 ' + result.conflicts);
+      } else {
+        this.toast('同步失败：' + describeNetError(result.error));
+      }
+      this.reloadOnBackground();
+    }).catch(() => {
+      this.syncing = false;
+      this.toast('同步失败：内部错误（本机数据没动）');
+      this.reloadOnBackground();
+    });
+  }
+
+  // ---------------- 导出 ----------------
+
+  private onExportTap(): void {
+    if (this.busy || this.engine === null) {
+      return;
+    }
+    this.doExport();
+  }
+
+  private async doExport(): Promise<void> {
+    this.busy = true;
+    let uri = '';
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const docPicker = new picker.DocumentViewPicker(ctx);
+      const options = new picker.DocumentSaveOptions();
+      options.newFileNames = ['bellnote-sync-' + stampForFile() + '.bnsync'];
+      const uris = await docPicker.save(options);
+      if (uris === undefined || uris.length === 0) {
+        this.busy = false;
+        return;
+      }
+      uri = uris[0];
+    } catch (e) {
+      this.busy = false;
+      this.toast('导出失败：文件打不开');
+      return;
+    }
+    try {
+      const engine = this.engine;
+      if (engine === null) {
+        this.busy = false;
+        return;
+      }
+      const result: ExportResult = await engine.exportPackage();
+      const file = fs.openSync(uri, fs.OpenMode.READ_WRITE);
+      try {
+        const buf = result.bytes.buffer.slice(result.bytes.byteOffset,
+          result.bytes.byteOffset + result.bytes.byteLength) as ArrayBuffer;
+        fs.writeSync(file.fd, buf);
+      } finally {
+        fs.closeSync(file);
+      }
+      this.toast('已导出同步包：' + result.versionCount + ' 个版本，' + result.bytes.length + ' 字节');
+    } catch (e) {
+      this.toast('导出失败：' + this.describeError(e));
+    }
+    this.busy = false;
+    this.reloadOnBackground();
+  }
+
+  // ---------------- 导入（预览 → 确认） ----------------
+
+  private onImportTap(): void {
+    if (this.busy || this.engine === null) {
+      return;
+    }
+    this.doImportPick();
+  }
+
+  private async doImportPick(): Promise<void> {
+    this.busy = true;
+    let uri = '';
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const docPicker = new picker.DocumentViewPicker(ctx);
+      const options = new picker.DocumentSelectOptions();
+      options.maxSelectNumber = 1;
+      const uris = await docPicker.select(options);
+      if (uris === undefined || uris.length === 0) {
+        this.busy = false;
+        return;
+      }
+      uri = uris[0];
+    } catch (e) {
+      this.busy = false;
+      return;
+    }
+    try {
+      const file = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+      let bytes: Uint8Array;
+      try {
+        const stat = fs.statSync(file.fd);
+        if (stat.size > MAX_PACKAGE_BYTES) {
+          throw new SyncFormatException('too-large');
+        }
+        const buf = new ArrayBuffer(stat.size);
+        const n = fs.readSync(file.fd, buf);
+        bytes = new Uint8Array(buf, 0, n);
+      } finally {
+        fs.closeSync(file);
+      }
+      const engine = this.engine;
+      if (engine === null) {
+        this.busy = false;
+        return;
+      }
+      const insp: ImportInspection = await engine.inspectImport(bytes);
+      this.busy = false;
+      this.showImportPreview(insp);
+    } catch (e) {
+      this.busy = false;
+      this.toast('导入失败：' + this.describeError(e) + '；本机数据没有改动');
+    }
+  }
+
+  private showImportPreview(insp: ImportInspection): void {
+    const d = insp.plan.diff;
+    let message = '新增 ' + d.added + ' 条 / 修改 ' + d.changed + ' 条 / 删除 ' + d.deleted + ' 条 / 冲突 ' +
+      d.conflicts + ' 条\n';
+    if (d.conflicts > 0) {
+      message += '冲突的待办不会自动选一方，也不会丢任何一份；导入后在「处理冲突」里逐个选。\n';
+    }
+    message += '确认时还会再核对一次本机状态；如果预览之后本机又变了，会拒绝并请你重新预览。';
+    AlertDialog.show({
+      title: '导入前预览',
+      message: message,
+      primaryButton: {
+        value: '确认导入',
+        action: () => {
+          this.applyInspection(insp);
+        }
+      },
+      secondaryButton: {
+        value: '取消',
+        action: () => {
+        }
+      }
+    });
+  }
+
+  private applyInspection(insp: ImportInspection): void {
+    if (this.busy || this.engine === null) {
+      return;
+    }
+    this.busy = true;
+    this.engine.applyImport(insp).then((report: ApplyReport) => {
+      this.busy = false;
+      this.toast('已导入：新增 ' + report.added + ' / 修改 ' + report.changed + ' / 删除 ' + report.deleted +
+        ' / 冲突 ' + report.conflicts);
+      this.reloadOnBackground();
+    }).catch((e: Object) => {
+      this.busy = false;
+      const code = this.codeOf(e);
+      if (code === 'preview-stale') {
+        AlertDialog.show({
+          title: '本机状态变过了',
+          message: '预览之后这台手机又新增 / 修改 / 删除了待办，旧预览作废，这次没有导入（你的新改动都还在）。请重新点「导入同步包」再预览确认。',
+          confirm: { value: '知道了', action: () => {
+          } }
+        });
+      } else {
+        this.toast('导入失败：' + syncUserMessage(code) + '；这次没有改动本机账本');
+      }
+      this.reloadOnBackground();
+    });
+  }
+
+  // ---------------- 停用 ----------------
+
+  private confirmDisable(): void {
+    AlertDialog.show({
+      title: '停用跨设备同步？',
+      message: '本机待办和日历不会动；之前收进「同步日程」日历的副本会留下，成为本机普通日程。\n' +
+        '会清掉这台手机上的同步配置、钥匙、同步版本、日历映射和冲突暂存；以后要同步得新建同步空间或重新加入。要换同步范围也是先停用，再重新新建/加入。',
+      primaryButton: {
+        value: '停用',
+        action: () => {
+          this.doDisable();
+        }
+      },
+      secondaryButton: {
+        value: '取消',
+        action: () => {
+        }
+      }
+    });
+  }
+
+  private async doDisable(): Promise<void> {
+    if (this.busy || this.engine === null) {
+      return;
+    }
+    this.busy = true;
+    try {
+      await this.engine.disable();
+      this.syncEnabled = false;
+      this.pairCode = '';
+      this.toast('已停用；本机待办和日历没动');
+      await this.refresh();
+    } catch (e) {
+      this.toast('停用失败：' + this.describeError(e));
+    }
+    this.busy = false;
+    this.reloadOnBackground();
+  }
+
+  // ---------------- 展示文案 ----------------
+
+  private scopeText(): string {
+    if (this.scope === SCOPE_ALL_CALENDAR) {
+      return '同步范围：系统日历全部待办\n扫可写日历里「今天本地零点起还没结束」的日程（含全天、跨天、重复系列整条、地点、备注、原始重复规则）；' +
+        '不含只读节假日/生日订阅和多年以前已结束的历史。含参会人的账号日程只读单向：只收进本机独立日历「同步日程」的副本，' +
+        '不传参会人/组织者、不发邀请、绝不回写原账号；无参会人的才双向、并发冲突两份都留到冲突页选。\n改范围须先停用，再重新新建/加入。';
+    }
+    return '同步范围：仅 Bellnote（只同步 Bellnote 自己的待办账本，行为同以前）。\n' +
+      '要改成「系统日历全部待办」须先停用，再重新新建/加入。';
+  }
+
+  private stateText(): string {
+    return '联网同步已开启 · 端到端加密，经 ntfy 专用主题中转\n空间号：' + this.spaceId.substring(0, 8) + '…\n服务器：' +
+      this.server + '\n同步版本：' + this.versionCount + ' 个';
+  }
+
+  private lastText(): string {
+    if (this.lastResult.length === 0) {
+      return '上次操作：还没有';
+    }
+    return '上次操作：' + formatTime(this.lastResultAt) + ' ' + this.lastResult;
+  }
+
+  private netStatusText(): string {
+    let sb = '';
+    if (this.syncing) {
+      sb += '正在联网同步…';
+    }
+    if (!this.syncing && this.lastNetError.length > 0) {
+      sb += '上次联网同步失败：' + describeNetError(this.lastNetError);
+      if (this.lastNetErrorAt > 0) {
+        sb += '（' + formatTime(this.lastNetErrorAt) + '）';
+      }
+    }
+    if (this.lastNetSuccessAt > 0) {
+      if (sb.length > 0) {
+        sb += '\n';
+      }
+      sb += '上次成功：' + formatTime(this.lastNetSuccessAt) + ' ' + this.lastNetSummary;
+    }
+    if (sb.length === 0) {
+      sb = NET_STATUS_DEFAULT;
+    }
+    sb += '\n' + NET_STATUS_TAIL;
+    return sb;
+  }
+
+  private conflictText(): string {
+    if (this.conflictCount > 0) {
+      return '冲突待处理：' + this.conflictCount + ' 条（未选之前不猜，也不丢任何一份）';
+    }
+    return '冲突待处理：0 条';
+  }
+
+  private warningText(): string {
+    const warnings: string[] = [];
+    if (this.skippedBootstrap > 0) {
+      warnings.push('有 ' + this.skippedBootstrap + ' 条旧待办数据不合法（如标题为空 / 时长异常），没纳入同步。' +
+        '请回首页编辑修正或删除后，停用同步再重新新建 / 加入同步空间。');
+    }
+    if (this.versionCount >= 45000) {
+      warnings.push('同步版本快接近上限（' + this.versionCount + ' / 50000）：' +
+        '建议停用同步后新建同步空间来清掉旧版本历史（本机待办不会丢）。');
+    }
+    return warnings.join('\n');
+  }
+
+  private pairCodeText(): string {
+    return this.pairCode.length > 0 ? this.pairCode : '（配对码读取失败，请停用后新建同步空间）';
+  }
+
+  // ---------------- UI ----------------
+
+  @Builder
+  topBar() {
+    Row() {
+      Row() {
+        Text('←')
+          .fontSize(26)
+          .fontColor(ON_PRIMARY)
+      }
+      .width(44)
+      .height(44)
+      .justifyContent(FlexAlign.Center)
+      .onClick(() => {
+        this.onBack();
+      })
+
+      Text('跨设备同步')
+        .fontSize(20)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(ON_PRIMARY)
+        .margin({ left: 4 })
+      Blank()
+    }
+    .width('100%')
+    .height(56)
+    .backgroundColor(PRIMARY_DARK)
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  hint(text: string, marginTop: number) {
+    Text(text)
+      .width('100%')
+      .fontSize(12)
+      .lineHeight(18)
+      .fontColor(TEXT_SECONDARY)
+      .margin({ top: marginTop })
+  }
+
+  @Builder
+  sectionLabel(text: string, marginTop: number) {
+    Text(text)
+      .width('100%')
+      .fontSize(13)
+      .fontWeight(FontWeight.Bold)
+      .fontColor(TEXT_SECONDARY)
+      .margin({ top: marginTop })
+  }
+
+  @Builder
+  formLabel(text: string, marginTop: number) {
+    Text(text)
+      .width('100%')
+      .fontSize(12)
+      .fontColor(TEXT_SECONDARY)
+      .letterSpacing(0.24)
+      .margin({ top: marginTop })
+  }
+
+  @Builder
+  primaryButton(label: string, marginTop: number, tap: number, disabled: boolean) {
+    Button(label, { type: ButtonType.Normal })
+      .width('100%')
+      .height(44)
+      .fontSize(16)
+      .fontWeight(FontWeight.Bold)
+      .fontColor(ON_PRIMARY)
+      .backgroundColor(PRIMARY)
+      .borderRadius(18)
+      .margin({ top: marginTop })
+      .opacity(disabled ? 0.45 : 1)
+      .enabled(!disabled)
+      .onClick(() => {
+        if (tap === 1) {
+          this.onCreateSpace();
+        } else if (tap === 2) {
+          this.startNetSync();
+        }
+      })
+  }
+
+  @Builder
+  tonalButton(label: string, marginTop: number, tap: number, disabled: boolean) {
+    Button(label, { type: ButtonType.Normal })
+      .width('100%')
+      .height(44)
+      .fontSize(15)
+      .fontWeight(FontWeight.Bold)
+      .fontColor(PRIMARY)
+      .backgroundColor(SURFACE)
+      .borderRadius(16)
+      .border({ width: 1, color: CARD_STROKE })
+      .margin({ top: marginTop })
+      .opacity(disabled ? 0.45 : 1)
+      .enabled(!disabled)
+      .onClick(() => {
+        if (tap === 1) {
+          this.onJoinTap();
+        } else if (tap === 2) {
+          this.copyCode();
+        } else if (tap === 3) {
+          this.toast('该功能暂未适配');
+        } else if (tap === 4) {
+          this.onExportTap();
+        } else if (tap === 5) {
+          this.onImportTap();
+        } else if (tap === 6) {
+          this.toast('冲突处理页暂未适配；两份版本都已保留，不会自动选边');
+        }
+      })
+  }
+
+  @Builder
+  dangerButton(label: string, marginTop: number) {
+    Button(label, { type: ButtonType.Normal })
+      .width('100%')
+      .height(44)
+      .fontSize(15)
+      .fontColor(DANGER)
+      .backgroundColor(SURFACE)
+      .borderRadius(16)
+      .border({ width: 1, color: CARD_STROKE })
+      .margin({ top: marginTop })
+      .onClick(() => {
+        this.confirmDisable();
+      })
+  }
+
+  @Builder
+  radioRow(label: string, index: number) {
+    Row() {
+      Stack() {
+        if (this.scopeIndex === index) {
+          Row()
+            .width(10)
+            .height(10)
+            .borderRadius(5)
+            .backgroundColor(ACCENT)
+        }
+      }
+      .width(20)
+      .height(20)
+      .borderRadius(10)
+      .border({ width: 1.5, color: this.scopeIndex === index ? ACCENT : TEXT_SECONDARY })
+      .margin({ right: 8 })
+
+      Text(label)
+        .layoutWeight(1)
+        .fontSize(15)
+        .fontColor(TEXT_PRIMARY)
+        .lineHeight(22)
+    }
+    .width('100%')
+    .padding({ top: 6, bottom: 6 })
+    .alignItems(VerticalAlign.Center)
+    .onClick(() => {
+      this.scopeIndex = index;
+    })
+  }
+
+  @Builder
+  disabledGroup() {
+    Column() {
+      this.sectionLabel(SCOPE_LABEL, 2)
+      Column() {
+        this.radioRow('仅 Bellnote（默认）', 0)
+        this.radioRow('系统日历全部待办', 1)
+      }
+      .width('100%')
+
+      this.hint(SCOPE_EXPLAIN, 4)
+      this.formLabel(SERVER_LABEL, 8)
+      TextInput({ text: this.serverText, placeholder: 'https://ntfy.sh' })
+        .width('100%')
+        .height(48)
+        .fontSize(15)
+        .fontColor(TEXT_PRIMARY)
+        .placeholderColor(TEXT_SECONDARY)
+        .backgroundColor(SURFACE)
+        .borderRadius(14)
+        .border({ width: 1, color: CARD_STROKE })
+        .padding({ left: 12, right: 12 })
+        .margin({ top: 6 })
+        .onChange((value: string) => {
+          this.serverText = value;
+        })
+
+      this.primaryButton('新建同步空间', 14, 1, this.busy)
+      this.tonalButton('加入同步空间', 10, 1, this.busy)
+
+      if (this.joinOpen) {
+        Column() {
+          Text(JOIN_DIALOG_HINT)
+            .width('100%')
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor(TEXT_SECONDARY)
+          TextArea({ text: this.joinCode, placeholder: '粘贴对方的配对码（BNSYNC1. 开头）' })
+            .width('100%')
+            .height(96)
+            .fontSize(13)
+            .fontColor(TEXT_PRIMARY)
+            .placeholderColor(TEXT_SECONDARY)
+            .backgroundColor(SURFACE)
+            .borderRadius(12)
+            .border({ width: 1, color: CARD_STROKE })
+            .margin({ top: 8 })
+            .onChange((value: string) => {
+              this.joinCode = value;
+            })
+          Row({ space: 10 }) {
+            Button('取消', { type: ButtonType.Normal })
+              .layoutWeight(1)
+              .height(40)
+              .fontSize(15)
+              .fontColor(PRIMARY)
+              .backgroundColor(SURFACE)
+              .borderRadius(16)
+              .border({ width: 1, color: CARD_STROKE })
+              .onClick(() => {
+                this.joinOpen = false;
+                this.joinCode = '';
+              })
+            Button('加入', { type: ButtonType.Normal })
+              .layoutWeight(1)
+              .height(40)
+              .fontSize(15)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(ON_PRIMARY)
+              .backgroundColor(PRIMARY)
+              .borderRadius(16)
+              .opacity(this.busy ? 0.45 : 1)
+              .enabled(!this.busy)
+              .onClick(() => {
+                this.doJoin();
+              })
+          }
+          .width('100%')
+          .margin({ top: 8 })
+        }
+        .width('100%')
+        .padding(12)
+        .backgroundColor(SURFACE)
+        .borderRadius(14)
+        .border({ width: 1, color: CARD_STROKE })
+        .margin({ top: 10 })
+      }
+
+      this.hint(CREATE_HINT, 10)
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  enabledGroup() {
+    Column() {
+      this.sectionLabel('同步状态', 2)
+      this.hint(this.scopeText(), 4)
+      this.hint(this.stateText(), 0)
+      this.hint(this.lastText(), 6)
+      if (this.warningText().length > 0) {
+        Text(this.warningText())
+          .width('100%')
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor(DANGER)
+          .margin({ top: 6 })
+      }
+      this.hint(this.conflictText(), 6)
+      this.primaryButton(this.syncing ? '正在同步…' : '立即同步', 10, 2, this.syncing)
+      this.hint(this.netStatusText(), 6)
+      this.tonalButton('处理冲突', 10, 6, this.conflictCount === 0)
+
+      this.sectionLabel('配对码（就是钥匙）', 14)
+      Text(this.pairCodeText())
+        .width('100%')
+        .fontSize(12)
+        .lineHeight(18)
+        .fontFamily('monospace')
+        .fontColor(TEXT_PRIMARY)
+        .backgroundColor(SURFACE)
+        .borderRadius(14)
+        .border({ width: 1, color: CARD_STROKE })
+        .padding(14)
+        .margin({ top: 6 })
+        .copyOption(CopyOptions.LocalDevice)
+      this.hint(PAIR_HINT, 6)
+      this.tonalButton('复制配对码', 10, 2, false)
+      this.tonalButton('分享配对码', 10, 3, false)
+
+      this.sectionLabel('离线同步包', 14)
+      this.tonalButton('导出同步包（.bnsync）', 6, 4, this.busy)
+      this.tonalButton('导入同步包（.bnsync）', 10, 5, this.busy)
+      this.hint(OFFLINE_HINT, 8)
+
+      this.sectionLabel('停用', 14)
+      this.dangerButton('停用同步', 6)
+      this.hint(DISABLE_HINT, 4)
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  build() {
+    Column() {
+      this.topBar()
+      Scroll() {
+        Column() {
+          this.hint(SYNC_INTRO, 6)
+          if (this.loaded && this.syncEnabled) {
+            this.enabledGroup()
+          } else if (this.loaded) {
+            this.disabledGroup()
+          }
+          this.hint(FOOTER_PRIVACY, 16)
+        }
+        .width('100%')
+        .padding({ left: 20, right: 20, top: 10, bottom: 28 })
+        .alignItems(HorizontalAlign.Start)
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .scrollBar(BarState.Auto)
+      .align(Alignment.Top)
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(WINDOW_BG)
+  }
+}

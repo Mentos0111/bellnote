@@ -18,6 +18,7 @@ import { OnboardingPage } from './OnboardingPage';
 import { AllEventsPage } from './AllEventsPage';
 import { HealthPage } from './HealthPage';
 import { ReconcilePage } from './ReconcilePage';
+import { SyncPage } from './SyncPage';
 import {
   addTodoWithLedger, deleteTodoWithLedger, recoverPendingTodoOps, updateTodoWithLedger
 } from '../data/TodoOps';
@@ -967,6 +968,11 @@ struct Index {
       this.stashUi();
       return true;
     }
+    if (this.screen === 'sync') {
+      this.screen = 'settings';
+      this.stashUi();
+      return true;
+    }
     if (this.screen === 'privacy') {
       this.leavePrivacy();
       return true;
@@ -1866,6 +1872,17 @@ struct Index {
           },
           onOpenOnboarding: () => {
             this.openOnboarding(true);
+          },
+          onOpenSync: () => {
+            this.screen = 'sync';
+            this.stashUi();
+          }
+        })
+      } else if (this.screen === 'sync') {
+        SyncPage({
+          onBack: () => {
+            this.screen = 'settings';
+            this.stashUi();
           }
         })
       } else if (this.screen === 'reconcile') {

@@ -339,3 +339,12 @@
 - **流程欠账**：没有 Harmony 自动化单测（全靠真机+日志）；未做与 Android 3.22.0 同尺寸并排/像素量测；多项 TODO 已列在对应回执。**下一步优先：对账的定时对账/通知接入与独立审查、新手引导、同步冲突（最重）/OCR·AI（需 Key）/截屏提醒（平台能力另探）。**
 
 - **独立审查复核（2026-12-17 19:05）**：审查员对 \c11d104\ 复核结论「**无阻塞**」——2 个阻塞已关闭（TodoOps 先落 pending 再写日历/账本、失败如实报不报成功、pending 未清禁修复；loadLedger 强校验坏账本整份 null、baselineDone 三态）。残余非阻塞：updateEvent 先写后抛的假设、pending 收尾会清当前未保存表单（罕见）、pending 坏了会 fail-closed 卡住写入（无放弃入口）、纯 identifier 恢复未实证、compare 不比 note（照 Android）。测试盲区见审查报告与回执。
+
+
+## 跨设备同步首轮（2026-12-17，仅 Bellnote 账本范围）
+
+- **范围**：只做「仅 Bellnote 账本」；Android 3.22.0 的 `SyncActivity`/`activity_sync.xml` 结构文案照原版，新增 `sync/` 纯逻辑（ArkTS 移植）+ `pages/SyncPage.ets`；设置→跨设备同步组改为真实摘要（`syncSummaryText`）+「打开跨设备同步」真跳页（`Index.screen='sync'`，返回设置）。
+- **新增文件**（`harmony/entry/src/main/ets/sync/`）：`SyncModels.ets`（TodoContent/SyncVersion/上限/校验/SyncIds/ntfy 地址规则，对齐 SyncModels.kt + NtfyEndpoint.kt）、`SyncMath.ets`（VersionMath/SyncLedger/ImportPlanner/指纹，对齐 VersionMath.kt）、`SyncCodec.ets`（BNSNAP01 快照 v1/v2 解码 + 编码 v1；BNSYNC1. 配对码 v1 编码/v1+v2 解码；CRC32）、`SyncCrypto.ets`（HKDF-SHA256 + AES-256-GCM 的 BNSYNC01 包；加密写 raw deflate stored 块，解密自实现 RFC1951 inflate（stored/固定/动态 Huffman））、`SyncWire.ets`（BNSYNC-N1 分片/组包/NDJSON/Tracker/ntfy wire）、`SyncEngine.ets`（引擎：新建/加入/导出/预览/确认/停用/立即同步/幂等补齐/摘要与错误码人话）。
+- **本机模型**：本机账本=现有 `TodoLedger(todo_ledger)` + 首页待办（系统日历本应用事件）。新建/加入时账本每条生成第一条版本（不合法跳过计数）；每次交换前用 `baseline` 与账本对比捕捉本地增改删（删→墓碑），远程结论经 `ImportPlanner`（首次同标题+同开始时间认领、规范 todoId=min）后**复用已审查的 TodoOps**（`addTodoWithLedger/updateTodoWithLedger/deleteTodoWithLedger`，含 pending 机制）落日历+账本。停用只清 `bellnote_sync` 偏好文件；账本/日历不动。
+- **未做（如实）**：① 范围「系统日历全部待办」未实现——两个单选项原样保留，选它点新建只 toast「…还没适配」，不创建；加入含该范围的 v2 配对码同样拒绝（`calendar-unsupported`）；② 冲突逐条选择页未做——「处理冲突」按钮保留、仅冲突数>0 可点，点按 toast「冲突处理页暂未适配；两份版本都已保留，不会自动选边」；数据层冲突不自动选边、全部版本保留、本机账本不被冲突结果覆盖；③「分享配对码」未接系统分享，点按 toast「该功能暂未适配」；④ 自动同步未接（打开 App/保存后自动同步、SyncAutoSync 未做）；只有「立即同步」手动；⑤ Android 的独立 `todos`/`sync_versions` SQLite 表、日历范围映射/队列未移植（harmony 无该表）。
+- **真机**：见下节（设备锁屏导致未完成时如实写）。

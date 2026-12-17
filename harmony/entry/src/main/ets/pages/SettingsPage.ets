@@ -2,6 +2,7 @@ import { uiState } from '../model/UiState';
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { http } from '@kit.NetworkKit';
+import { syncSummaryText } from '../sync/SyncEngine';
 
 // Android 3.22.0 values/colors.xml + themes.xml（默认 Ink 浅色主题）
 const WINDOW_BG = '#F7F7F6';
@@ -64,6 +65,7 @@ export struct SettingsPage {
   @State showDayProgress: boolean = true;
   @State remindText: string = '1440,60';
   @State endedStyle: string = 'wash';
+  @State syncSummary: string = SYNC_OFF_SUMMARY;
   onBack: () => void = () => {
   };
   onOpenAbout: () => void = () => {
@@ -75,6 +77,8 @@ export struct SettingsPage {
   onOpenReconcile: () => void = () => {
   };
   onOpenOnboarding: () => void = () => {
+  };
+  onOpenSync: () => void = () => {
   };
   private scroller: Scroller = new Scroller();
   private savingSettings: boolean = false;
@@ -108,6 +112,7 @@ export struct SettingsPage {
       const raw = await p.get('remind_list', '1440,60') as string;
       this.remindText = raw.length > 0 ? raw : '1440,60';
       this.endedStyle = await p.get('ended_style', 'wash') as string;
+      this.syncSummary = await syncSummaryText(ctx);
     } catch (e) {
       // 读偏好失败保持默认值；不崩
     }
@@ -506,6 +511,8 @@ export struct SettingsPage {
           this.onOpenReconcile();
         } else if (target === 'onboarding') {
           this.onOpenOnboarding();
+        } else if (target === 'sync') {
+          this.onOpenSync();
         }
       })
   }
@@ -819,8 +826,8 @@ export struct SettingsPage {
   @Builder
   sectionSync() {
     Column() {
-      this.hint(SYNC_OFF_SUMMARY, 8, 0)
-      this.tonalButton('打开跨设备同步', 10)
+      this.hint(this.syncSummary, 8, 0)
+      this.tonalButtonOpen('打开跨设备同步', 10, 'sync')
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
