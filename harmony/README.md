@@ -111,3 +111,7 @@ cd harmony
 ## 全部日程页（2026-12-17 17:55）
 - 新增 `pages/AllEventsPage.ets` + `CalendarStore.loadAllCalendarEvents/deleteAccessibleEvent`：抽屉「全部日程」真跳页；读 [-7天, +120天] 全部可访问日历事件（getAllCalendars 只含本应用可访问日历 → summary 诚实写「来自 Bellnote 可访问的日历」）；按天分组、卡片显示标题/时间/来源；点卡片 ActionSheet 编辑/删除（非本应用事件多「纳入 Bellnote 管理」→ 未做账本 → toast 未适配）；编辑复用编辑页，返回/保存回全部日程；删除弹原版确认并真删。
 - 真机 evidence 157–164：空态→快速记建事件→列表 1 条→ActionSheet→编辑并返回→确认删除→空态→首页。构建 build_alle1.log；HAP unsigned 500,799 B `3F716765…` / signed 540,589 B `D8F59773…`。未做：纳入管理、非本应用事件、全天、长列表滚动、编辑保存路径、像素并排。
+
+## 设置页「检查更新」手动检查（2026-12-17 18:00）
+- 设置→版本信息→检查更新 改为 `SettingsPage.checkUpdate()`：http GET Gitee 固定 version.json（UA Bellnote/3.22.0，8s 超时）→ 已是最新 toast「已是最新版（3.22.0）」/ 失败原版提示 / 有新版弹「发现新版本」（去下载 openLink、以后再说）。`module.json5` 加 ohos.permission.INTERNET。
+- 真机：165 截到「已是最新版（3.22.0）」。未验：失败/有新版/去下载。**没做**：启动自动查更新、更新日志、新版卡片。

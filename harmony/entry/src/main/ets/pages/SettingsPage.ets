@@ -1,6 +1,7 @@
 import { uiState } from '../model/UiState';
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
+import { http } from '@kit.NetworkKit';
 
 // Android 3.22.0 values/colors.xml + themes.xml（默认 Ink 浅色主题）
 const WINDOW_BG = '#F7F7F6';
@@ -17,6 +18,38 @@ const ACCENT = '#9A7B2E';
 const SYNC_OFF_SUMMARY = '未开启（默认关闭）。只同步 Bellnote 自己的待办账本；开启时可选「仅 Bellnote」或「系统日历全部待办」（可写日历、今天起未结束；含参会人的只读副本不回写）。不同步日历账号、设置、AI Key、ntfy 收件设置和日志。';
 const VERSION_HINT = '当前版本 3.22.0。每次打开 App 会自动查一次；这里可以手动再查。';
 const VERBOSE_HINT_OFF = '默认关闭。打开后会记录消息标题、正文和请求 URL，只存本机应用私有目录，24 小时后自动清除；关掉开关立即删除。';
+const VERSION_JSON_URL = 'https://gitee.com/Mentos0111/bellnote/releases/download/latest/version.json';
+const CURRENT_VERSION_NAME = '3.22.0';
+const CURRENT_VERSION_CODE = 32200;
+const UPDATE_CHECK_FAILED = '没查到更新信息：可能是网络没通，或服务器暂时没响应。过会儿再试。';
+
+class UpdateInfo {
+  versionName: string = '';
+  versionCode: number = 0;
+  notes: string = '';
+  downloadUrl: string = '';
+}
+
+/** UpdateChecker.prettify：去掉 Markdown 标记、列表符号换成「·」。 */
+function prettifyNotes(markdown: string): string {
+  const lines: string[] = markdown.split('\n');
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i].trim();
+    if (line.length === 0) {
+      continue;
+    }
+    while (line.startsWith('#')) {
+      line = line.substring(1).trim();
+    }
+    line = line.split('**').join('').split('`').join('');
+    if (line.startsWith('- ')) {
+      line = '· ' + line.substring(2);
+    }
+    out.push(line);
+  }
+  return out.join('\n');
+}
 
 /**
  * Android 3.22.0「设置」页（activity_settings.xml + SettingsActivity.kt）。
@@ -38,6 +71,7 @@ export struct SettingsPage {
   };
   private scroller: Scroller = new Scroller();
   private savingSettings: boolean = false;
+  private checkingUpdate: boolean = false;
   private headTops: number[] = [0, 0, 0, 0, 0, 0, 0, 0];
   private headHeights: number[] = [54, 54, 54, 54, 54, 54, 54, 54];
   private groupHeights: number[] = [0, 0, 0, 0, 0, 0, 0, 0];
@@ -110,6 +144,77 @@ export struct SettingsPage {
       this.toast('保存失败，请再试一次');
     } finally {
       this.savingSettings = false;
+    }
+  }
+
+  private openDownload(url: string): void {
+    const target = url.length > 0 ? url
+      : 'https://gitee.com/Mentos0111/bellnote/releases/download/latest/bellnote-latest.apk';
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      ctx.openLink(target);
+    } catch (e) {
+      this.toast(target);
+    }
+  }
+
+  /**
+   * 设置页「检查更新」（对齐 UpdateCenter.manualCheck / UpdateChecker）：
+   * 只读 Gitee 固定地址 version.json 的公开 GET（UA=Bellnote/<版本>，不带设备信息、不带 Key，8 秒超时）；
+   * 先 toast「正在检查更新…」；失败/已是最新都给一句 toast；有新版弹标题/副标题/说明，去下载/以后再说。
+   */
+  private async checkUpdate(): Promise<void> {
+    if (this.checkingUpdate) {
+      return;
+    }
+    this.checkingUpdate = true;
+    this.toast('正在检查更新…');
+    let req: http.HttpRequest | null = null;
+    try {
+      req = http.createHttp();
+      const resp = await req.request(VERSION_JSON_URL, {
+        method: http.RequestMethod.GET,
+        connectTimeout: 8000,
+        readTimeout: 8000,
+        header: { 'User-Agent': 'Bellnote/' + CURRENT_VERSION_NAME }
+      });
+      if (resp.responseCode !== 200 || typeof resp.result !== 'string') {
+        this.toast(UPDATE_CHECK_FAILED);
+        return;
+      }
+      const info = JSON.parse(resp.result as string) as UpdateInfo;
+      if (info.versionCode === undefined || info.versionCode <= CURRENT_VERSION_CODE) {
+        this.toast('已是最新版（' + CURRENT_VERSION_NAME + '）');
+        return;
+      }
+      const notes = info.notes !== undefined && info.notes.trim().length > 0
+        ? prettifyNotes(info.notes) : '这一版主要是修问题和优化细节。';
+      AlertDialog.show({
+        title: '发现新版本',
+        message: CURRENT_VERSION_NAME + '  →  ' + info.versionName + '（可以用新版了）\n\n' + notes,
+        primaryButton: {
+          value: '去下载',
+          action: () => {
+            this.openDownload(info.downloadUrl === undefined ? '' : info.downloadUrl);
+          }
+        },
+        secondaryButton: {
+          value: '以后再说',
+          action: () => {
+          }
+        }
+      });
+    } catch (e) {
+      this.toast(UPDATE_CHECK_FAILED);
+    } finally {
+      if (req !== null) {
+        try {
+          await req.destroy();
+        } catch (e2) {
+          // ignore
+        }
+      }
+      this.checkingUpdate = false;
     }
   }
 
@@ -345,6 +450,8 @@ export struct SettingsPage {
           this.onOpenAbout();
         } else if (target === 'privacy') {
           this.onOpenPrivacy();
+        } else if (target === 'checkUpdate') {
+          this.checkUpdate();
         }
       })
   }
@@ -670,7 +777,7 @@ export struct SettingsPage {
   @Builder
   sectionVersion() {
     Column() {
-      this.tonalButton('检查更新', 10)
+      this.tonalButtonOpen('检查更新', 10, 'checkUpdate')
       this.hint(VERSION_HINT, 6, 0)
       this.tonalButtonOpen('关于 Bellnote', 10, 'about')
     }

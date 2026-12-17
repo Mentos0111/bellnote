@@ -225,6 +225,11 @@
 - **平台差异（诚实写）**：Harmony `getAllCalendars()` 只返回本应用可访问的日历（日志 `calendars=1`，日历名显示 `Phone`）；读不到别家账号/订阅日历。所以 summary 改成「来自 Bellnote 可访问的日历」（Android 原文「来自手机所有日历」）；空态/卡片/弹窗文案照原版。**未做/未验**：纳入管理；非本应用事件；全天事件；长列表滚动；从全部日程编辑保存（路径已写、只验了返回）；其他日历删除；像素并排。本轮纯读列表+删除/复用编辑，不属高风险数据审查类（没有账本迁移/同步）。
 - 产物：`AllEventsPage.ets`、`CalendarStore.ets` 新函数、`Index.ets` 路由/返回、evidence 157–164；构建 `build_alle1.log` BUILD SUCCESSFUL；unsigned 500,799 B sha256 `3F716765…`、signed 540,589 B sha256 `D8F59773…`；最终首页干净、日历 `getEvents count=0`。
 
+## 五-H、设置页「检查更新」手动检查（2026-12-17 18:00）
+- 按 `UpdateCenter.manualCheck` / `UpdateChecker` 实现 `SettingsPage.checkUpdate()`：`@kit.NetworkKit` http GET `https://gitee.com/Mentos0111/bellnote/releases/download/latest/version.json`（公开 GET、`User-Agent: Bellnote/3.22.0`、8s 超时、不带设备信息/Key）；先 toast「正在检查更新…」；失败 toast 原版「没查到更新信息：可能是网络没通，或服务器暂时没响应。过会儿再试。」；`versionCode <= 32200` → toast「已是最新版（3.22.0）」（版本号由当前定值 3.22.0/32200）；有新版 → AlertDialog「发现新版本」副标题 `3.22.0 → 新版本（可以用新版了）` + `prettifyNotes(notes)`（去掉 Markdown 标记、`- `→`· `），按钮 去下载（`openLink(downloadUrl)`）/ 以后再说。`module.json5` 增加 `ohos.permission.INTERNET`（system_grant）。设置→版本信息→检查更新 由 toast 改真调用。
+- **真机已验**：设置→版本信息展开→点「检查更新」→ 约 0.4s 后截到 toast「已是最新版（3.22.0）」（165）；同时页面仍在版本信息展开。**未验**：fetch 失败提示、有新版弹窗（现在远程=3.22.0 没有新版可测，没造假数据）、去下载打开浏览器、`以后再说`、`prettifyNotes` 用真数据。**没做**：每次打开自动查一次（版本提示里的那句「每次打开 App 会自动查一次」目前仍不成立）、「更新完弹更新日志」、启动时 new version 卡片；这些留给后面的更新中心整页/启动流程。
+- 产物：`SettingsPage.ets` 检查更新、`module.json5` INTERNET、evidence 165–166；构建 `build_update1.log` BUILD SUCCESSFUL。HAP 指纹见回执。
+
 ## 六、下一步
 1. **需要本人拍板/操作**：提醒走 ① 打开系统「日历」通知，还是 ② 去 AGC 申请「代理提醒」权益。
 2. 下一屏：设置页「保存」真正落 Preferences + 按 Android Prefs.kt 默认值/键位接线所有开关/选择器/只读输入；做到真存、重开仍在、拒绝路径不写。
