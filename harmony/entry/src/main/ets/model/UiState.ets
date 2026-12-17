@@ -1,0 +1,23 @@
+/**
+ * 页面进程内界面状态（不写盘）：屏幕/抽屉/快速记输入/编辑页未保存草稿/分组收展/滚动位置/窗口宽高。
+ * 横竖屏切换或页面组件重建时由它保住「当前页面 + 未保存输入 + 选中项 + 滚动位置」。
+ * 已保存的待办另存本机 Preferences。
+ */
+export class UiState {
+  screen: string = 'home';
+  drawerOpen: boolean = false;
+  quickText: string = '';
+  editTitle: string = '';
+  editNote: string = '';
+  editDurationText: string = '60';
+  editRepeatIndex: number = 0;
+  editStartMillis: number = 0;
+  editExistingId: string = '';
+  collapsedGroups: string[] = [];
+  expandedGroups: string[] = [];
+  scrollOffset: number = 0;
+  widthVp: number = 0;
+  heightVp: number = 0;
+}
+
+export const uiState: UiState = new UiState();

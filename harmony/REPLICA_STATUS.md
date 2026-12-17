@@ -1,50 +1,67 @@
-# 鸿蒙原生版 · 方向变更后的现状与 1:1 复刻待改清单（2026-12-17）
+# 鸿蒙原生版 · 1:1 复刻 Android 3.21.9 · 对照表与现状（2026-12-17）
 
-## 一句话现状
+> **先说实话**：目前只是「首页/抽屉/编辑页/快速记一条的代码按 Android 3.21.9 原版布局、文案、尺寸、颜色写了一版并在本机 hvigor 编译通过」；
+> **没有重装到平板、没有真机截图、没有和原版并排对照，所以现在不能写 1:1 已通过，更不是全量完成。**
+> 之前的简化版（勾选完成等）已撤下，代码里不再有那些自创控件；启动占位页和「鸿蒙原生版启动中」文案已从工程删除。平板上的骨架包已由总管卸载（本次没有向平板安装任何新包）。
 
-按本人新指示**立即停止简化首版/自创 UI**。当前仓库里只有 commit `2cfbc89` 的**工程骨架**；自创的简化待办 UI 未提交、已从工作树撤下，平板已重装回骨架包。**没有做任何 1:1 复刻，不能当完成。**
+## 一、从 Android 3.21.9 抄下来的基准（逐项）
 
-## 已完成（仅工程骨架，commit `2cfbc89`）
+### 1) 首页 —— `activity_main.xml` + `MainActivity.kt` + `item_header.xml` + `item_todo.xml` + `TodoAdapter.kt`
+| Android 原版 | 原版尺寸/内容 | Harmony 当前实现（`entry/src/main/ets/pages/Index.ets`） | 状态 |
+|---|---|---|---|
+| 根 LinearLayout | paddingLeft/Right 20dp，windowBg `#F7F7F6` | `homeBody()` 左右 20vp、`WINDOW_BG #F7F7F6` | 代码对齐，未真机对照 |
+| 顶栏 FrameLayout 52dp：`btnMenu` 36dp（ic_menu，padding 7，marginStart -8，tint textSecondary #6D7375）；右侧 `brandPill`：`tvBrandName` "Bellnote" 15sp bold textPrimary `#15181A` + `tvVersionTop` "v3.21.9" 10sp textSecondary 6dp；`brandHalo/brandGlyph` 默认 gone | 见左 | `topBar()` + `ic_menu.svg`（从原矢量转）；`Text('Bellnote')` 15 bold + `Text('v3.21.9')` 10 + 6 | 代码对齐 |
+| 快速一行 marginTop 10dp：`etQuick` weight1 高44dp、`bg_input_hero`（surface 白 + 1dp primary `#1F2321` 描边、圆角100、padding LR 16）、hint "记一条待办…"，15sp；`btnQuickGo` 42dp圆、marginStart 10、bg `#0E1110`、白 ic_send；`btnShotIcon` 46dp圆、marginStart 8、bg `#F1F5F4` 1dp `#E6EDEB` 描边、ic_screenshot | 见左 | `quickRow()`：TextInput h44/border1 PRIMARY/radius22/padding LR16/font15/placeholder "记一条待办…"/enterKey Go；发送圆 42 bg PRIMARY_DARK + ic_send（白）；截图圆 46 bg ICON_BG + 描边 + ic_screenshot；截图入口点击提示「该功能暂未适配」 | 代码对齐；快速解析已移植（未真机验） |
+| 两颗状态灯 marginTop 8dp：`healthChip`（dot_warn `#E8A33C` + "N 项可优化"/"状态正常" + 右箭头，11sp textSecondary，1dp cardStroke、圆角100、padding L9 T/B4 R7，8dp 圆点）；`statusChip` marginStart 7（dot_idle `#9AA5A0` + "推送未开"/"同步正常" 等，7dp 圆点） | 见左 | `chipsRow()` 里 `healthChip()`（"1 项可优化"，warn 点 8dp）与 `statusChip()`（"推送未开"，muted 点 7dp）；原版这俩进 HealthActivity / 同步状态，本版点击提示「该功能暂未适配」 | 外观代码对齐；底层状态未接（缺口） |
+| `emptyView`：文字 "暂无待办\n收到推送或手动添加后会出现在这里"，14sp secondary，居中，行距 4dp | 见左 | `homeList()` 空状态同文案/14/行高22/居中 | 代码对齐 |
+| 列表：`item_header.xml` 头部 — padding L4 T8 R4 B3；`headerText` 11sp textSecondary，letterSpacing 0.08（=0.88），收起文字 "标签 · 条数"，展开只有标签；`headerArrow` 14dp ic_chevron_right，收起 0°/展开 90°；「今天」头部有 3dp 进度条（track divider `#EDF2F0`，fill primary，宽占比=今天已结束条数/今天总条数）；默认只收起「已过期」，点过按用户偏好存；点整行切换收展 | 见左 | `rows()` 按 `dayLabel` 分组 + `isGroupCollapsed`（已过期默认收起，其余展开）；`groupHeader(row)` 文案/字号/字距/箭头旋转/今天进度条；`toggleGroup` 存 collapsed/expanded（Preferences） | 代码对齐 |
+| `item_todo.xml` 卡片：marginBottom 10dp，bg_card（白、圆角15、1dp cardStroke `#E6EDEB`）、elevation 7；整卡铺 primary 14% 透明进度层（scaleX=待办自身进度：未开始0/进行中(now-start)/总长/结束1）；内 padding L/R15 T/B13：左列宽66dp（itemTime 16sp bold primary `#1F2321` letterSpacing .02；itemDuration 11sp secondary —— 文案 `${duration} 分` + 非不重复时 ` · 每天/每周/…`；itemProgressLabel 10sp secondary：进行中「进行中 · 还剩 …」、剩余≤2h「还有 …」，已结束默认 wash 不显示）；1dp divider margin L2 R14；右侧 itemTitle 15sp bold textPrimary `#15181A` 单行省略、itemNote 12sp secondary 最多2行 marginTop3；**点击进编辑、长按确认删除**；无“完成/勾选”控件 | 见左 | `todoCard(it)`：Stack 底层 `Row().width(progressPercent)` 用 `#241F2321`（14% 黑≈primary 14%透明）；左列66 + 时间16 bold/时长11/进度10；1dp DIVIDER；标题15 bold 单行省略、备注12 最多2行；圆角15、描边、`shadow` 近似 elevation；单点 `openEditExisting`、长按 `LongPressGesture`→`confirmDelete`（原版确认弹窗：标题「删除待办」、内容「确定删除「…」？日历里的这条事件会被删除。」、按钮 取消/删除）；**无任何勾选/完成** | 代码对齐；阴影为近似，未量测 |
+| 抽屉 `drawerPanel`：宽 286dp，背景 surface 白，padding 14/14/38/24；"Bellnote" 22sp bold + "截图 · 一句话 · 侧边栏" 12sp secondary letterSpacing .04；divider；`NavSection`「新建」/「管理」（11sp secondary letterSpacing .08，paddingLeft 14，上18下6）；`NavRow` 高50dp、下边2dp：icon 34dp 圆角11 bg `#F1F5F4` + 内 icon（tint secondary）+ label marginStart 14、15sp textPrimary；条目顺序：新建待办 / 记一条 / 语音说一条 / 拍照识别 ‖ 全部日程 / 对账 / 设置 ‖（divider）帮助与引导 | 见左 | `drawerPanel()` + `navRow(icon,label,key)`：宽286、背景 SURFACE、padding 14/14/38/24；标题22、副标题12、字距；两条分组标题；`ic_nav_*.svg` 由原矢量转（#6D7375）；顺序与文案完全按左；点击菜单打开/遮罩点击关闭；「新建待办」→编辑页新条，「记一条」→关闭并聚焦快速输入（FocusController），其余未做页面→提示「该功能暂未适配」 | 外观/顺序代码对齐；部分入口未接页面 |
+| 顶栏菜单点击打开抽屉；抽屉条目点击后执行原动作 | 见左 | `drawerOpen` 状态 + 蒙层；`handleNav` | 代码对齐 |
 
-- `harmony/` 下 HarmonyOS 7 / API 26 Stage 工程（ArkTS，纯鸿蒙，不是套壳）：`bundleName=com.azure.bellnote`、`versionName=1.0.0`、显示名 Bellnote、deviceTypes 含 tablet。
-- `hvigor assembleHap` 成功（`build_revert_skeleton.log`，产物 `entry/build/default/outputs/default/entry-default-unsigned.hap`）。
-- `harmony/scripts/sign_install.ps1`：用 Bellnote 独立 `key.p12`（别名 bellnoteDebug）/`debug.cer`/`debug.p7b` 签名，`verify-app success`，`hdc install -r` 成功，`aa start` 启动成功。
-- 真机（MatePad 11.5，2456x1600，Android... 更正：HarmonyOS 7.0.0.130 / API26，hdc 序列号 `5HFUN26212G01023`）运行骨架页，截图 `harmony/evidence/01_minimal_hap.jpeg`。
-- 构建/签名踩坑记录见 `harmony/README.md`（工具路径不能有中文→用 subst S:；HVIGOR_USER_HOME/npm cache/pnpm store 要指可写目录）。
+### 2) 编辑页 —— `activity_edit.xml` + `EditActivity.kt`
+| Android 原版 | Harmony 当前实现（`editBody()` 等） | 状态 |
+|---|---|---|
+| 主题 ActionBar：深色底（colorPrimary=bnPrimaryDark `#0E1110`），白返回箭头 + 标题「新建待办」/「编辑待办」 | `editTopBar()` 高56：同色底、白色「←」+ 标题（按是否编辑切换） | 代码对齐（系统状态栏颜色未单独设置） |
+| ScrollView page padding L/R20 T8 B28；`etTitle` 无框大标题 22sp bold textPrimary，hint「标题」 textSecondary，paddingTop10 bottom12；下面 1dp divider `#EDF2F0` | TextInput 22 bold、placeholder「标题」、透明底、无框、下 1dp DIVIDER | 代码对齐 |
+| `tvAiRetry`「✦ 让 AI 再认一次」默认 gone（设置开启才显示） | 不显示（原版默认态） | 对齐默认态；AI 未实现 |
+| 时间卡 marginTop16、bg_card（白/圆角15/1dp `#E6EDEB`）、padding16；`FieldCaption`「时间」11sp secondary letterSpacing .08；`tvWhen` 20sp bold textPrimary marginTop6，格式 yyyy-MM-dd HH:mm；下方 16dp 两枚 `BtnTonal`：高44、白底 1dp cardStroke、圆角16、文字 primary 15 bold、间隔12：「选日期」「选时间」 | `caption('时间')` + `Text(fullTime(editStartMillis))` 20 bold + 两个 `tonalButton` 高44圆角16；`pickDate` / `pickTime` 用系统 DatePickerDialog / TimePickerDialog（`onDateAccept`/`onAccept`，24h），回调更新 `editStartMillis` | 代码对齐；选择器外观随系统（未真机验） |
+| 时长+重复卡 marginTop12，padding L/R20 T/B16；左列 `FieldCaption`「时长（分钟）」+ `etDuration` 数字 18sp 默认 60、无框；中间 1dp divider marg L/R16；右列「重复」+ `Spinner`（`不重复/每天/每周/每月/每年`，默认 不重复） | Row：左 caption「时长（分钟）」+ TextInput number 18 默认 60 透明无框；中 1dp DIVIDER；右 caption「重复」+ ArkUI `Select` 五项（同一文案） | 代码对齐；Select 外观由 ArkUI 默认（未真机对照） |
+| 备注卡 marginTop12、bg_card、padding16；caption「备注」；`etNote` 多行 15sp lineSpacing4 minLines4 hint「补充说明（可留空）」无框 | caption「备注」+ TextArea 15、placeholder「补充说明（可留空）」、高112、透明无框、top6 | 代码对齐（最小4行近似112vp） |
+| `btnSave` `BtnPrimary` marginTop16 高44 圆角18 背景 primary `#1F2321` 白字 16sp bold「保存到日历」 | Button「保存到日历」高44 圆角18 背景 PRIMARY 白字16 bold marginTop16 | 代码对齐 |
+| `btnDelete` `BtnDanger` marginTop10 高44 透明底 danger `#C94848` 15sp「删除这条待办」，仅编辑已有待办时显示；点击弹窗：「删除这条待办」/「日历里的这条事件和它的提醒会一起删除。」/取消/删除 | 条件显示 Button「删除这条待办」同尺寸颜色；`confirmDeleteEditing()` 同标题/内容/按钮 | 代码对齐 |
+| 保存校验：标题 trim 空→toast「标题不能为空」；时长 `toIntOrNull ?: 60` 后 `coerceIn(5, 1440)`；备注 trim 空→null；重复按选中项；新条 toast「已写入日历，双提醒已设置」、编辑 toast「已更新」；回首页 | `saveEdit()` 同校验/toast；存本机 Preferences（无 Android 系统日历，仅本地账本语义） | 代码对齐；系统日历/双提醒未实现（数据只在本 App 内） |
+| 日期/时间选择用系统选择器；编辑已有待办会先 load 日历事件再回填 | pickDate/pickTime 系统选择器；点列表条目回填 title/note/duration/repeat/start | 代码对齐 |
+| 标题文字、字段顺序、字号、圆角、颜色逐项如上（取自 XML 的 dp/sp/颜色并非猜测；主题默认取 values/colors.xml + themes_palettes Ink 浅色） | 同左 | 待真机并排量测确认 |
 
-## 已撤下 / 不算数（按本人指示）
+### 3) 首页「记一条」快速解析 —— `parser/QuickParse.kt`
+- Harmony 新增 `entry/src/main/ets/parser/QuickParse.ets`：移植了 QuickParse 的日期词（大后天/后天/明天/明日/明早/明晚/今天/今日/今晚/今早）、周几/下周、月日、中文数字归一化、时间点（上午/下午/晚上/凌晨/中午…，: / 点 / 时，半/分、到-至~范围）、相对「N 小时后」、时长「N 小时/分钟」（默认15，限制5..1440）、期限词裁剪、标题清理（列表符号/通知标签/废话词/40字上限）、「今天」写死留在今天、未写日期已过顺延明天、明年等规则。
+- 入口行为对齐 `MainActivity.submitQuick`：空→toast「先写一句要记的事」；认出→toast「已认出：{title}　{yyyy-MM-dd HH:mm}」并打开编辑页带入；没认出→toast「没认出时间，自己点一下」并打开编辑页（标题取前40字、下一个整点、60分钟）。
+- 状态：**移植完成、仅本机编译通过，未真机验证解析结果**（可能因 JS/ArkTS 正则差异有边角未对齐）。
 
-此前做了一版「简化核心待办」并在平板装过（仅本地、未提交）：自创首页标题/副标题、自创列表卡片、**勾选完成**、自创「新建待办 / 编辑 / 删除 / 清空重填」表单、自创「横/竖」测试按钮、自创配色文案排布。本人指出**画面很多和安卓版不一样、擅自加了勾选功能**。处理：
+### 4) 其它 Android 页面（本轮**未做**，不冒充完成）
+- 设置 `activity_settings.xml`/`SettingsActivity.kt`：未做（抽屉入口保留，点击提示「该功能暂未适配」）。
+- 全部日程 `activity_all_events.xml`/`AllEventsActivity.kt`：未做。对账 `activity_reconcile.xml`/`ReconcileActivity.kt`：未做。
+- 同步页/同步范围/冲突页（`activity_sync.xml`、`SyncActivity.kt`、`activity_sync_conflict.xml`、`SyncConflictActivity.kt`）：未做。
+- 运行体检 `activity_health.xml`/`HealthActivity.kt`、设置里的引导/关于/隐私/反馈/导入导出/配置码/云模型/本地模型/ntfy 页：未做。
+- 引导页 OnboardingActivity、隐私政策同意页、首次截图引擎选择弹窗、开屏动效、版本更新检查、通知/权限/日历/系统日历/提醒、OCR/截图识别/AI/ntfy/同步网络：未做。原版能看见的这些入口/状态未逐屏实现；未自造替代页面。
+- 首页两颗状态灯目前是原版未配置时的静态文案（「1 项可优化」/「推送未开」）；没有原版 HealthInspector / StatusLines 真实逻辑（缺口）。
 
-- 从工作树还原 `harmony/entry/src/main/ets/pages/Index.ets` 为骨架版，删除未提交的 `model/TodoModel.ets`、`model/UiState.ets`；
-- 平板重装回骨架 HAP，不再把它当完成版；
-- 相关截图/layout JSON 从 `harmony/evidence/` 移除（只在被忽略的 `.testlab/harmony_wrong_ui_backup/` 留本地备份，不进库）；
-- **这些简化版的功能测试（建待办、编辑、勾选完成、旋转草稿等）全部作废，不能当作新口径验收证据。**
+## 二、明确禁止、已清除的自创 UI
+- 「勾选完成」圆形勾选框 / 完成状态机：**已从代码删除**（本版 TodoItem 没有 done 字段，卡片无勾选控件；无删除「已完成」分组）。
+- 「横/竖」切换方向按钮：**已删除**（按新卡只保留原版控件；宽屏用最大宽度居中留白，不改原版结构/文案）。
+- 简化版自创「新建待办/编辑/删除/清空重填」表单、自创英文副标题、自创品牌大标题、自创卡片/配色：**已删除**；现在用原版 `activity_main.xml`/`activity_edit.xml` 的控件与文案。
+- 占位启动页「鸿蒙原生版启动中」/任何「鸿蒙/原生版/平板版」用户可见字样：**已从工程删除**（源码 grep 0 处）；首页直接是复刻首屏。
+- 校验命令（本地）：`grep -RInE '鸿蒙|原生版|平板版|启动中|勾选|Checkbox|checked' harmony/entry/src/main/ets` → 无匹配。
 
-## 唯一蓝本：当前 Android 3.21.9
+## 三、当前验证状态（必须诚实）
+- 本机 hvigor `assembleHap` **BUILD SUCCESSFUL**（`harmony/build_replica1.log`，仅本地；没有安装到平板）。
+- **平板当前没有由我安装新包**：骨架包已由总管按本人指示卸载；在新首页/编辑页真机对照确认之前我不重装真机。
+- 未做真机/模拟器渲染检查，未做 Android↔Harmony 并排截图，未做旋转/宽屏实测；所以「1:1 已通过」为 **0 项**，本轮只是把首页/抽屉/编辑/快速记的代码按原版尺寸/文案/颜色落地并编译通过，待下一轮先做真机（或预览器）对照后再判定；如布局有偏差继续量测返工。
+- 构建/签名环境记录见 `README.md`；签名仍用 Bellnote 独立 key（alias `bellnoteDebug`）；本卡未安装真机所以签名/install 本轮未重跑。
 
-需要逐屏对照 `app/src/main/res/layout`、`app/src/main/res/values*/strings.xml`、`app/src/main/java/com/bellnote/ui/*.kt`、`docs/screenshots/` 与 `.shots/` 真实截图来做；不再用「首版只需核心待办」当范围。
-
-Android 现有布局清单（`app/src/main/res/layout`）：
-`activity_main / item_todo / item_day_header / item_header / activity_edit / activity_quick_add（如有）/ activity_all_events / item_all_event / activity_reconcile / item_diff / activity_settings / activity_sync / activity_sync_conflict / item_sync_version / activity_health / item_health / activity_message_log / item_message / activity_ntfy / activity_ntfy_guide / item_ntfy_topic / dialog_ntfy_topic / activity_about / activity_backup(导入导出 activity_import/config_code) / activity_config_code / activity_privacy / activity_onboarding / activity_feedback / activity_third_party / activity_cloud_model / activity_local_model / activity_sync_conflict / dialog_update 等`。
-
-Android Activity 清单（`app/src/main/java/com/bellnote/ui`）：
-`MainActivity`（首页 + 抽屉 + 快速记一条 + 分组列表）、`EditActivity`、`QuickAddActivity`、`AllEventsActivity`、`ReconcileActivity`、`SettingsActivity`、`SyncActivity`、`SyncConflictActivity`、`HealthActivity`、`MessageLogActivity`、`NtfyActivity`、`NtfyGuideActivity`、`OnboardingActivity`、`AboutActivity`、`PrivacyActivity`、`ConfigCodeActivity`、`ImportActivity`、`FeedbackActivity`、`ThirdPartyActivity`、`CloudModelActivity`、`LocalModelActivity`、`SidebarCaptureActivity`（截图/分享入口）等。
-
-已知 Android 首页关键控件（`activity_main.xml` ids，先照着核对而不是自己取名字/排布）：
-`drawer / btnMenu / brandHalo / brandPill / tvBrandName / tvVersionTop / brandGlyph / etQuick / btnQuickGo / btnShotIcon / healthChip / statusChip / emptyView / recycler / drawerPanel / navAddManual / navQuick / navVoice / navCamera / navAllEvents / navReconcile / navSettings / navHelp`。
-参考截图：`docs/screenshots/main.png / drawer.png / step.png / settings.png / health.png / reconcile.png / onboarding-1..3.png` 以及 `.shots/` 里 3.21.x 的真机截图。
-
-## 待改清单（按顺序）
-
-1. **先读原版**：逐屏读 `activity_main.xml` + `MainActivity.kt`（首页、抽屉、快速记一条、分组列表、空状态、顶栏品牌徽章/版本、健康与状态 chip、展开/收起分组、对账入口、帮助/引导），读 `activity_edit.xml + EditActivity.kt`、`QuickAddActivity`、`item_todo.xml`、`item_day_header.xml`，列出 Android 的控件层级、图标、文案、颜色（`values/colors.xml`、主题）、交互（点击哪去哪、长按、菜单、弹窗、toast）；以 `docs/screenshots/*.png` 与 `.shots/` 3.21.x 真机图做像素/布局对照基准。
-2. **1:1 复刻首页（竖屏先与安卓一致）**：恢复 Android 原版的品牌顶栏（Bellnote 版本角标/品牌药丸）、快速记一条输入 + 按钮、截图入口（能复刻的入口先保留原样，不能做的能力后续明确降级方式，不自己删控件或改文案）、健康/状态 chip、按 今天/明天/后天/已过期/日期 分组列表、item_todo 的勾选/完成形态与滑动/点击交互（照 Android 真实实现来，不自创）、空状态、抽屉菜单。**去掉自创的列表卡片/「新建待办」按钮/自创标题副标题/自创「横/竖」类按钮。**
-3. **1:1 复刻编辑/快速记一条**：按 `activity_edit.xml` 的真实字段、标签、按钮、日期时间/重复/提醒/备注等控件与交互；输入校验与 toast 文案照 Android strings；不自创「清空重填」等原版没有的控件。
-4. **能复刻的都对齐**：全部日程、对账、设置（各项与真实文案）、健康/引导/关于/隐私等；同步/联网/AI/OCR/ntfy/系统日历/提醒哪些在当前纯鸿蒙首版能做、哪些需降级，先对照原版入口后给本人明确清单，不悄悄删改或自创半截网络功能。
-5. **平板横竖屏（本卡原有重点，但只在保持原版外观/交互前提下做）**：竖屏先与 Android 一致；横屏/宽屏合理双栏/留白（本人另提，可做）；旋转不丢当前页面/未保存输入/选中项/滚动位置，频繁旋转不崩不重叠（用真实系统旋转/窗口尺寸变化验证；之前简化版的旋转测试作废）。
-6. **再写真机证据与回执**：逐步替换 `harmony/evidence/` 为 1:1 复刻后的真机截图（首页、抽屉、编辑、设置等）并重写回执；在此之前回执只写现状/未完成。
-
-## 下一步立即动作
-
-- 先做第 1 步的逐屏对照清单（读原版布局/strings/Activity/截图），确认首页与编辑页的 1:1 结构和可复刻/不可复刻功能清单；
-- 首页 1:1 复刻完成并真机截图对照后再继续编辑页及其他页面；不要再用自创 UI 当交付。
+## 四、下一步
+1. 先核对首页/编辑页的渲染（优先用真机：本人允许重装的前提是页面已达标；可先用预览器/本机可用的渲染手段做静态检查），与 Android 3.21.9 的竖屏截图并排比对，量出偏差（字号/间距/圆角/阴影/下拉外观）并修。
+2. 真机达标后补：竖屏首页（空态+有数据态，含分组收起/展开、长按删除确认）、抽屉、编辑新建/编辑/删除、快速记 识别/未识别两条路径的截图与持久化（杀进程重开）证据，放进 `harmony/evidence/` 并与 Android 原图并排。
+3. 宽屏横屏（同视觉风格最大宽度居中/或列表+编辑双栏预留）、旋转不丢未保存输入/滚动/页面与多轮旋转实测；补真机证据。
+4. 再按对照表继续：设置 → 全部日程 → 对账 → 同步/冲突页 → 其它可复刻页面；不能接的底层能力保留原版入口/文案并提示或列缺口，不自创替代 UI。

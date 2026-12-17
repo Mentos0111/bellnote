@@ -1,20 +1,1164 @@
+﻿import { preferences } from '@kit.ArkData';
+import { common } from '@kit.AbilityKit';
+import {
+  alignedNextHour, clock, dayLabel, defaultEditStart, EXPIRED_LABEL, fullTime, groupByDay, GroupedTodos,
+  humanize, isGroupCollapsed, MANUAL_DEFAULT_DURATION_MINUTES, newId, progressFraction, progressLabel,
+  REPEAT_LABELS, TodoItem, TodoRow, todayProgress, TODAY_LABEL
+} from '../model/TodoModel';
+import { uiState } from '../model/UiState';
+import { quickParse } from '../parser/QuickParse';
+
+// Android 3.21.9 values/colors.xml（默认 Ink 浅色主题）
+const WINDOW_BG = '#F7F7F6';
+const SURFACE = '#FFFFFF';
+const CARD_STROKE = '#E6EDEB';
+const DIVIDER = '#EDF2F0';
+const ICON_BG = '#F1F5F4';
+const PRIMARY = '#1F2321';
+const PRIMARY_DARK = '#0E1110';
+const TEXT_PRIMARY = '#15181A';
+const TEXT_SECONDARY = '#6D7375';
+const OK_COLOR = '#34B37E';
+const WARN_COLOR = '#E8A33C';
+const DANGER = '#C94848';
+const MUTED = '#9AA5A0';
+const ON_PRIMARY = '#FFFFFF';
+const APP_VERSION_LABEL = 'v3.21.9';
+const WIDE_BREAKPOINT = 720;
+
+/**
+ * Bellnote：按 Android 3.21.9 的布局/文案/颜色/交互复刻。
+ * 首页（activity_main.xml + item_header.xml + item_todo.xml + 抽屉）+ 编辑页（activity_edit.xml）。
+ * 本页不出现任何 Android 原版没有的控件或文案；未适配的入口保留原版外观与点击提示。
+ */
 @Entry
 @Component
 struct Index {
-  build() {
-    Column() {
-      Text('Bellnote')
-        .fontSize(30)
-        .fontWeight(FontWeight.Bold)
-        .fontColor('#1F2321')
-      Text('鸿蒙原生版启动中')
+  @State todos: TodoItem[] = [];
+  @State loaded: boolean = false;
+  @State quickText: string = '';
+  @State screen: string = 'home';
+  @State drawerOpen: boolean = false;
+  @State collapsedGroups: string[] = [];
+  @State expandedGroups: string[] = [];
+  // 编辑页字段（与 EditActivity 对应：etTitle / startMillis / etDuration / spRepeat / etNote）
+  @State editTitle: string = '';
+  @State editNote: string = '';
+  @State editDurationText: string = '60';
+  @State editRepeatIndex: number = 0;
+  @State editStartMillis: number = 0;
+  @State editExistingId: string = '';
+  @State widthVp: number = 0;
+  @State heightVp: number = 0;
+
+  private prefs: preferences.Preferences | null = null;
+  private scroller: Scroller = new Scroller();
+
+  aboutToAppear(): void {
+    this.restoreUi();
+    this.loadTodos();
+  }
+
+  aboutToDisappear(): void {
+    this.stashUi();
+  }
+
+  private isWide(): boolean {
+    return this.widthVp >= WIDE_BREAKPOINT;
+  }
+
+  private stashUi(): void {
+    uiState.screen = this.screen;
+    uiState.drawerOpen = this.drawerOpen;
+    uiState.quickText = this.quickText;
+    uiState.editTitle = this.editTitle;
+    uiState.editNote = this.editNote;
+    uiState.editDurationText = this.editDurationText;
+    uiState.editRepeatIndex = this.editRepeatIndex;
+    uiState.editStartMillis = this.editStartMillis;
+    uiState.editExistingId = this.editExistingId;
+    uiState.collapsedGroups = this.collapsedGroups.slice();
+    uiState.expandedGroups = this.expandedGroups.slice();
+    uiState.widthVp = this.widthVp;
+    uiState.heightVp = this.heightVp;
+  }
+
+  private restoreUi(): void {
+    this.screen = uiState.screen;
+    this.drawerOpen = uiState.drawerOpen;
+    this.quickText = uiState.quickText;
+    this.editTitle = uiState.editTitle;
+    this.editNote = uiState.editNote;
+    this.editDurationText = uiState.editDurationText;
+    this.editRepeatIndex = uiState.editRepeatIndex;
+    this.editStartMillis = uiState.editStartMillis;
+    this.editExistingId = uiState.editExistingId;
+    this.collapsedGroups = uiState.collapsedGroups.slice();
+    this.expandedGroups = uiState.expandedGroups.slice();
+    this.widthVp = uiState.widthVp;
+    this.heightVp = uiState.heightVp;
+  }
+
+  private async loadTodos(): Promise<void> {
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      this.prefs = await preferences.getPreferences(ctx, { name: 'bellnote_harmony' });
+      const raw = await this.prefs.get('todos', '[]') as string;
+      const arr = JSON.parse(raw) as TodoItem[];
+      const list: TodoItem[] = [];
+      if (arr !== null && arr !== undefined) {
+        for (let i = 0; i < arr.length; i++) {
+          const t = arr[i];
+          if (t !== null && t !== undefined && t.id !== undefined && t.id !== '') {
+            list.push(new TodoItem(t.id, t.title ? t.title : '', t.startMillis ? t.startMillis : 0,
+              t.durationMinutes ? t.durationMinutes : 60, t.note ? t.note : '', t.repeat ? t.repeat : '不重复'));
+          }
+        }
+      }
+      this.todos = list;
+      const collapsed = await this.prefs.get('collapsedGroups', '[]') as string;
+      this.collapsedGroups = JSON.parse(collapsed) as string[];
+      const expanded = await this.prefs.get('expandedGroups', '[]') as string;
+      this.expandedGroups = JSON.parse(expanded) as string[];
+    } catch (e) {
+      this.todos = [];
+    }
+    this.loaded = true;
+    this.restoreScrollSoon();
+  }
+
+  private async persistTodos(): Promise<void> {
+    if (this.prefs === null) {
+      return;
+    }
+    try {
+      await this.prefs.put('todos', JSON.stringify(this.todos));
+      await this.prefs.put('collapsedGroups', JSON.stringify(this.collapsedGroups));
+      await this.prefs.put('expandedGroups', JSON.stringify(this.expandedGroups));
+      await this.prefs.flush();
+    } catch (e) {
+      // 本机写入失败不崩；界面仍保留当前状态
+    }
+  }
+
+  private toast(message: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: message, duration: 2000 });
+    } catch (e) {
+      // ignore
+    }
+  }
+
+  private restoreScrollSoon(): void {
+    if (this.screen !== 'home' || this.todos.length === 0) {
+      return;
+    }
+    setTimeout(() => {
+      try {
+        this.scroller.scrollTo({ xOffset: 0, yOffset: uiState.scrollOffset, animation: false });
+      } catch (e) {
+        // ignore
+      }
+    }, 80);
+  }
+
+  // ---------------- 数据/交互（对齐 MainActivity + TodoAdapter） ----------------
+
+  private rows(): TodoRow[] {
+    const now = Date.now();
+    const groups: GroupedTodos[] = groupByDay(this.todos, now);
+    const out: TodoRow[] = [];
+    for (let i = 0; i < groups.length; i++) {
+      const g = groups[i];
+      const folded = isGroupCollapsed(g.label, this.collapsedGroups, this.expandedGroups);
+      out.push(new TodoRow(g.label, g.items.length, folded, null));
+      if (!folded) {
+        for (let j = 0; j < g.items.length; j++) {
+          out.push(new TodoRow(g.label, 0, false, g.items[j]));
+        }
+      }
+    }
+    return out;
+  }
+
+  private toggleGroup(label: string): void {
+    const collapsed: string[] = this.collapsedGroups.slice();
+    const expanded: string[] = this.expandedGroups.slice();
+    const isCol = isGroupCollapsed(label, collapsed, expanded);
+    if (isCol) {
+      const ci = collapsed.indexOf(label);
+      if (ci >= 0) {
+        collapsed.splice(ci, 1);
+      }
+      if (expanded.indexOf(label) < 0) {
+        expanded.push(label);
+      }
+    } else {
+      const ei = expanded.indexOf(label);
+      if (ei >= 0) {
+        expanded.splice(ei, 1);
+      }
+      if (collapsed.indexOf(label) < 0) {
+        collapsed.push(label);
+      }
+    }
+    this.collapsedGroups = collapsed;
+    this.expandedGroups = expanded;
+    this.stashUi();
+    this.persistTodos();
+  }
+
+  private submitQuick(): void {
+    const text = this.quickText.trim();
+    if (text.length === 0) {
+      this.toast('先写一句要记的事');
+      return;
+    }
+    const now = Date.now();
+    const parsed = quickParse(text, now);
+    this.quickText = '';
+    uiState.quickText = '';
+    if (parsed !== null) {
+      this.toast('已认出：' + parsed.title + '　' + fullTime(parsed.startMillis));
+      this.openEditNew(parsed.title, parsed.startMillis, parsed.durationMinutes, 0, '');
+    } else {
+      this.toast('没认出时间，自己点一下');
+      const t = text.length > 40 ? text.substring(0, 40) : text;
+      this.openEditNew(t, alignedNextHour(now), MANUAL_DEFAULT_DURATION_MINUTES, 0, '');
+    }
+  }
+
+  private openEditNew(title: string, startMillis: number, durationMinutes: number, repeatIndex: number,
+    note: string): void {
+    this.screen = 'edit';
+    this.drawerOpen = false;
+    this.editExistingId = '';
+    this.editTitle = title;
+    this.editNote = note;
+    this.editStartMillis = startMillis;
+    this.editDurationText = durationMinutes.toString();
+    this.editRepeatIndex = repeatIndex;
+    this.stashUi();
+  }
+
+  private openEditExisting(item: TodoItem): void {
+    this.screen = 'edit';
+    this.drawerOpen = false;
+    this.editExistingId = item.id;
+    this.editTitle = item.title;
+    this.editNote = item.note;
+    this.editStartMillis = item.startMillis;
+    this.editDurationText = item.durationMinutes.toString();
+    const idx = REPEAT_LABELS.indexOf(item.repeat);
+    this.editRepeatIndex = idx >= 0 ? idx : 0;
+    this.stashUi();
+  }
+
+  private backHome(): void {
+    this.screen = 'home';
+    this.stashUi();
+  }
+
+  private saveEdit(): void {
+    const titleText = this.editTitle.trim();
+    if (titleText.length === 0) {
+      this.toast('标题不能为空');
+      return;
+    }
+    let duration = parseInt(this.editDurationText.trim(), 10);
+    if (isNaN(duration)) {
+      duration = 60;
+    }
+    duration = Math.max(5, Math.min(24 * 60, duration));
+    const note = this.editNote.trim();
+    const repeat = REPEAT_LABELS[this.editRepeatIndex] ?? '不重复';
+    let list: TodoItem[] = this.todos.slice();
+    if (this.editExistingId.length > 0) {
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].id === this.editExistingId) {
+          list[i] = new TodoItem(list[i].id, titleText, this.editStartMillis, duration, note, repeat);
+          break;
+        }
+      }
+      this.toast('已更新');
+    } else {
+      list.push(new TodoItem(newId(Date.now()), titleText, this.editStartMillis, duration, note, repeat));
+      this.toast('已写入日历，双提醒已设置');
+    }
+    list.sort((a: TodoItem, b: TodoItem) => a.startMillis - b.startMillis);
+    this.todos = list;
+    this.persistTodos();
+    this.editTitle = '';
+    this.editNote = '';
+    this.editExistingId = '';
+    this.editDurationText = '60';
+    this.editRepeatIndex = 0;
+    this.editStartMillis = 0;
+    this.screen = 'home';
+    this.stashUi();
+  }
+
+  private deleteTodo(id: string): void {
+    const list: TodoItem[] = [];
+    for (let i = 0; i < this.todos.length; i++) {
+      if (this.todos[i].id !== id) {
+        list.push(this.todos[i]);
+      }
+    }
+    this.todos = list;
+    this.toast('已删除');
+    this.persistTodos();
+    if (this.screen === 'edit' && this.editExistingId === id) {
+      this.editExistingId = '';
+      this.screen = 'home';
+    }
+    this.stashUi();
+  }
+
+  private confirmDelete(item: TodoItem): void {
+    AlertDialog.show({
+      title: '删除待办',
+      message: '确定删除「' + item.title + '」？日历里的这条事件会被删除。',
+      primaryButton: {
+        value: '取消',
+        action: () => {
+        }
+      },
+      secondaryButton: {
+        value: '删除',
+        fontColor: DANGER,
+        action: () => {
+          this.deleteTodo(item.id);
+        }
+      }
+    });
+  }
+
+  private confirmDeleteEditing(): void {
+    AlertDialog.show({
+      title: '删除这条待办',
+      message: '日历里的这条事件和它的提醒会一起删除。',
+      primaryButton: {
+        value: '取消',
+        action: () => {
+        }
+      },
+      secondaryButton: {
+        value: '删除',
+        fontColor: DANGER,
+        action: () => {
+          this.deleteTodo(this.editExistingId);
+        }
+      }
+    });
+  }
+
+  private pickDate(): void {
+    if (this.editStartMillis <= 0) {
+      this.editStartMillis = defaultEditStart(Date.now());
+    }
+    const base = new Date(this.editStartMillis);
+    DatePickerDialog.show({
+      selected: base,
+      onDateAccept: (value: Date) => {
+        const cur = new Date(this.editStartMillis);
+        const merged = new Date(value.getFullYear(), value.getMonth(), value.getDate(),
+          cur.getHours(), cur.getMinutes(), 0, 0);
+        this.editStartMillis = merged.getTime();
+        this.stashUi();
+      }
+    });
+  }
+
+  private pickTime(): void {
+    if (this.editStartMillis <= 0) {
+      this.editStartMillis = defaultEditStart(Date.now());
+    }
+    const base = new Date(this.editStartMillis);
+    TimePickerDialog.show({
+      selected: base,
+      useMilitaryTime: true,
+      onAccept: (value: TimePickerResult) => {
+        const d = new Date(this.editStartMillis);
+        d.setHours(value.hour, value.minute, 0, 0);
+        this.editStartMillis = d.getTime();
+        this.stashUi();
+      }
+    });
+  }
+
+  private unimplemented(name: string): void {
+    this.toast('该功能暂未适配');
+  }
+
+  private handleNav(key: string): void {
+    this.drawerOpen = false;
+    uiState.drawerOpen = false;
+    if (key === 'add') {
+      this.openEditNew('', defaultEditStart(Date.now()), MANUAL_DEFAULT_DURATION_MINUTES, 0, '');
+      return;
+    }
+    if (key === 'quick') {
+      this.stashUi();
+      setTimeout(() => {
+        try {
+          this.getUIContext().getFocusController().requestFocus('quickInput');
+        } catch (e) {
+        }
+      }, 120);
+      return;
+    }
+    this.unimplemented(key);
+  }
+
+  // ---------------- 首页 builders ----------------
+
+  @Builder
+  topBar() {
+    Row() {
+      Row() {
+        Image($r('app.media.ic_menu'))
+          .width(22)
+          .height(22)
+      }
+      .width(36)
+      .height(36)
+      .justifyContent(FlexAlign.Center)
+      .margin({ left: -8 })
+      .onClick(() => {
+        this.drawerOpen = true;
+        uiState.drawerOpen = true;
+      })
+
+      Blank()
+
+      Row() {
+        Text('Bellnote')
+          .fontSize(15)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(TEXT_PRIMARY)
+        Text(APP_VERSION_LABEL)
+          .fontSize(10)
+          .fontColor(TEXT_SECONDARY)
+          .margin({ left: 6 })
+      }
+      .alignItems(VerticalAlign.Center)
+      .padding({ top: 5, bottom: 5 })
+    }
+    .width('100%')
+    .height(52)
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  quickRow() {
+    Row() {
+      TextInput({ placeholder: '记一条待办…', text: this.quickText })
+        .key('quickInput')
+        .layoutWeight(1)
+        .height(44)
         .fontSize(15)
-        .fontColor('#6F6A5E')
-        .margin({ top: 12 })
+        .fontColor(TEXT_PRIMARY)
+        .placeholderColor(TEXT_SECONDARY)
+        .backgroundColor(SURFACE)
+        .borderRadius(22)
+        .border({ width: 1, color: PRIMARY })
+        .padding({ left: 16, right: 16 })
+        .maxLines(1)
+        .enterKeyType(EnterKeyType.Go)
+        .onChange((v: string) => {
+          this.quickText = v;
+          uiState.quickText = v;
+        })
+        .onSubmit((enterKey: EnterKeyType) => {
+          this.submitQuick();
+        })
+
+      Stack() {
+        Image($r('app.media.ic_send'))
+          .width(24)
+          .height(24)
+      }
+      .width(42)
+      .height(42)
+      .borderRadius(21)
+      .backgroundColor(PRIMARY_DARK)
+      .margin({ left: 10 })
+      .onClick(() => {
+        this.submitQuick();
+      })
+
+      Stack() {
+        Image($r('app.media.ic_screenshot'))
+          .width(24)
+          .height(24)
+      }
+      .width(46)
+      .height(46)
+      .borderRadius(23)
+      .backgroundColor(ICON_BG)
+      .border({ width: 1, color: CARD_STROKE })
+      .margin({ left: 8 })
+      .onClick(() => {
+        this.unimplemented('截图建待办');
+      })
+    }
+    .width('100%')
+    .margin({ top: 10 })
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  healthChip() {
+    Row() {
+      Row()
+        .width(8)
+        .height(8)
+        .borderRadius(4)
+        .backgroundColor(WARN_COLOR)
+      Text('1 项可优化')
+        .fontSize(11)
+        .fontColor(TEXT_SECONDARY)
+        .margin({ left: 4 })
+        .maxLines(1)
+      Image($r('app.media.ic_chevron_right'))
+        .width(12)
+        .height(12)
+        .margin({ left: 4 })
+    }
+    .height(26)
+    .padding({ left: 9, right: 7, top: 4, bottom: 4 })
+    .backgroundColor(SURFACE)
+    .borderRadius(100)
+    .border({ width: 1, color: CARD_STROKE })
+    .alignItems(VerticalAlign.Center)
+    .onClick(() => {
+      this.unimplemented('运行体检');
+    })
+  }
+
+  @Builder
+  statusChip() {
+    Row() {
+      Row()
+        .width(7)
+        .height(7)
+        .borderRadius(3.5)
+        .backgroundColor(MUTED)
+      Text('推送未开')
+        .fontSize(11)
+        .fontColor(TEXT_SECONDARY)
+        .margin({ left: 4 })
+        .maxLines(1)
+      Image($r('app.media.ic_chevron_right'))
+        .width(12)
+        .height(12)
+        .margin({ left: 4 })
+    }
+    .height(26)
+    .padding({ left: 9, right: 7, top: 4, bottom: 4 })
+    .backgroundColor(SURFACE)
+    .borderRadius(100)
+    .border({ width: 1, color: CARD_STROKE })
+    .alignItems(VerticalAlign.Center)
+    .margin({ left: 7 })
+    .onClick(() => {
+      this.unimplemented('同步状态');
+    })
+  }
+
+  @Builder
+  chipsRow() {
+    Row() {
+      this.healthChip()
+      this.statusChip()
+    }
+    .width('100%')
+    .margin({ top: 8 })
+    .alignItems(VerticalAlign.Center)
+  }
+
+  private progressPercent(item: TodoItem): string {
+    const f = progressFraction(item.startMillis, item.durationMinutes, Date.now());
+    return (Math.round(f * 1000) / 10).toString() + '%';
+  }
+
+  private itemProgressLabel(item: TodoItem): string {
+    return progressLabel(item.startMillis, item.durationMinutes, Date.now());
+  }
+
+  private durationLine(item: TodoItem): string {
+    const suffix = item.repeat === '不重复' || item.repeat.length === 0 ? '' : ' · ' + item.repeat;
+    return item.durationMinutes.toString() + ' 分' + suffix;
+  }
+
+  private todayRatio(): number {
+    return todayProgress(this.todos, Date.now()).ratio();
+  }
+
+  private todayTotal(): number {
+    return todayProgress(this.todos, Date.now()).total;
+  }
+
+  private todayPercent(): string {
+    return (Math.round(this.todayRatio() * 1000) / 10).toString() + '%';
+  }
+
+  @Builder
+  groupHeader(row: TodoRow) {
+    Row() {
+      Row() {
+        Text(row.collapsed ? row.label + ' · ' + row.count.toString() : row.label)
+          .fontSize(11)
+          .fontColor(TEXT_SECONDARY)
+          .letterSpacing(0.88)
+        if (row.label === TODAY_LABEL && this.todayTotal() > 0) {
+          Stack({ alignContent: Alignment.Start }) {
+            Row()
+              .width('100%')
+              .height(3)
+              .backgroundColor(DIVIDER)
+              .borderRadius(2)
+            Row()
+              .width(this.todayPercent())
+              .height(3)
+              .backgroundColor(PRIMARY)
+              .borderRadius(2)
+          }
+          .layoutWeight(1)
+          .height(3)
+          .margin({ left: 10, right: 10 })
+          .alignContent(Alignment.Start)
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(VerticalAlign.Center)
+
+      Image($r('app.media.ic_chevron_right'))
+        .width(14)
+        .height(14)
+        .rotate({ angle: row.collapsed ? 0 : 90 })
+    }
+    .width('100%')
+    .padding({ left: 4, top: 8, right: 4, bottom: 3 })
+    .alignItems(VerticalAlign.Center)
+    .onClick(() => {
+      this.toggleGroup(row.label);
+    })
+  }
+
+  @Builder
+  todoCard(it: TodoItem) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Row()
+        .width(this.progressPercent(it))
+        .height('100%')
+        .backgroundColor('#241F2321')
+
+      Row() {
+        Column() {
+          Text(clock(it.startMillis))
+            .fontSize(16)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(PRIMARY)
+            .letterSpacing(0.32)
+            .maxLines(1)
+          Text(this.durationLine(it))
+            .fontSize(11)
+            .fontColor(TEXT_SECONDARY)
+            .margin({ top: 2 })
+            .maxLines(1)
+          if (this.itemProgressLabel(it).length > 0) {
+            Text(this.itemProgressLabel(it))
+              .fontSize(10)
+              .fontColor(TEXT_SECONDARY)
+              .margin({ top: 4 })
+              .maxLines(2)
+          }
+        }
+        .width(66)
+        .alignItems(HorizontalAlign.Start)
+
+        Row()
+          .width(1)
+          .height('100%')
+          .backgroundColor(DIVIDER)
+          .margin({ left: 2, right: 14 })
+
+        Column() {
+          Text(it.title)
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(TEXT_PRIMARY)
+            .letterSpacing(0.15)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+          if (it.note.trim().length > 0) {
+            Text(it.note)
+              .fontSize(12)
+              .fontColor(TEXT_SECONDARY)
+              .lineHeight(18)
+              .margin({ top: 3 })
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+          }
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+      }
+      .width('100%')
+      .padding({ left: 15, right: 15, top: 13, bottom: 13 })
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .backgroundColor(SURFACE)
+    .borderRadius(15)
+    .border({ width: 1, color: CARD_STROKE })
+    .shadow({ radius: 10, color: '#331F2321', offsetX: 0, offsetY: 3 })
+    .margin({ bottom: 10 })
+    .onClick(() => {
+      this.openEditExisting(it);
+    })
+    .gesture(
+      LongPressGesture({ repeat: false })
+        .onAction(() => {
+          this.confirmDelete(it);
+        })
+    )
+  }
+
+  @Builder
+  homeList() {
+    if (this.loaded && this.todos.length === 0) {
+      Text('暂无待办\n收到推送或手动添加后会出现在这里')
+        .width('100%')
+        .layoutWeight(1)
+        .textAlign(TextAlign.Center)
+        .fontSize(14)
+        .lineHeight(22)
+        .fontColor(TEXT_SECONDARY)
+    } else {
+      List({ scroller: this.scroller, space: 0 }) {
+        ForEach(this.rows(), (row: TodoRow) => {
+          ListItem() {
+            if (row.item !== null) {
+              this.todoCard(row.item)
+            } else {
+              this.groupHeader(row)
+            }
+          }
+        }, (row: TodoRow) => row.item !== null
+          ? 'i:' + row.item.id + ':' + row.item.startMillis.toString() + ':' + row.item.title + ':' + row.item.durationMinutes.toString() + ':' + row.item.note + ':' + row.item.repeat
+          : 'h:' + row.label + ':' + row.count.toString() + ':' + (row.collapsed ? '1' : '0'))
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .padding({ bottom: 16 })
+      .scrollBar(BarState.Auto)
+      .onScroll((offset: number, state: ScrollState) => {
+        uiState.scrollOffset = offset;
+      })
+    }
+  }
+
+  @Builder
+  homeBody() {
+    Column() {
+      Column() {
+        this.topBar()
+        this.quickRow()
+        this.chipsRow()
+        this.homeList()
+      }
+      .width('100%')
+      .height('100%')
+      .constraintSize({ maxWidth: this.isWide() ? 640 : 10000 })
+      .padding({ left: 20, right: 20 })
     }
     .width('100%')
     .height('100%')
-    .justifyContent(FlexAlign.Center)
-    .backgroundColor('#F6F1E7')
+    .alignItems(HorizontalAlign.Center)
+  }
+
+  // ---------------- 抽屉（activity_main.xml drawerPanel） ----------------
+
+  @Builder
+  navRow(icon: Resource, label: string, navKey: string) {
+    Row() {
+      Row() {
+        Image(icon)
+          .width(18)
+          .height(18)
+      }
+      .width(34)
+      .height(34)
+      .borderRadius(11)
+      .backgroundColor(ICON_BG)
+      .justifyContent(FlexAlign.Center)
+
+      Text(label)
+        .fontSize(15)
+        .fontColor(TEXT_PRIMARY)
+        .margin({ left: 14 })
+    }
+    .width('100%')
+    .height(50)
+    .padding({ left: 8, right: 8 })
+    .alignItems(VerticalAlign.Center)
+    .borderRadius(14)
+    .margin({ bottom: 2 })
+    .onClick(() => {
+      this.handleNav(navKey);
+    })
+  }
+
+  @Builder
+  drawerPanel() {
+    Scroll() {
+      Column() {
+        Text('Bellnote')
+          .fontSize(22)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(TEXT_PRIMARY)
+          .width('100%')
+          .padding({ left: 8 })
+        Text('截图 · 一句话 · 侧边栏')
+          .fontSize(12)
+          .fontColor(TEXT_SECONDARY)
+          .letterSpacing(0.48)
+          .width('100%')
+          .padding({ left: 8, top: 4 })
+
+        Row()
+          .width('100%')
+          .height(1)
+          .backgroundColor(DIVIDER)
+          .margin({ top: 16, bottom: 6, left: 8, right: 8 })
+
+        Text('新建')
+          .fontSize(11)
+          .fontColor(TEXT_SECONDARY)
+          .letterSpacing(0.88)
+          .width('100%')
+          .padding({ left: 14 })
+          .margin({ top: 18, bottom: 6 })
+
+        this.navRow($r('app.media.ic_nav_plus'), '新建待办', 'add')
+        this.navRow($r('app.media.ic_nav_quick'), '记一条', 'quick')
+        this.navRow($r('app.media.ic_nav_mic'), '语音说一条', 'voice')
+        this.navRow($r('app.media.ic_nav_camera'), '拍照识别', 'camera')
+
+        Text('管理')
+          .fontSize(11)
+          .fontColor(TEXT_SECONDARY)
+          .letterSpacing(0.88)
+          .width('100%')
+          .padding({ left: 14 })
+          .margin({ top: 18, bottom: 6 })
+
+        this.navRow($r('app.media.ic_nav_list'), '全部日程', 'allEvents')
+        this.navRow($r('app.media.ic_nav_check'), '对账', 'reconcile')
+        this.navRow($r('app.media.ic_nav_gear'), '设置', 'settings')
+
+        Row()
+          .width('100%')
+          .height(1)
+          .backgroundColor(DIVIDER)
+          .margin({ top: 14, bottom: 6, left: 8, right: 8 })
+
+        this.navRow($r('app.media.ic_nav_help'), '帮助与引导', 'help')
+      }
+      .width('100%')
+      .padding({ left: 14, right: 14, top: 38, bottom: 24 })
+      .alignItems(HorizontalAlign.Start)
+    }
+    .width(286)
+    .height('100%')
+    .backgroundColor(SURFACE)
+    .scrollBar(BarState.Off)
+    .shadow({ radius: 24, color: '#3315181A', offsetX: 4, offsetY: 0 })
+  }
+
+  // ---------------- 编辑页（activity_edit.xml） ----------------
+
+  @Builder
+  caption(text: string) {
+    Text(text)
+      .fontSize(11)
+      .fontColor(TEXT_SECONDARY)
+      .letterSpacing(0.88)
+      .width('100%')
+  }
+
+  @Builder
+  tonalButton(label: string, isDate: boolean) {
+    Button(label, { type: ButtonType.Normal })
+      .height(44)
+      .layoutWeight(1)
+      .fontSize(15)
+      .fontWeight(FontWeight.Bold)
+      .fontColor(PRIMARY)
+      .backgroundColor(SURFACE)
+      .borderRadius(16)
+      .border({ width: 1, color: CARD_STROKE })
+      .onClick(() => {
+        if (isDate) {
+          this.pickDate();
+        } else {
+          this.pickTime();
+        }
+      })
+  }
+
+  @Builder
+  editTopBar() {
+    Row() {
+      Row() {
+        Text('←')
+          .fontSize(26)
+          .fontColor(ON_PRIMARY)
+      }
+      .width(44)
+      .height(44)
+      .justifyContent(FlexAlign.Center)
+      .onClick(() => {
+        this.backHome();
+      })
+
+      Text(this.editExistingId.length > 0 ? '编辑待办' : '新建待办')
+        .fontSize(20)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(ON_PRIMARY)
+        .margin({ left: 4 })
+      Blank()
+    }
+    .width('100%')
+    .height(56)
+    .backgroundColor(PRIMARY_DARK)
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  editBody() {
+    Column() {
+      this.editTopBar()
+      Scroll() {
+        Column() {
+          // 标题：不画框，直接当大标题输入（activity_edit.xml etTitle）
+          TextInput({ placeholder: '标题', text: this.editTitle })
+            .width('100%')
+            .height(60)
+            .fontSize(22)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(TEXT_PRIMARY)
+            .placeholderColor(TEXT_SECONDARY)
+            .backgroundColor(Color.Transparent)
+            .borderRadius(0)
+            .borderWidth(0)
+            .padding({ left: 0, right: 0, top: 10, bottom: 12 })
+            .onChange((v: string) => {
+              this.editTitle = v;
+              uiState.editTitle = v;
+            })
+
+          Row()
+            .width('100%')
+            .height(1)
+            .backgroundColor(DIVIDER)
+
+          // 时间卡：大字时间 + 选日期/选时间
+          Column() {
+            this.caption('时间')
+            Text(fullTime(this.editStartMillis))
+              .fontSize(20)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(TEXT_PRIMARY)
+              .margin({ top: 6 })
+              .width('100%')
+            Row({ space: 12 }) {
+              this.tonalButton('选日期', true)
+              this.tonalButton('选时间', false)
+            }
+            .width('100%')
+            .margin({ top: 16 })
+          }
+          .width('100%')
+          .padding(16)
+          .backgroundColor(SURFACE)
+          .borderRadius(15)
+          .border({ width: 1, color: CARD_STROKE })
+          .margin({ top: 16 })
+
+          // 时长 + 重复：一行两列，中间细线
+          Row() {
+            Column() {
+              this.caption('时长（分钟）')
+              TextInput({ text: this.editDurationText })
+                .type(InputType.Number)
+                .height(36)
+                .fontSize(18)
+                .fontColor(TEXT_PRIMARY)
+                .backgroundColor(Color.Transparent)
+                .borderRadius(0)
+                .borderWidth(0)
+                .padding({ left: 0, right: 0, top: 4, bottom: 0 })
+                .onChange((v: string) => {
+                  this.editDurationText = v;
+                  uiState.editDurationText = v;
+                })
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            Row()
+              .width(1)
+              .height(58)
+              .backgroundColor(DIVIDER)
+              .margin({ left: 16, right: 16 })
+
+            Column() {
+              this.caption('重复')
+              Select([{ value: '不重复' }, { value: '每天' }, { value: '每周' }, { value: '每月' }, { value: '每年' }])
+                .selected(this.editRepeatIndex)
+                .value(REPEAT_LABELS[this.editRepeatIndex] ?? '不重复')
+                .font({ size: 18, weight: FontWeight.Normal })
+                .fontColor(TEXT_PRIMARY)
+                .backgroundColor(Color.Transparent)
+                .margin({ top: 2 })
+                .onSelect((index: number) => {
+                  this.editRepeatIndex = index;
+                  uiState.editRepeatIndex = index;
+                })
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+          }
+          .width('100%')
+          .padding({ left: 20, right: 20, top: 16, bottom: 16 })
+          .backgroundColor(SURFACE)
+          .borderRadius(15)
+          .border({ width: 1, color: CARD_STROKE })
+          .margin({ top: 12 })
+
+          // 备注
+          Column() {
+            this.caption('备注')
+            TextArea({ placeholder: '补充说明（可留空）', text: this.editNote })
+              .width('100%')
+              .height(112)
+              .fontSize(15)
+              .fontColor(TEXT_PRIMARY)
+              .placeholderColor(TEXT_SECONDARY)
+              .backgroundColor(Color.Transparent)
+              .borderRadius(0)
+              .borderWidth(0)
+              .padding({ left: 0, right: 0, top: 6, bottom: 0 })
+              .margin({ top: 6 })
+              .onChange((v: string) => {
+                this.editNote = v;
+                uiState.editNote = v;
+              })
+          }
+          .width('100%')
+          .padding(16)
+          .backgroundColor(SURFACE)
+          .borderRadius(15)
+          .border({ width: 1, color: CARD_STROKE })
+          .margin({ top: 12 })
+
+          Button('保存到日历', { type: ButtonType.Normal })
+            .width('100%')
+            .height(44)
+            .fontSize(16)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(ON_PRIMARY)
+            .backgroundColor(PRIMARY)
+            .borderRadius(18)
+            .margin({ top: 16 })
+            .onClick(() => {
+              this.saveEdit();
+            })
+
+          if (this.editExistingId.length > 0) {
+            Button('删除这条待办', { type: ButtonType.Normal })
+              .width('100%')
+              .height(44)
+              .fontSize(15)
+              .fontColor(DANGER)
+              .backgroundColor(Color.Transparent)
+              .margin({ top: 10 })
+              .onClick(() => {
+                this.confirmDeleteEditing();
+              })
+          }
+        }
+        .width('100%')
+        .padding({ left: 20, right: 20, top: 8, bottom: 28 })
+        .alignItems(HorizontalAlign.Start)
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .scrollBar(BarState.Off)
+      .align(Alignment.Top)
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(WINDOW_BG)
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      if (this.screen === 'edit') {
+        Column() {
+          Column() {
+            this.editBody()
+          }
+          .width('100%')
+          .height('100%')
+          .constraintSize({ maxWidth: this.isWide() ? 640 : 10000 })
+        }
+        .width('100%')
+        .height('100%')
+        .alignItems(HorizontalAlign.Center)
+        .backgroundColor(WINDOW_BG)
+      } else {
+        this.homeBody()
+      }
+
+      if (this.drawerOpen && this.screen === 'home') {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor('#66000000')
+          .onClick(() => {
+            this.drawerOpen = false;
+            uiState.drawerOpen = false;
+          })
+        this.drawerPanel()
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(WINDOW_BG)
+    .onAreaChange((oldValue: Area, newValue: Area) => {
+      const w = parseFloat(newValue.width.toString());
+      const h = parseFloat(newValue.height.toString());
+      let changed = false;
+      if (!isNaN(w) && Math.abs(w - this.widthVp) > 1) {
+        this.widthVp = w;
+        uiState.widthVp = w;
+        changed = true;
+      }
+      if (!isNaN(h) && Math.abs(h - this.heightVp) > 1) {
+        this.heightVp = h;
+        uiState.heightVp = h;
+      }
+      if (changed) {
+        this.stashUi();
+        this.restoreScrollSoon();
+      }
+    })
   }
 }
