@@ -47,3 +47,11 @@
 ## 8. 补充（2026-12-17 17:50）：本人选 A，系统日历通知打开后提醒弹出成功
 - 在平板 设置 → 通知和状态栏 → 应用 → 「日历」打开通知开关（截图 148），之后用日历事件 `reminderTime=[1440,60]` 建「明天17:50 通知回归2」；17:50 系统弹出日历横幅通知「通知回归2 / 明天 17:50-18:05 / 不再提醒 / 稍后提醒」（`harmony/evidence/155_reminder_banner_5.jpeg`）；系统日志 `NotificationDataManager: SaveNtf __100_20020069_com.huawei.hmos.calendar_REMINDER_AGENT_284`、`BannerNotificationView --> banner onAppear` 对得上。
 - 结论：走日历 `reminderTime` 的提醒现在可用（与 Android 模型一致，依赖系统日历通知开关）。不再需要 reminderAgentManager（仍需 AGC 代理提醒权益）。
+
+## 9. 本地模型能力探明（2026-12-18 00:30–00:36，Round 39）——平台/模型格式限制，未适配
+- Android `LocalModels.kt` 三个模型都是 ModelScope `litert-community` 的 `.task`（MediaPipe LLM Inference / LiteRT bundle，ZIP 内含 `TFL3` FlatBuffer）；`LocalLlm.kt` 用 `com.google.mediapipe.tasks.genai.llminference.LlmInference.generateResponse` 推理。模型 URL 实测可达：270M/0.5B/1B 的 `Content-Range` 总长 = 303,950,933 / 546,660,344 / 689,297,398 B（详见 `evidence/618`、`619`）。
+- **MindSporeLiteKit 有，但只是通用张量引擎**：`@kit.MindSporeLiteKit` → `mindSporeLite.loadModelFromFile/Buffer/Fd` → `Model.getInputs()/predict(MSTensor[])/resize()`；本机 SDK 文档只写 `.ms`（官方转换文档：先把原模型转 `.ms`）。API 26 的 `mindSporeLite` 对整个 namespace 没有 tokenizer / generate / chat / sampling 接口；Android 的 `.task` 不能直接加载，Android 源码也没给 `.ms` 来源。
+- **DataAugmentationKit 的 `localChatModel` 是系统端侧问答模型，但只支持 2in1**：`@hms.data.localChatModel.d.ts`（since 6.0.0(20)）有 `init()` / `chat(info, config, callback)`；其 `device-define/api-version/DataAugmentationKit.json` 的 `deviceTypes` 只有 `2in1`；官方在线参考页也标「PC/2in1」。本机 MatePad 11.5 是 tablet，不在支持设备表；且是系统固定模型，不能下载/切换 Android 那三个 `.task`。
+- 全 SDK 的 `*.d.ts` / `*.d.ets` 扫 `generateResponse|LlmInference|largeLanguageModel|foundationModel|localModel|textGeneration|chatCompletion` 等，**0 命中** → 没有公开的通用端侧 LLM 推理 API。
+- 未采用社区 OHPM `hllama@0.0.2`（非华为官方 SDK、旧包、只吃 GGUF，不是 Android 的 `.task`）。
+- 结论：下载/取消/进度/试跑保持「该功能暂未适配」（不造假进度）；不单独做下载（无引擎可加载 `.task`，只白占 289–657 MB）。删除已有实现（unlink + 关开关 + toast「已删除」），真机无模型文件故本轮未验。

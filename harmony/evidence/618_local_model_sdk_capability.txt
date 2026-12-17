@@ -1,0 +1,74 @@
+Bellnote HarmonyOS · Round 39「本地模型」平台/能力探源（2026-12-18 00:30–00:36，Asia/Shanghai）
+设备：MatePad 11.5（HarmonyOS 7.0.0.130 / API 26 / tablet）
+SDK：S:\command-line-tools\sdk\default（HarmonyOS 26.0.1 / API 26，命令行工具 clt26full）
+说明：以下 SDK 结论只读本机 .d.ts / *.json 原文；未改 SDK、未装第三方推理库、未改 Android。
+
+一、Android 3.22.0 本地模型的真实实现（只读）
+- app/src/main/java/com/bellnote/ai/LocalModels.kt:39-66 —— 三个模型全部来自 ModelScope `litert-community`：
+  gemma-270m  Gemma 3 270M · 轻量  .../Gemma-3-270M-IT/resolve/master/gemma3-270m-it-q8.task
+              bytes=289_900_000（289 MB 标签在 desc 里）  fileName=gemma3-270m-it-q8.task
+  qwen-0-5b   Qwen2.5 0.5B · 中文   .../Qwen2.5-0.5B-Instruct/resolve/master/Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task
+              bytes=546_600_000（521 MB）  fileName=qwen2.5-0.5b-instruct-q8.task
+  gemma-1b    Gemma 3 1B · 标准     .../Gemma3-1B-IT/resolve/master/Gemma3-1B-IT_multi-prefill-seq_q4_block128_ekv1280.task
+              bytes=689_297_398（657 MB）  fileName=gemma3-1b-it-q4.task
+  BASE = "https://www.modelscope.cn/models/litert-community"
+- LocalModels.isReady：file.isFile && file.length() > bytes*9/10（小于 90% 视作残包）。
+- LocalLlm.kt:6/50/61-69/118 —— 推理库是 Android 的 MediaPipe LLM Inference：
+  `com.google.mediapipe.tasks.genai.llminference.LlmInference`
+  `LlmInferenceOptions.builder().setModelPath(file.absolutePath).setMaxTokens(1024).setMaxTopK(1).build()`
+  `LlmInference.createFromOptions(...)`；`engine.generateResponse(prompt)`。
+  MODEL_DIR = "models"；MODEL 文件路径 = externalFilesDir/models/<fileName>。
+- ModelDownloader.kt:56-67 —— 下载走系统 DownloadManager.Request（通知栏进度、query/remove、任务 id 存 Prefs），
+  destination = external files models/；cancel 用 DownloadManager.remove + 删残包。
+=> 模型是 MediaPipe LLM Inference（LiteRT）的 `.task` bundle，不是 MindSpore Lite 的 `.ms`。
+
+二、HarmonyOS API 26 SDK 有什么、缺什么（本机原文）
+1) MindSporeLiteKit 存在，但只有通用张量推理，没有 LLM/分词/生成接口：
+   - kits/@kit.MindSporeLiteKit.d.ts：`import mindSporeLite from '@ohos.ai.mindSporeLite'; export { mindSporeLite };`
+   - api/@ohos.ai.mindSporeLite.d.ts：
+       loadModelFromFile(model: string, context?: Context): Promise<Model>        (第 37 行)
+       loadModelFromBuffer(model: ArrayBuffer, context?: Context): Promise<Model> (第 69 行)
+       loadModelFromFd(model: number, context?: Context): Promise<Model>          (第 101 行)
+       interface Model { getInputs(): MSTensor[]; predict(inputs: MSTensor[]): Promise<MSTensor[]>; resize(...); ... }
+       predict(inputs: MSTensor[]): Promise<MSTensor[]>                           (第 211 行)
+       通读整个 namespace：无 tokenizer / generate / chat / sampling / KV-cache 管理接口。
+   - device-define/api-version/MindSporeLiteKit.json 中 `@ohos.ai.mindSporeLite.d.ts`：
+       syscap SystemCapability.AI.MindSporeLite，isSystemApi false，since 10；
+       deviceTypes: phone since 12、tablet since 12、2in1 since 13、tv 19、car 26.0.1、wearable 23。
+       （即引擎在平板上可用，但输入的是 .ms 张量模型；不是 Android 的 .task。）
+   - 官方在线《使用 MindSpore Lite 进行模型转换》说明：先把原模型（MINDIR/CAFFE/TFLITE/TF/ONNX/PYTORCH/MSLITE）
+     转成 `.ms` 再给 MindSpore Lite Kit 推理（2026-12-18 检索到的官方文档摘要）。
+   - Android 的 `.task` 是带 tokenizer/metadata 的 bundle，不是裸 .tflite，也不是 .ms；LocalModels.kt 未给出任何 .ms 来源。
+
+2) DataAugmentationKit 的 localChatModel 确实是大模型问答形态，但设备表只支持 2in1（不是平板）：
+   - api/@hms.data.localChatModel.d.ts（since 6.0.0(20)）：
+       第 10-17 行：on-device Q&A model（端侧问答）；syscap SystemCapability.DataAugmentation.LocalChatModel
+       第 118 行：`function init(): Promise<boolean>`（初始化端侧问答模型并拉起模型管理）
+       第 142 行：`function chat(info: QuestionInfo, config: Config, callback: AsyncCallback<Answer>): Promise<void>`
+       QuestionInfo: questionId（0..65535）、content（建议 ≤4500 bytes）；Config.isStream；Answer.questionId/content/isFinished。
+   - device-define/api-version/DataAugmentationKit.json 中 `@hms.data.localChatModel.d.ts`：
+       deviceTypes 只有 [{ "deviceType": "2in1", "since": "6.0.0(20)" }] —— 不含 tablet / phone。
+   - 华为官方在线参考页（标题「localChatModel（端侧问答模型）」）页首标注「PC/2in1」「6.0.0(20)+」；
+     社区答复同样说明当前只支持 PC/2in1、仅面向企业开发者开放申请（2026-12-18 检索）。
+   => 本机 MatePad 11.5 是 tablet，不在支持设备表；且它是系统固定 Qwen 模型、应用不能下载/切换 Android 的三个 .task。
+
+3) 全 SDK 关键字扫描（本机 API 26 的 *.d.ts / *.d.ets，openharmony/hms 的 api 与 kits 四个目录）：
+   模式 generateResponse|LlmInference|llmInference|largeLanguageModel|LargeLanguageModel|foundationModel|FoundationModel|onDeviceModel|localModel|LocalModel|textGeneration|TextGeneration|chatCompletion
+   命中 0 处。
+   => 没有找到可在手机/平板加载 `.task`、任意 GGUF 或任意本地 LLM 的公开系统 API。
+
+三、其它路线与不采用理由
+- 社区 OHPM 包 hllama@0.0.2（MIT；OHPM 元信息：非华为官方 SDK，仅有 0.0.1/0.0.2 两个版本，
+  `published almost 2 years ago`，作者是个人；提供 initLlamaContext/startCompletionSync 等 llama.cpp 风格接口）：
+  只吃 GGUF（llama.cpp），不是 Android 的 .task；要接需换模型来源、引入旧 native .so（arm64-v8a/x86_64），
+  安全/维护/兼容风险大，本轮不采用。它也不在 HarmonyOS 官方 SDK 内。
+- 只做下载：NetworkKit + CoreFileKit 技术上能下载；但 `.task` 下到平板后没有任何可用本地引擎能加载，
+  289–657 MB 只换来「已下载 / 试跑一次（仍提示未适配）」，是误导与浪费；**不单独做下载/进度/取消**。
+
+四、结论
+- 下载 / 取消 / 进度 / 试跑：**平台 + 模型格式限制，未适配**（保留原入口与文案；点按仍只 toast「该功能暂未适配」；
+  不写进度、不造假结果）。等有能加载这些模型/等价模型且可用的端侧推理 SDK 再一起接。
+- 删除：`LocalModelPage.deleteSelected` 已存在（fs.unlinkSync(localModelPath) → `local_model_enabled=false` → toast「已删除」）；
+  真机无模型文件时「删除模型」按原版不显示；本轮未造真实模型文件（不把空文件当模型）。
+- 开关/切换模型/状态文案仍按 Android 原文案 + Android 同名 Preferences 真读写（既有实现，本轮未改）。
+- 真机当前 `ls .../files/models` = No such file or directory；prefs 无 local_model_enabled / local_model_id（默认 false / gemma-1b）。

@@ -1,0 +1,32 @@
+Bellnote HarmonyOS · Round 39「本地模型」模型来源 HTTP 探测（2026-12-18 00:31–00:35，Asia/Shanghai）
+工具：PC 本机 curl.exe（Windows），只发 HEAD / Range 0-0 / Range 0-4095；不下载整包、不向设备推送任何模型。
+
+一、三个 Android LocalModels.kt 的 URL（原样）
+1) https://www.modelscope.cn/models/litert-community/Gemma-3-270M-IT/resolve/master/gemma3-270m-it-q8.task
+2) https://www.modelscope.cn/models/litert-community/Qwen2.5-0.5B-Instruct/resolve/master/Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task
+3) https://www.modelscope.cn/models/litert-community/Gemma3-1B-IT/resolve/master/Gemma3-1B-IT_multi-prefill-seq_q4_block128_ekv1280.task
+
+二、结果（2026-12-18 00:31–00:33）
+- curl -sSI -L：三个 URL 首跳 HTTP/1.1 200 OK（HEAD 未给 Content-Length），全部可访问。
+- curl -r 0-0 -D - -o NUL -L：每个 URL 先 HTTP/1.1 302 Found，Location 指向 cdn-lfs-cn-1.modelscope.cn/prod/lfs-objects/...，
+  随后 HTTP/1.1 206 Partial Content，Content-Type: application/octet-stream，Content-Length: 1，Content-Range 给出真实总长：
+    270M：Content-Range: bytes 0-0/303950933     （303,950,933 B ≈ 289.87 MiB）
+    0.5B：Content-Range: bytes 0-0/546660344     （546,660,344 B ≈ 521.34 MiB）
+    1B  ：Content-Range: bytes 0-0/689297398     （689,297,398 B ≈ 657.37 MiB）
+- 对照 Android LocalModels.kt 的标称 bytes：289,900,000 / 546,600,000 / 689,297,398；
+  1B 与实际完全一致，另两个的实际文件略大于标称（均 > 标称 90% 的 Ready 阈值）。
+- 取 270M 的 Range 0-4095（4,096 B，仅存本机 _tmp）看文件头：
+    hex: 00 00 00 00 50 4B 03 04 14 00 00 00 00 00 07 2D  （前 4 字节 0，后为 ZIP local file header PK\x03\x04）
+    ASCII 片段：...TF_LITE_PREFILL_DECODE...TFL3...prefill_512...kv_cache_v_9...kv_cache_v_8...
+  => `.task` 是 ZIP 包，内含 TFLite FlatBuffer（TFL3）与剪枝/KV cache 张量，属 MediaPipe LLM Inference / LiteRT 模型格式；
+     不是 MindSpore Lite `.ms`，不能直接被 `@kit.MindSporeLiteKit` 的 loadModelFromFile 载入。
+
+三、设备侧环境（只读检查，未写入）
+- `ls -la /data/app/el2/100/base/com.azure.bellnote/haps/entry/files/`：只有 ntfy_catchup.lock；`files/models/` 不存在（No such file or directory）。
+- `cat .../preferences/bellnote_harmony`：无 `local_model_enabled` / `local_model_id` 键 → 默认值 false / gemma-1b。
+- 没有下载任何模型到平板；没有创建假模型文件、没有往 files/models 写东西。
+
+四、结论
+- 模型源本身目前可达，三个 .task 的 URL/大小/格式核过；但「能下载」不等于「能在平板上跑」：
+  HarmonyOS API 26 没有可加载这些 `.task` 的公开端侧 LLM SDK（详见 618 号证据）。
+- 所以本轮不做真实下载/进度/取消/试跑；保留原入口并 toast「该功能暂未适配」，不伪造进度与结果。

@@ -275,3 +275,10 @@ cd harmony
 - **真机**（598–609）：自造双行测试图（明天下午三点交实验报告 / 后天上午十点开会，已删）→599 系统选图→**601 弹层「识别到 2 条待办」**（「交实验报告｜12-19 15:00 · 15 分钟」「开会｜12-20 10:00 · 15 分钟」均勾）→**602 取消勾第一条**（按钮变「全选」）→**603 全选恢复**→**604 点「写入选中」回首页出现两条**（15 分，备注原文），hilog `addEvent id=325/326`、`getEvents count=2`，ledger 两条 `eventId 325/326/source=shot`、pending=[]；605–607 同一图重复识别→状态「这几条日历里都有了，没有重复写入」未重复建；608 长按删两条→`deleteEvent 325/326`、`getEvents count=0`；609 重启干净首页、ledger=[]、pending=[]、测试图已删。
 - **未验**：部分失败/写账本失败/权限拒绝/pending 未清/无选中/取消/只看第一条/读日历失败、云端多条（本轮无 Key，只测本地 OCR 两条）、逐条写间杀进程恢复、同步冲突对新增的拦截（`addTodoWithLedger` 未做 Android `SyncWriteGuard.forNew` 那层）、旋转保弹层、像素并排、独立审查。
 - 构建 `build_multi1.log` BUILD SUCCESSFUL；unsigned 2,344,950 B SHA-256 `8C89BC01D94BCF4432428A650C48BE69B7230E3E6F6F624FBD421D75CF1506FD`；signed 2,405,977 B SHA-256 `EB2559CA2A2AA40E3A815EB1E693547B06433C397CC37989B88F1488F992AD23`；`build_multi_sign1.log` verify-app success / install bundle successfully / start ability successfully。未 push、未改 Android、未改版本号。
+
+## 「本地模型」能力探明（平台/模型格式限制，未适配；2026-12-18 00:30–00:36，Round 39，evidence 610–619）
+
+- **Android 蓝本**：`LocalModels.kt` 三模型全是 ModelScope `litert-community` 的 `.task`（MediaPipe LLM Inference / LiteRT），`LocalLlm.kt` 用 `LlmInference.generateResponse` 推理，`ModelDownloader.kt` 用 Android DownloadManager。大小 289,900,000 / 546,600,000 / 689,297,398 B；>90% 才 Ready。
+- **本机 API 26 SDK**：`MindSporeLiteKit` 只有 `.ms` 通用张量推理（`loadModelFromFile` → `getInputs/predict(MSTensor[])`，无 tokenizer/生成/采样）；`DataAugmentationKit.localChatModel`（`init()` / `chat(...)`，since API 20）的 device metadata **只有 2in1**，MatePad 11.5（tablet）不支持；全 SDK 无 `.task` / 通用端侧 LLM 公开 API。社区 `hllama@0.0.2`（非官方旧包、只吃 GGUF）不采用。
+- **模型源实测**：三个 URL 均 302→CDN 206；`Content-Range` 总长 303,950,933 / 546,660,344 / 689,297,398 B；270M 前 4096 B 是 ZIP + `TFL3` + `TF_LITE_PREFILL_DECODE`（LiteRT/MediaPipe bundle，非 `.ms`）。没下整包、没往平板推模型。
+- **处理**：不改功能代码；下载/取消/进度/试跑仍 toast「该功能暂未适配」，不造假进度/结果；**不单独做下载**（没有引擎能加载 `.task`，白占 289–657 MB 且误导）。开关/切换模型照旧；删除代码已在（真机无模型文件不显示、未验）。真机 evidence 610–617（入口/页面/下载 toast/三模型列表/返回干净首页），探源 618–619。详见 `REPLICA_STATUS.md` Round 39。未 push、未改 Android、未改版本号。
