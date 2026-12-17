@@ -19,6 +19,7 @@ const LEGACY_DESCRIPTION_PREFIX = '— 由 ntfy 待办日历创建 ' + LEGACY_MA
 const CALENDAR_ACCOUNT_NAME = 'bellnote@local';
 const CALENDAR_DISPLAY_NAME = '待办';
 const DEFAULT_REMIND_TEXT = '1440,60';
+const REMIND_LIST_KEY = 'remind_list';
 const PREFS_NAME = 'bellnote_harmony';
 const FAR_FUTURE_MILLIS = 4102444800000; // 2100-01-01
 
@@ -332,12 +333,13 @@ export async function loadCalendarTodos(ctx: common.UIAbilityContext): Promise<C
 export async function readRemindMinutes(ctx: common.UIAbilityContext): Promise<number[]> {
   try {
     const p = await preferences.getPreferences(ctx, { name: PREFS_NAME });
-    const raw = await p.get('remindMinutes', DEFAULT_REMIND_TEXT) as string;
-    const parts = raw.split(',');
+    const raw = await p.get(REMIND_LIST_KEY, DEFAULT_REMIND_TEXT) as string;
+    // Android Prefs.setRemindMinutes 写的是逗号分隔；读取时还认全角逗号/中文顿号/空格，>0、去重、最多 3 条
+    const parts = raw.split(/[,，、\s]+/);
     const out: number[] = [];
     for (let i = 0; i < parts.length && out.length < 3; i++) {
       const n = parseInt(parts[i].trim(), 10);
-      if (!isNaN(n) && n >= 0) {
+      if (!isNaN(n) && n > 0 && out.indexOf(n) < 0) {
         out.push(n);
       }
     }

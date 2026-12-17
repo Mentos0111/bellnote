@@ -194,6 +194,15 @@
 - **真机回归（evidence 105–106）**：新建「明天20:00 待办替换」选每天→`addEvent id=280` freq=3 → 杀进程重启 freq=3 → 改不重复 → `recreated event new=281 for old=280` → `deleted old repeating event id=280` → `getEvents count=1` `id=281 freq=-1`（105）→ 删 281 → `getEvents count=0`（106 干净首页）。
 - **仍未验**：崩溃/失败注⼊（add 后杀进程、delete 抛错、pending 恢复）没有真机或单测（只有代码与持久化设计）；真实旧 Preferences 的 identifier 迁移路径未走；权限拒绝、每周/每月/每年、全天/参会人/多日历、提醒投递未验。**第四轮复核结论：无阻塞（审查员 harmony-data-review 对 0391f35）。**
 
+## 五-D、设置页保存局部真接线（2026-12-17 17:40）
+- 按 `SettingsActivity.saveSettings()` 里真正会写的那几项，先做**两项有实际效果**的（其余设置引擎——截屏监听/对账/换肤/主题/AI/权限——还没做，保持原版外观 +「该功能暂未适配」，不写假开关）：
+  1. **「提醒（分钟，逗号分隔，最多 3 条）」** 输入框（TextInput）：按 Android 的解析规则 `split(',', '，', ' ', '、')` → `>0` 整数 → 去重 → 取前 3 → 空则退回 `1440,60`；写 Android 同名键 `remind_list`（`Prefs.KEY_REMIND_LIST`）。`CalendarStore.readRemindMinutes()` 改读该键并用同一解析（默认 `1440,60`），新建/改已有事件写 `reminderTime` 时使用它。
+  2. **「显示今天进度条」** 复选框：可点击切换；写 `day_progress_visible`（Android `Prefs.KEY_DAY_PROGRESS` 同名，默认 true）；首页 `Index.groupHeader` 今天的进度条按它显示/隐藏；`leaveSettings()` 回首页重读该偏好。
+- 设置页「保存」按钮：改为 `saveSettings()` —— 校验/规范化提醒文本 → 写 `remind_list`/`day_progress_visible` → `flush` → toast（**缩短的诚实版**：`设置已保存（提醒：1440 / 60 分钟前）`；Android 原版还会带「30 分钟对账一次」那段，对账引擎未做，不能这样写）→ 返回首页（对齐 Android `finish()`）。重新进设置：展开态回到全收起、滚动回顶（`handleNav` 原有逻辑）。
+- **真机已验（MatePad 11.5，API26，evidence 110–130）**：① 基线首页「今天」标题右侧有进度条（110，裁剪 `_crop_110.png`）；② 设置→外观→取消勾「显示今天进度条」（114）→ 保存 toast「设置已保存（提醒：1440 / 60 分钟前）」→ 回首页「今天」右侧进度条消失（115，裁剪 `_crop_115.png` 对比）；③ 重进设置同位置复选框为未勾（116）；④ 日历组展开显示提醒输入 `1440,60`（117）；⑤ 输入追加 `,30,5` 得 `1440,60,30,5`（118）→ 保存 toast「提醒：1440 / 60 / 30 分钟前」（121：前 3 条规范化为 `1440,60,30`）；⑥ 重进设置显示 `1440,60,30`（122）→ 长按全选改回 `1440,60` → 保存 toast「提醒：1440 / 60 分钟前」（126）；⑦ 重开外观勾回「显示今天进度条」→ 保存 → 首页进度条恢复（127）；⑧ **杀进程重启**后开设置：提醒仍是 `1440,60`（129，`day_progress_visible` 为 true 的读取也走同一保存/加载）；⑨ 测试待办 282 删除，`getEvents count=0`（130 首页干净）。
+- **未做/未验**：空输入→退默认（代码有，未真机点）；保存失败/写偏好失败的失败路径（代码 try/catch → toast「保存失败，请再试一次」）；`shotWatchEnabled`、`reconcile*`、目标日历、AI 开关、主题/明暗/进度条样式、更新、权限按钮等全部未接线；toast 不是逐字原版（少了对账那段）。**不是全量 1:1**；本轮没有独立审查（改动小、风险低，按高风险清单不属同步/迁移类）。
+- 产物：`harmony/evidence/110–129/130`、构建日志 `harmony/build_settings_real1.log`（BUILD SUCCESSFUL）、unsigned 389,763 B sha256 `8A63A1B6…`、signed 428,801 B sha256 `A15E3FEB…`。
+
 ## 六、下一步
 1. **需要本人拍板/操作**：提醒走 ① 打开系统「日历」通知，还是 ② 去 AGC 申请「代理提醒」权益。
 2. 下一屏：设置页「保存」真正落 Preferences + 按 Android Prefs.kt 默认值/键位接线所有开关/选择器/只读输入；做到真存、重开仍在、拒绝路径不写。

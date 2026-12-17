@@ -91,3 +91,9 @@ cd harmony
 
 ## 第三轮复核返工（2026-12-17 17:35，`0391f35`）
 - 复核 `7daf183` 仍有 1 阻塞：先 add 后 delete 的崩溃窗口会留两条重复待办。`0391f35` 改为先持久化 pending `{oldId,newIdentifier}` → add 新（带 identifier）→ delete 旧；载入/启动时 `reconcilePending` 对账收尾（新旧都在删旧；新不在保留旧；旧不在清 pending）。真机 evidence 105–106：每天 280→重启仍每天→改不重复→新 281 建好删旧 280→freq=-1→删 281→count=0。失败注入/崩溃恢复未真机验，**第四轮复核：无阻塞（0391f35，审查员 harmony-data-review）**。
+
+## 设置页保存局部真接线（2026-12-17 17:40）
+- 参考 `SettingsActivity.saveSettings()`：**提醒列表**输入（TextInput，按 `, ， 空格 、` 切分、>0 去重最多 3、空退 `1440,60`，写 `remind_list`）与**「显示今天进度条」**复选框（写 `day_progress_visible`，首页今天进度条按它显示）已经真写 Preferences 并在首页生效；「保存」→ flush → toast（「设置已保存（提醒：… 分钟前）」，缩短诚实版）→ 回首页。
+- `CalendarStore.readRemindMinutes()` 改读 `remind_list` 并同样解析/默认，新建/改事件写 `reminderTime` 时用新值。
+- 真机 evidence 110–130：勾掉→保存→首页进度条消失；重进未勾；输入 `1440,60,30,5`→规范化 `1440,60,30`；long-press 全选改回 `1440,60`；勾回→进度条恢复；杀进程重启后设置仍在（129）；测试待办 282 已删（130）。
+- 其余控件（截屏监听、对账、目标日历、AI/主题/更新/权限按钮等）仍未适配，保持原版外观+「该功能暂未适配」；不写假开关。

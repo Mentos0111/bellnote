@@ -54,6 +54,7 @@ struct Index {
   @State editExistingId: string = '';
   @State widthVp: number = 0;
   @State heightVp: number = 0;
+  @State showDayProgress: boolean = true;
 
   private prefs: preferences.Preferences | null = null;
   private scroller: Scroller = new Scroller();
@@ -113,6 +114,7 @@ struct Index {
       this.collapsedGroups = JSON.parse(collapsed) as string[];
       const expanded = await this.prefs.get('expandedGroups', '[]') as string;
       this.expandedGroups = JSON.parse(expanded) as string[];
+      this.showDayProgress = await this.prefs.get('day_progress_visible', true) as boolean;
     } catch (e) {
       // 读偏好失败不影响系统日历待办的读取
     }
@@ -520,6 +522,20 @@ struct Index {
   private leaveSettings(): void {
     this.screen = 'home';
     this.stashUi();
+    this.reloadDisplayPrefs();
+  }
+
+  /** 设置页保存后回首页：重新读和首页显示有关的偏好（day_progress_visible，默认 true）。 */
+  private async reloadDisplayPrefs(): Promise<void> {
+    try {
+      if (this.prefs === null) {
+        const ctx = getContext(this) as common.UIAbilityContext;
+        this.prefs = await preferences.getPreferences(ctx, { name: 'bellnote_harmony' });
+      }
+      this.showDayProgress = await this.prefs.get('day_progress_visible', true) as boolean;
+    } catch (e) {
+      // 读偏好失败保持当前值
+    }
   }
 
   onBackPress(): boolean {
@@ -736,7 +752,7 @@ struct Index {
           .fontSize(11)
           .fontColor(TEXT_SECONDARY)
           .letterSpacing(0.88)
-        if (row.label === TODAY_LABEL && this.todayTotal() > 0) {
+        if (row.label === TODAY_LABEL && this.todayTotal() > 0 && this.showDayProgress) {
           Stack({ alignContent: Alignment.Start }) {
             Row()
               .width('100%')

@@ -1,4 +1,6 @@
 import { uiState } from '../model/UiState';
+import { preferences } from '@kit.ArkData';
+import { common } from '@kit.AbilityKit';
 
 // Android 3.22.0 values/colors.xml + themes.xml（默认 Ink 浅色主题）
 const WINDOW_BG = '#F7F7F6';
@@ -26,9 +28,12 @@ const VERBOSE_HINT_OFF = '默认关闭。打开后会记录消息标题、正文
 export struct SettingsPage {
   @State expanded: boolean[] = [false, false, false, false, false, false, false, false];
   @State viewportHeight: number = 0;
+  @State showDayProgress: boolean = true;
+  @State remindText: string = '1440,60';
   onBack: () => void = () => {
   };
   private scroller: Scroller = new Scroller();
+  private savingSettings: boolean = false;
   private headTops: number[] = [0, 0, 0, 0, 0, 0, 0, 0];
   private headHeights: number[] = [54, 54, 54, 54, 54, 54, 54, 54];
   private groupHeights: number[] = [0, 0, 0, 0, 0, 0, 0, 0];
@@ -47,6 +52,61 @@ export struct SettingsPage {
         // ignore
       }
     }, 100);
+    this.loadSettings();
+  }
+
+  private async loadSettings(): Promise<void> {
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const p = await preferences.getPreferences(ctx, { name: 'bellnote_harmony' });
+      this.showDayProgress = await p.get('day_progress_visible', true) as boolean;
+      const raw = await p.get('remind_list', '1440,60') as string;
+      this.remindText = raw.length > 0 ? raw : '1440,60';
+    } catch (e) {
+      // 读偏好失败保持默认值；不崩
+    }
+  }
+
+  private toast(message: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: message, duration: 2000 });
+    } catch (e) {
+      // ignore
+    }
+  }
+
+  /**
+   * 按 SettingsActivity.saveSettings 的解析规则：把输入按 , ， 空格 、 分开，取 >0 的整数、去重、最多 3 条；
+   * 一条都没有就退回默认 1440,60。写 Android 的同名键 remind_list / day_progress_visible。
+   */
+  private async saveSettings(): Promise<void> {
+    if (this.savingSettings) {
+      return;
+    }
+    this.savingSettings = true;
+    try {
+      const parts = this.remindText.split(/[,，、\s]+/);
+      const minutes: number[] = [];
+      for (let i = 0; i < parts.length && minutes.length < 3; i++) {
+        const n = parseInt(parts[i].trim(), 10);
+        if (!isNaN(n) && n > 0 && minutes.indexOf(n) < 0) {
+          minutes.push(n);
+        }
+      }
+      const effective: number[] = minutes.length > 0 ? minutes : [1440, 60];
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const p = await preferences.getPreferences(ctx, { name: 'bellnote_harmony' });
+      await p.put('remind_list', effective.join(','));
+      await p.put('day_progress_visible', this.showDayProgress);
+      await p.flush();
+      this.remindText = effective.join(',');
+      this.toast('设置已保存（提醒：' + effective.join(' / ') + ' 分钟前）');
+      this.onBack();
+    } catch (e) {
+      this.toast('保存失败，请再试一次');
+    } finally {
+      this.savingSettings = false;
+    }
   }
 
   private notAvailable(): void {
@@ -330,6 +390,68 @@ export struct SettingsPage {
   }
 
   @Builder
+  checkboxRowToggle(label: string, checked: boolean, marginTop: number) {
+    Row() {
+      Stack() {
+        if (checked) {
+          Row()
+            .width(20)
+            .height(20)
+            .borderRadius(3)
+            .backgroundColor(ACCENT)
+          Image($r('app.media.ic_check_white'))
+            .width(16)
+            .height(16)
+        } else {
+          Row()
+            .width(20)
+            .height(20)
+            .borderRadius(3)
+            .border({ width: 2, color: TEXT_SECONDARY })
+        }
+      }
+      .width(20)
+      .height(20)
+
+      Text(label)
+        .layoutWeight(1)
+        .fontSize(15)
+        .lineHeight(22)
+        .fontColor(TEXT_PRIMARY)
+        .margin({ left: 12 })
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 48 })
+    .padding({ top: 8, bottom: 8 })
+    .alignItems(VerticalAlign.Center)
+    .margin({ top: marginTop })
+    .onClick(() => {
+      this.showDayProgress = !this.showDayProgress;
+    })
+  }
+
+  @Builder
+  remindInput() {
+    Row() {
+      TextInput({ text: this.remindText })
+        .width('100%')
+        .fontSize(16)
+        .fontColor(TEXT_PRIMARY)
+        .backgroundColor(Color.Transparent)
+        .padding(0)
+        .onChange((value: string) => {
+          this.remindText = value;
+        })
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+    .backgroundColor(SURFACE)
+    .borderRadius(14)
+    .border({ width: 1, color: CARD_STROKE })
+    .margin({ top: 6 })
+  }
+
+  @Builder
   inputBox(value: string, marginTop: number) {
     Row() {
       Text(value)
@@ -449,7 +571,7 @@ export struct SettingsPage {
       this.tonalButton('创建本地日历', 10)
       this.tonalButton('日历读写权限', 10)
       this.sectionSubLabel('提醒（分钟，逗号分隔，最多 3 条）', 14)
-      this.inputBox('1440,60', 6)
+      this.remindInput()
       this.subHeadWithHelp('日历对账', 'reconcile')
       this.checkboxRow('定时对账（本地清单 vs 手机日历）', true, false, 4)
       this.formLabel('对账间隔', 16)
@@ -508,7 +630,7 @@ export struct SettingsPage {
       this.spinnerRow('跟随系统', 0)
       this.formLabel('进度条', 16)
       this.spinnerRow('整卡铺色', 0)
-      this.checkboxRow('显示今天进度条', true, false, 12)
+      this.checkboxRowToggle('显示今天进度条', this.showDayProgress, 12)
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
@@ -645,7 +767,7 @@ export struct SettingsPage {
             .borderRadius(18)
             .margin({ top: 26 })
             .onClick(() => {
-              this.notAvailable();
+              this.saveSettings();
             })
         }
         .width('100%')
