@@ -3,6 +3,7 @@ import {
   AllEventInfo, deleteAccessibleEvent, loadAllCalendarEvents
 } from '../data/CalendarStore';
 import { TodoItem } from '../model/TodoModel';
+import { ledgerRemoveByEventId } from '../data/TodoLedger';
 
 // Android 3.22.0 AllEventsActivity / AllEventsAdapter / activity_all_events.xml / item_all_event.xml / item_day_header.xml
 const WINDOW_BG = '#F7F7F6';
@@ -160,6 +161,10 @@ export struct AllEventsPage {
   private async deleteEvent(info: AllEventInfo): Promise<void> {
     const ctx = getContext(this) as common.UIAbilityContext;
     const ok = await deleteAccessibleEvent(ctx, info.id);
+    if (ok) {
+      // 账本同步（对齐 Android AllEventsActivity: store.markDeletedByEventIds(listOf(info.id))）
+      await ledgerRemoveByEventId(ctx, info.id);
+    }
     this.toast(ok ? '已删除' : '删除失败');
     await this.reload();
   }

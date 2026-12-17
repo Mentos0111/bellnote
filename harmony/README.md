@@ -138,3 +138,12 @@ cd harmony
 - 真机 evidence 181–194（181 首页 chip 进页真实三项正常；182 重新检测时间变 18:11；184–187 设置路径与返回；188 系统返回；189–192 临时模拟开关验通知关/日历拒/读失败 UI 分支，之后开关源码已删、测试键清掉并重装干净包；193/194 干净包最终体检页与首页）。hilog `BellnoteHealth: health checked count=3`。
 - 构建 `build_health_final.log` BUILD SUCCESSFUL；unsigned 606,272 B SHA-256 `BA31C5DD…F815954A4`、signed 641,815 B `B78638D9…7E597C2`；verify-app success、install bundle successfully。
 - 未做/未验：真实去系统设置关权限/通知（只验了模拟 UI 分支）、空态截图、点条目弹窗、像素并排、首页 chip 文字未接真实结果。
+
+## 「日历对账」页 + 本地账本（2026-12-17 18:30，第 12 轮）
+- 新增 `entry/src/main/ets/model/ReconcileModel.ets`（`LedgerEntry` / `DiffItem` / `ReconcileReport` / `compare` / `describeChange` / `sameTitle`，逐行照 Android `Reconciler.kt` + `TitleKey.kt`）、`data/TodoLedger.ets`（Preferences `bellnote_harmony` 里的 JSON 键 `todo_ledger` 账本 + 基线/上次对账键）、`data/ReconcileEngine.ets`（`runReconcile` + `applyMissing/Extra/Changed/Removed`）、`pages/ReconcilePage.ets`（`ReconcileActivity` + `activity_reconcile.xml` + `item_diff.xml` 对照）。
+- **账本**：`[{id,title,startMillis,durationMinutes,note,repeat,eventId,source,createdAt,updatedAt}]`，字段对齐 TodoSpec + 日历事件 id。首次对账（`reconcile_baseline_done=false`）把日历里现有本应用待办收为 `source=baseline` 基线；App 内新建/编辑/删除（含「全部日程」里删除）成功后同步账本：`recordLedgerNew` / `ledgerAfterUpdate` / `ledgerRemoveByEventId`（对齐 Android `TodoStore.record/updateByEventId/markDeletedByEventIds`）。未做同步 → 不存墓碑/同步版本、无 pendingSyncIds。读账本失败 (`loadLedger → null`) 不当空账本。
+- **对账**：读日历失败不当作空；首次基线导入 → 比对 → 写 `reconcile_last_at`/`reconcile_last_summary`（Android 同名键，HealthPage「最近状态」可读）。四类差异（缺/改/多/删）徽章颜色、文案、排序照 Android；四个修复按钮按类型有才亮，点击后真的写/删/改系统日历并回写账本，toast `已补齐/已清理/已修正/已从清单移除 N 条`。缺权限态文案照 Android；读失败会清空旧差异并把按钮置灰（比 Android 保守）。
+- **入口**：抽屉「对账」→ 返回回首页；设置 → 日历与同步 →「立即对账」→ 进对账页（`SettingsPage.onOpenReconcile`），返回回设置并保留展开/滚动（`UiState.reconcileFromSettings`）。
+- 真机 evidence `harmony/evidence/195–226`（27 张）：首次空/新建一致（195/196）、首次基线导入（197，hilog `baseline imported=1`）、四类差异（198，hdc 改 `todo_ledger` 造）、四个修复逐个生效（201–206，hilog `addEvent 290` / `recreated 288→291` / `deleteEvent 289` / `applyRemoved done=1`）、设置入口与返回（208–210）、真实缺权限态（`atm perm -r -b com.azure.bellnote`，212）与重新允许（213）、读失败只用临时开关验过（215/216，源码已删 grep 0、测试键已清、重装干净包）、App 内编辑同步账本（293→294，224）、最终空账本空日历一致（225/226）。测试事件 288–294 已全部删除、账本 `[]`、设备停在干净首页。
+- 未做/未验：定时对账（设置里复选框/间隔仍静态）、有差异发通知、修复失败分支/多条同类差异一次修、真实在系统日历 App 手改手删造差异、像素并排、对账页旋转专项。**独立审查：未审查（待总管派）**。
+- 构建 `harmony/build_reconcile_final.log` BUILD SUCCESSFUL；HAP 指纹见回执 `回执/2026-12-17_1845_鸿蒙原生版_对账.md`。

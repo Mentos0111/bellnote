@@ -4,7 +4,7 @@
  * 不读写任何非本应用创建/默认的日历。
  */
 import { calendarManager } from '@kit.CalendarKit';
-import { abilityAccessCtrl, common, Permissions } from '@kit.AbilityKit';
+import { abilityAccessCtrl, bundleManager, common, Permissions } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { TodoItem } from '../model/TodoModel';
@@ -99,6 +99,25 @@ export async function ensureCalendarAccess(ctx: common.UIAbilityContext): Promis
       return false;
     }
     return result.authResults[0] === 0 && result.authResults[1] === 0;
+  } catch (e) {
+    return false;
+  }
+}
+
+/**
+ * 只查不弹框：日历读写权限是否都已授予（对齐 Android Permissions.hasCalendar）。
+ * 对账页用它决定显示「读不到日历 / 先给日历读写权限，再回来对账」而不是去申请。
+ */
+export async function hasCalendarAccess(ctx: common.UIAbilityContext): Promise<boolean> {
+  try {
+    const at = abilityAccessCtrl.createAtManager();
+    const info = await bundleManager.getBundleInfoForSelf(
+      bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION);
+    const tokenId = info.appInfo.accessTokenId;
+    const read = await at.checkAccessToken(tokenId, 'ohos.permission.READ_CALENDAR');
+    const write = await at.checkAccessToken(tokenId, 'ohos.permission.WRITE_CALENDAR');
+    return read === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED &&
+      write === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
   } catch (e) {
     return false;
   }

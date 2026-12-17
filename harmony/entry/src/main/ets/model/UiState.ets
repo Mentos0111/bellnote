@@ -23,6 +23,8 @@ export class UiState {
   settingsScrollOffset: number = 0;
   // 「运行体检」是从设置进的（返回回设置）还是从首页健康 chip 进的（返回回首页）；只在进程内兜住
   healthFromSettings: boolean = false;
+  // 「对账」是从设置「立即对账」进的（返回回设置）还是从抽屉进的（返回回首页）；只在进程内兜住
+  reconcileFromSettings: boolean = false;
 }
 
 export const uiState: UiState = new UiState();

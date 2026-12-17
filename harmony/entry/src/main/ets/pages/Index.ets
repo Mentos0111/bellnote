@@ -18,6 +18,8 @@ import { AboutPage } from './AboutPage';
 import { PrivacyPage } from './PrivacyPage';
 import { AllEventsPage } from './AllEventsPage';
 import { HealthPage } from './HealthPage';
+import { ReconcilePage } from './ReconcilePage';
+import { ledgerAfterUpdate, ledgerRemoveByEventId, recordLedgerNew } from '../data/TodoLedger';
 
 // Android 3.22.0 values/colors.xml（默认 Ink 浅色主题）
 const WINDOW_BG = '#F7F7F6';
@@ -93,6 +95,7 @@ struct Index {
   @State showDayProgress: boolean = true;
   @State endedStyle: string = 'wash';
   private healthFromSettings: boolean = false;
+  private reconcileFromSettings: boolean = false;
 
   private prefs: preferences.Preferences | null = null;
   private scroller: Scroller = new Scroller();
@@ -225,6 +228,7 @@ struct Index {
     uiState.widthVp = this.widthVp;
     uiState.heightVp = this.heightVp;
     uiState.healthFromSettings = this.healthFromSettings;
+    uiState.reconcileFromSettings = this.reconcileFromSettings;
   }
 
   private restoreUi(): void {
@@ -242,6 +246,7 @@ struct Index {
     this.widthVp = uiState.widthVp;
     this.heightVp = uiState.heightVp;
     this.healthFromSettings = uiState.healthFromSettings;
+    this.reconcileFromSettings = uiState.reconcileFromSettings;
     if (this.editStartMillis <= 0) {
       this.editStartMillis = defaultEditStart(Date.now());
     }
@@ -295,6 +300,8 @@ struct Index {
             const newId = await addCalendarTodo(ctx, item, legacyKey);
             if (newId.length === 0) {
               left.push(t);
+            } else {
+              await recordLedgerNew(ctx, item, newId, 'manual');
             }
           }
           await this.prefs.put('todos', JSON.stringify(left));
@@ -509,6 +516,8 @@ struct Index {
         this.toast('写入失败：换个目标日历再试');
         return;
       }
+      // 账本同步（对齐 Android EditActivity: store.updateByEventId）：日历改成功才更新账本内容并把 eventId 跟到新 id
+      await ledgerAfterUpdate(ctx, this.editExistingId, item, updatedId);
       this.toast('已更新');
     } else {
       const item = new TodoItem('', titleText, this.editStartMillis, duration, note, repeat);
@@ -517,6 +526,8 @@ struct Index {
         this.toast('写入失败：换个目标日历再试');
         return;
       }
+      // 账本同步（对齐 Android EditActivity: store.record(spec, newId, SOURCE_MANUAL)）：写日历成功才记账
+      await recordLedgerNew(ctx, item, newEventId, 'manual');
       this.toast('已写入日历，双提醒已设置');
     }
     const refreshed = await loadCalendarTodos(ctx);
@@ -557,6 +568,8 @@ struct Index {
       this.toast('删除失败');
       return;
     }
+    // 账本同步（对齐 Android MainActivity / EditActivity: markDeletedByEventIds）
+    await ledgerRemoveByEventId(ctx, id);
     this.toast('已删除');
     const refreshed = await loadCalendarTodos(ctx);
     if (refreshed.ok) {
@@ -686,6 +699,14 @@ struct Index {
       this.stashUi();
       return;
     }
+    if (key === 'reconcile') {
+      // 抽屉进：返回回首页；从设置「立即对账」进：返回回设置（见 openReconcileFromSettings）
+      this.reconcileFromSettings = false;
+      uiState.reconcileFromSettings = false;
+      this.screen = 'reconcile';
+      this.stashUi();
+      return;
+    }
     this.unimplemented(key);
   }
 
@@ -738,6 +759,10 @@ struct Index {
       this.leaveHealth();
       return true;
     }
+    if (this.screen === 'reconcile') {
+      this.leaveReconcile();
+      return true;
+    }
     return false;
   }
 
@@ -752,6 +777,33 @@ struct Index {
   private leaveHealth(): void {
     this.screen = this.healthFromSettings ? 'settings' : 'home';
     this.stashUi();
+  }
+
+  /** 设置 →「立即对账」：对齐 Android SettingsActivity 的 startActivity(ReconcileActivity)，返回回设置。 */
+  private openReconcileFromSettings(): void {
+    this.reconcileFromSettings = true;
+    uiState.reconcileFromSettings = true;
+    this.screen = 'reconcile';
+    this.stashUi();
+  }
+
+  private leaveReconcile(): void {
+    this.screen = this.reconcileFromSettings ? 'settings' : 'home';
+    this.stashUi();
+    // 对账/修复可能改了日历 → 回首页前重读一次（读失败保留旧列表，不清空）
+    this.refreshTodosFromCalendar();
+  }
+
+  private async refreshTodosFromCalendar(): Promise<void> {
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const r = await loadCalendarTodos(ctx);
+      if (r.ok) {
+        this.todos = r.items;
+      }
+    } catch (e) {
+      // 读失败保持当前列表
+    }
   }
 
   // ---------------- 首页 builders ----------------
@@ -1498,6 +1550,15 @@ struct Index {
           },
           onOpenHealth: () => {
             this.openHealth(true);
+          },
+          onOpenReconcile: () => {
+            this.openReconcileFromSettings();
+          }
+        })
+      } else if (this.screen === 'reconcile') {
+        ReconcilePage({
+          onBack: () => {
+            this.leaveReconcile();
           }
         })
       } else if (this.screen === 'health') {

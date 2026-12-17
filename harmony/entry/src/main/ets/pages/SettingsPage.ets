@@ -72,6 +72,8 @@ export struct SettingsPage {
   };
   onOpenHealth: () => void = () => {
   };
+  onOpenReconcile: () => void = () => {
+  };
   private scroller: Scroller = new Scroller();
   private savingSettings: boolean = false;
   private checkingUpdate: boolean = false;
@@ -498,6 +500,8 @@ export struct SettingsPage {
           this.checkUpdate();
         } else if (target === 'health') {
           this.onOpenHealth();
+        } else if (target === 'reconcile') {
+          this.onOpenReconcile();
         }
       })
   }
@@ -779,7 +783,7 @@ export struct SettingsPage {
       this.formLabel('对账间隔', 16)
       this.spinnerRow('30 分钟', 0)
       this.checkboxRow('有差异时发通知', true, false, 12)
-      this.tonalButton('立即对账', 10)
+      this.tonalButtonOpen('立即对账', 10, 'reconcile')
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
