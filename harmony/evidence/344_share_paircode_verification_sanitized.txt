@@ -1,0 +1,31 @@
+同步页「分享配对码」真机验证（round 20，脱敏文本，2026-12-17 20:18–20:22，MatePad 11.5 / API26 / 2456×1600）
+
+【构建与安装】
+build_sync12.log BUILD SUCCESSFUL；sign_sync11.log verify-app success + hdc install -r success。
+signed entry-default-signed.hap 1,555,903 B sha256 B8DF401ED8E0E0A89402B36AD882BB30E76A9993178B6861F5EC5C4AC404A79D
+unsigned entry-default-unsigned.hap 1,508,627 B sha256 278906A405F50C4A5C36A52B7FD19A4F57DD692AA8AD7D83DDA4535BFB882C03
+
+【实现】
+SDK：Share Kit `@kit.ShareKit` → systemShare（@hms.collaboration.systemShare.d.ts）：
+  new systemShare.SharedData(record: SharedRecord)（utd:'general.plain-text', content, title, description）
+  new systemShare.ShareController(data).show(context, options: ShareControllerOptions = {}) → Promise<void>
+SyncPage「分享配对码」原 toast「该功能暂未适配」→ 改为 shareCode()：照 Android SyncPage 分享文案
+  「Bellnote 跨设备同步配对码（就是钥匙，只当面给信任的设备，不要发到群里；丢了就换新同步空间）：\n<code>」
+  当纯文本 record 传系统分享（不写文件、不写日志；仅面板失败时 hilog 记一句失败回退，不含配对码）；
+  controller.show 抛错时 catch → copyCode()（系统剪贴板 + 原「配对码已复制…」toast）作为兜底。
+
+【真机】
+1) 新建仅 Bellnote 测试空间（不截到配对码）→ 在同步页点「分享配对码」→ 系统分享面板弹出（标题「分享」）：
+   - 预览卡：文件图标 + 标题「Bellnote 跨设备同步配对码」+ 副标题「跨设备同步配对码（就是钥匙，只当面给信任的设备）」；
+   - 目标：华为分享 / 微信 / QQ / 备忘录 / DSH Go / MeoW；下一行：复制 / 小艺帮记 / 添加至中转站 / 打印；
+   - 面板可见区域没有显示配对码正文（dumpLayout 节点里没有 BNSYNC1.*）。
+   截图 342_share_panel_redacted.jpeg：注意分享面板背后是同步页的配对码卡片，**该区域已用灰色矩形整体涂掉**（20,250)-(2440,445)，
+   仓库里保存的是涂过的图；未脱敏的临时截图（.testlab）已删除。面板自身的预览卡不含配对码。
+2) 按系统返回键关闭分享面板 → 回到「跨设备同步」页（面板已消失）→ 滑到底「停用同步」→ 确认 → 回未开启页（新建同步空间可见）→ 回首页「暂无待办」。
+   终态：bellnote_sync 只剩 cached_conflicts=0（无 enabled/key/topic/versions）；todo_ledger=[]；截图 343_share_round_final_clean_home.jpeg。
+3) 没有把任何含配对码的日志/文件写入仓库；本轮未打印配对码。
+
+【未验】
+- 分享面板「真正发给微信/QQ/其他设备」未做（只验面板弹出+列出目标+可关闭；取消后面板关闭正常）。
+- controller.show 失败 → 剪贴板兜底路径未真机触发（代码 catch → copyCode；复制按钮本身在第 7 轮真机验过）。
+- 面板中「复制」按钮（系统分享自带的复制）未点；「带 anchor 的平板 pop-up 位置」未调（用了默认 options {}，面板居中显示，实测可用）。

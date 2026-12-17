@@ -7,6 +7,7 @@ import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { picker, fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { systemShare } from '@kit.ShareKit';
 import { requestAutoSync } from '../sync/SyncAuto';
 import {
   ApplyReport, ExportResult, ImportInspection, NetSyncResult, SyncEngine, SyncStatus, describeNetError,
@@ -297,6 +298,34 @@ export struct SyncPage {
       this.toast('配对码已复制。它就是钥匙：只当面给信任的设备，不要发群里');
     } catch (e) {
       this.toast('复制失败：' + this.describeError(e));
+    }
+  }
+
+  /**
+   * 「分享配对码」：照 Android SyncEngine 的分享文本，把配对码当纯文本交给系统分享面板（Share Kit systemShare）。
+   * 不写文件、不写日志（日志只记面板失败回退，不含配对码）；分享面板调用失败 → 退回系统剪贴板（同「复制配对码」）。
+   */
+  private async shareCode(): Promise<void> {
+    const code = this.pairCode;
+    if (code.length === 0) {
+      return;
+    }
+    const shareText = 'Bellnote 跨设备同步配对码（就是钥匙，只当面给信任的设备，不要发到群里；丢了就换新同步空间）：\n' + code;
+    try {
+      const record: systemShare.SharedRecord = {
+        utd: 'general.plain-text',
+        content: shareText,
+        title: 'Bellnote 跨设备同步配对码',
+        description: '跨设备同步配对码（就是钥匙，只当面给信任的设备）'
+      };
+      const data: systemShare.SharedData = new systemShare.SharedData(record);
+      const controller: systemShare.ShareController = new systemShare.ShareController(data);
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const options: systemShare.ShareControllerOptions = {};
+      await controller.show(ctx, options);
+    } catch (e) {
+      hilog.warn(0x0001, 'BellnoteSync', 'share panel failed, fallback to clipboard');
+      await this.copyCode();
     }
   }
 
@@ -758,7 +787,7 @@ export struct SyncPage {
         } else if (tap === 2) {
           this.copyCode();
         } else if (tap === 3) {
-          this.toast('该功能暂未适配');
+          this.shareCode();
         } else if (tap === 4) {
           this.onExportTap();
         } else if (tap === 5) {
