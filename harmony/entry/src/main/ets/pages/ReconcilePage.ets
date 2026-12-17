@@ -6,6 +6,7 @@
  * 鸿蒙未做跨设备同步 / 定时对账 / 差异通知（本页只做手动对账）。
  */
 import { common } from '@kit.AbilityKit';
+import { requestAutoSync } from '../sync/SyncAuto';
 import { hasCalendarAccess } from '../data/CalendarStore';
 import {
   applyChanged, applyExtra, applyMissing, applyRemoved, RepairResult, runReconcile
@@ -195,6 +196,9 @@ export struct ReconcilePage {
       threw = true;
     } finally {
       this.busy = false;
+    }
+    if (result !== null && result.done > 0) {
+      requestAutoSync();
     }
     if (threw || result === null) {
       this.toast(label + ' 失败：没有改完，稍后再点一次');

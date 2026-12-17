@@ -7,6 +7,7 @@ import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { picker, fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { requestAutoSync } from '../sync/SyncAuto';
 import {
   ApplyReport, ExportResult, ImportInspection, NetSyncResult, SyncEngine, SyncStatus, describeNetError,
   syncUserMessage
@@ -182,6 +183,7 @@ export struct SyncPage {
     const engine = this.engine;
     engine.createSpace(check.normalized, SCOPE_BELLNOTE).then(() => {
       this.busy = false;
+      requestAutoSync();
       this.reloadAndThen(true);
     }).catch((e: Object) => {
       this.busy = false;
@@ -248,6 +250,7 @@ export struct SyncPage {
       this.joinOpen = false;
       this.joinCode = '';
       this.toast('已加入同步空间。打开 App / 保存后会自动联网同步，也可点「立即同步」或导入离线包');
+      requestAutoSync();
       this.reloadOnBackground();
     }).catch((e: Object) => {
       this.busy = false;
@@ -449,6 +452,7 @@ export struct SyncPage {
         this.toast('已导入：新增 ' + report.added + ' / 修改 ' + report.changed + ' / 删除 ' + report.deleted +
           ' / 冲突 ' + report.conflicts);
       }
+      requestAutoSync();
       this.reloadOnBackground();
     }).catch((e: Object) => {
       this.busy = false;

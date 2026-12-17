@@ -25,6 +25,7 @@ import {
 import { TodoItem } from '../model/TodoModel';
 import { syncBlockCodeForEvent } from '../sync/SyncGuard';
 import { SYNC_GATE } from '../sync/SyncGate';
+import { requestAutoSync } from '../sync/SyncAuto';
 
 const LOG_DOMAIN = 0x0001;
 const LOG_TAG = 'BellnoteTodoOp';
@@ -485,42 +486,63 @@ export async function deleteTodoWithLedgerCore(ctx: common.UIAbilityContext, eve
 }
 
 // ---------------- 共用 SYNC_GATE 的公开入口（内部 *Core 不 acquire；持闸门的 SyncEngine/ReconcileEngine 调 Core） ----------------
+// 成功写完（或回收完 pending）后 requestAutoSync()：防抖/单飞由 SyncAuto 负责；自动同步自己的落账走 *Core，不会回声。
 
 export async function recoverPendingTodoOps(ctx: common.UIAbilityContext): Promise<PendingRecovery> {
   const release = await SYNC_GATE.acquire();
+  let r: PendingRecovery;
   try {
-    return await recoverPendingTodoOpsCore(ctx);
+    r = await recoverPendingTodoOpsCore(ctx);
   } finally {
     release();
   }
+  if (r.ok && r.recovered > 0) {
+    requestAutoSync();
+  }
+  return r;
 }
 
 export async function addTodoWithLedger(ctx: common.UIAbilityContext, item: TodoItem, identifier: string,
   source: string, ledgerId: number): Promise<TodoOpResult> {
   const release = await SYNC_GATE.acquire();
+  let r: TodoOpResult;
   try {
-    return await addTodoWithLedgerCore(ctx, item, identifier, source, ledgerId);
+    r = await addTodoWithLedgerCore(ctx, item, identifier, source, ledgerId);
   } finally {
     release();
   }
+  if (r.ok) {
+    requestAutoSync();
+  }
+  return r;
 }
 
 export async function updateTodoWithLedger(ctx: common.UIAbilityContext, oldEventId: string, item: TodoItem,
   identifier: string, source: string, ledgerId: number): Promise<TodoOpResult> {
   const release = await SYNC_GATE.acquire();
+  let r: TodoOpResult;
   try {
-    return await updateTodoWithLedgerCore(ctx, oldEventId, item, identifier, source, ledgerId);
+    r = await updateTodoWithLedgerCore(ctx, oldEventId, item, identifier, source, ledgerId);
   } finally {
     release();
   }
+  if (r.ok) {
+    requestAutoSync();
+  }
+  return r;
 }
 
 export async function deleteTodoWithLedger(ctx: common.UIAbilityContext, eventId: string,
   accessible: boolean): Promise<TodoOpResult> {
   const release = await SYNC_GATE.acquire();
+  let r: TodoOpResult;
   try {
-    return await deleteTodoWithLedgerCore(ctx, eventId, accessible);
+    r = await deleteTodoWithLedgerCore(ctx, eventId, accessible);
   } finally {
     release();
   }
+  if (r.ok) {
+    requestAutoSync();
+  }
+  return r;
 }

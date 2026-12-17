@@ -8,6 +8,7 @@ import { common } from '@kit.AbilityKit';
 import { SyncEngine, repeatFromWire, syncUserMessage } from '../sync/SyncEngine';
 import { SyncFormatException, SyncVersion, TodoContent } from '../sync/SyncModels';
 import { TodoOutcome } from '../sync/SyncMath';
+import { requestAutoSync } from '../sync/SyncAuto';
 
 const WINDOW_BG = '#F7F7F6';
 const SURFACE = '#FFFFFF';
@@ -157,6 +158,7 @@ export struct SyncConflictPage {
       this.busy = false;
       if (ok) {
         this.toast('已选用 ' + label + '，并写回账本和日历');
+        requestAutoSync();
       } else {
         this.toast('这个冲突已经处理过了');
       }

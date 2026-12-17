@@ -20,6 +20,7 @@ import { HealthPage } from './HealthPage';
 import { ReconcilePage } from './ReconcilePage';
 import { SyncPage } from './SyncPage';
 import { SyncConflictPage } from './SyncConflictPage';
+import { requestAutoSync, setAutoSyncContext } from '../sync/SyncAuto';
 import {
   addTodoWithLedger, deleteTodoWithLedger, recoverPendingTodoOps, updateTodoWithLedger
 } from '../data/TodoOps';
@@ -121,8 +122,24 @@ struct Index {
   private editReturnScreen: string = '';
 
   aboutToAppear(): void {
+    try {
+      setAutoSyncContext(getContext(this) as common.UIAbilityContext);
+      requestAutoSync();
+    } catch (e) {
+      // 自动同步上下文拿不到就不自动（手动同步/同步页照旧）
+    }
     this.restoreUi();
     this.bootstrap();
+  }
+
+  /** App 回到前台（含首次进首页）：对齐 Android MainActivity.onResume 的 SyncAutoSync.request（防抖/单飞在 SyncAuto）。 */
+  onPageShow(): void {
+    try {
+      setAutoSyncContext(getContext(this) as common.UIAbilityContext);
+      requestAutoSync();
+    } catch (e) {
+      // ignore
+    }
   }
 
   /**
@@ -943,6 +960,8 @@ struct Index {
     this.reloadDisplayPrefs();
     // 同步页/设置页里可能经同步导入改了日历，回首页重读一次（对齐 Android 回首页 onResume 重读；读失败保留旧列表）
     this.refreshTodosFromCalendar();
+    // 回首页 = Android MainActivity.onResume → 同步已开启就自动同步一次（防抖/单飞在 SyncAuto）
+    requestAutoSync();
   }
 
   /** 设置页保存后回首页：重新读和首页显示有关的偏好（day_progress_visible，默认 true）。 */

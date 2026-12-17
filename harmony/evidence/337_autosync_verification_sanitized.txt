@@ -1,0 +1,28 @@
+自动同步（round 18）真机验证（脱敏文本，2026-12-17 20:09–20:13，MatePad 11.5 / API26 / 2456×1600）
+
+【构建与安装】
+build_sync10.log BUILD SUCCESSFUL；sign_sync9.log verify-app success + hdc install -r success。
+signed entry-default-signed.hap 1,539,802 B sha256 6478DF151761EBDC6CFCCEC839582E9A0445E555134EA18D7B7E52355B012541
+unsigned entry-default-unsigned.hap 1,494,961 B sha256 D3C0DBC883F34C7E8B495DF17BDCB84D34C4F7797240368BFF4441AECA8AFE25
+
+【1) 新建空间后自动同步（不点立即同步）】
+干净首页 → 抽屉→设置→跨设备同步→打开→新建仅 Bellnote 空间（空间号 31f60fd5…）→「知道了」→ 不点任何同步按钮，等约 4s → bellnote_sync 偏好已写 net_last_success_at=1797509424900、net_last_summary「新增 0 / 修改 0 / 删除 0 / 冲突 0 · 已发送」、net_last_error 空。
+
+【2) 本地保存后自动同步】
+回首页快速记「R6自动同步待办」并保存（不点立即同步）→ 保存后 bellnote_sync 的 net_last_success_at 变为 1797509454737、last_result「新增 0 / 修改 0 / 删除 0 / 冲突 0 · 已发送」。
+之后才进同步页（335_autosync_after_save_redacted.jpeg，配对码区域已涂灰）：显示「同步版本：1 个」「上次操作：12-17 20:10 新增 0 / 修改 0 / 删除 0 / 冲突 0 · 已发送」「上次成功：12-17 20:10 新增 0 / 修改 0 / 删除 0 / 冲突 0 · 已发送」。
+
+【3) 杀进程重启后自动同步（不打开同步页）】
+force-stop → 读 net_last_success_at=1797509454737 → aa start 重启 → 1s 后仍是旧值 → 首页可见再等 6s → net_last_success_at=1797509495056（已变，说明 App 进前台 onPageShow/aboutToAppear 的 requestAutoSync 真跑了 syncNow；期间没有打开同步页，也没点任何按钮）。
+
+【4) 停用后不再自动同步】
+进同步页滑到底「停用同步」→ 确认 → 未开启页（新建同步空间可见）→ bellnote_sync 只剩 cached_conflicts=0。
+回首页快速记「R6停用后待办」并保存 → 等 5s → bellnote_sync 仍只有 cached_conflicts=0（没有 net_last_success_at/net_last_error/versions 等）→ 自动同步在停用后不发请求、不写结果。
+
+【5) 清理】
+长按删除「R6自动同步待办」与「R6停用后待办」→ 首页「暂无待办」（336_autosync_final_clean_home.jpeg）；bellnote_harmony todo_ledger=[]、todo_pending_ops=[]；hilog getEvents count=0（20:13:07，20:12:57 曾为 1 是删除前）。
+
+【说明】
+- 自动触发点：Index.aboutToAppear/onPageShow（App 启动/回前台）→ requestAutoSync；Index.leaveSettings（回首页）→ requestAutoSync；TodoOps 公开 add/update/delete/recoverPending 成功后 → requestAutoSync；SyncPage 新建/加入/导入成功后 → requestAutoSync；SyncConflictPage 选用版本成功后 → requestAutoSync；ReconcilePage 修复有成功条数 → requestAutoSync。
+- SyncAuto：1500ms 防抖合并、单飞 + rerun（一轮未完又来请求只记 rerun，结束后再跑一轮）；runner 在 SyncEngine 模块加载时注册，先 isEnabled() 再 syncNow()（syncNow 自己拿 SYNC_GATE）；失败静默（net_last_error/net_last_error_at 写进 prefs，不 toast）；syncNow 的落账走 TodoOps *Core 不调 requestAutoSync → 不回声；syncNow 持 SYNC_GATE，期间 TodoOps 公开写会排队等其结束。
+- 未真机验：App 从后台恢复（onPageShow 已接但只验了「杀进程重启」路径的 aboutToAppear/onPageShow 组合）；自动同步失败静默（未造断网）；自动同步与本地写并发排队（依赖 SYNC_GATE，本轮未并发点按）；多请求防抖合并观察（逻辑走查）。

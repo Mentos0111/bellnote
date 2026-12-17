@@ -19,6 +19,7 @@ import {
   addTodoWithLedgerCore, updateTodoWithLedgerCore, deleteTodoWithLedgerCore, recoverPendingTodoOpsCore
 } from '../data/TodoOps';
 import { SYNC_GATE } from './SyncGate';
+import { registerAutoSyncRunner } from './SyncAuto';
 import {
   SyncFormatException, SyncVersion, TodoContent, KIND_BELLNOTE, KIND_CALENDAR, MAX_VERSIONS,
   NTFY_DEFAULT, checkEndpoint, newSyncId, validateContent, validateVersions, SyncLocalException, isHexId, isNum
@@ -465,6 +466,12 @@ export class SyncEngine {
     } catch (e) {
       return '';
     }
+  }
+
+  /** 自动同步 runner 用：同步是否已开启（读偏好，不做别的）。 */
+  async isEnabled(): Promise<boolean> {
+    const p = await this.prefs();
+    return await this.getBool(p, 'enabled', false);
   }
 
   private async resetStaging(p: preferences.Preferences): Promise<void> {
@@ -1660,3 +1667,13 @@ export function syncUserMessage(code: string): string {
   }
   return '同步包验证失败（' + code + '），没有改动本机数据';
 }
+
+// ---------------- 自动同步 runner（SyncAuto 防抖/单飞；这里只提供真正的执行动作） ----------------
+
+registerAutoSyncRunner(async (ctx: common.UIAbilityContext): Promise<void> => {
+  const engine = new SyncEngine(ctx);
+  if (!(await engine.isEnabled())) {
+    return;
+  }
+  await engine.syncNow();
+});
