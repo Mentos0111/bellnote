@@ -146,7 +146,9 @@ struct Index {
             }
             const item = new TodoItem('', t.title ? t.title : '', t.startMillis ? t.startMillis : 0,
               t.durationMinutes ? t.durationMinutes : 60, t.note ? t.note : '', t.repeat ? t.repeat : '不重复');
-            const newId = await addCalendarTodo(ctx, item);
+            // 旧记录用稳定的 identifier 认领，崩溃/重试只建一条；不能按标题+时间猜（同标题同时间可以是两条合法待办）
+            const legacyKey = 'bellnote-legacy-' + (t.id ? t.id : ('row' + i));
+            const newId = await addCalendarTodo(ctx, item, legacyKey);
             if (newId.length === 0) {
               left.push(t);
             }
@@ -314,7 +316,7 @@ struct Index {
   }
 
   private async saveEdit(): Promise<void> {
-    if (this.saving) {
+    if (this.saving || this.deleting) {
       return;
     }
     this.saving = true;
@@ -376,7 +378,7 @@ struct Index {
   }
 
   private async deleteTodo(id: string): Promise<void> {
-    if (this.deleting) {
+    if (this.deleting || this.saving) {
       return;
     }
     this.deleting = true;

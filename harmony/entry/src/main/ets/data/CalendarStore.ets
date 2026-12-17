@@ -24,7 +24,18 @@ const FAR_FUTURE_MILLIS = 4102444800000; // 2100-01-01
 
 let cachedCalendar: calendarManager.Calendar | null = null;
 
-/** 读日历的结果：ok=false 表示「读取失败」，不能把它当成「真没有待办」。 */
+/** 原始事件读取结果：ok=false 表示「读取失败」，不能把它当成「真没有待办」。 */
+class EventsResult {
+  ok: boolean = false;
+  events: calendarManager.Event[] = [];
+
+  constructor(ok: boolean, events: calendarManager.Event[]) {
+    this.ok = ok;
+    this.events = events;
+  }
+}
+
+/** 映射后的待办读取结果（给页面用）。 */
 export class CalendarLoadResult {
   ok: boolean = false;
   items: TodoItem[] = [];
@@ -180,43 +191,53 @@ function toTodo(e: calendarManager.Event): TodoItem | null {
 }
 
 /**
- * 读取本应用写进系统日历的全部待办（ok=false 表示读取失败）。
+ * 读取本应用写进系统日历的原始事件。
  * getEvents() 默认字段不含 recurrenceRule，必须显式传 eventKey；
- * 第一参不能用 undefined（实测报 401），所以传一个覆盖全部时间段的 EventFilter。
+ * 第一参不能是 undefined（实测 401），所以传覆盖全部时间段的 EventFilter。
+ * 带 eventKey 的读取失败时**不降级**成默认字段（否则会把重复规则误判成不重复）→ 直接 ok=false。
  */
-export async function loadCalendarTodos(ctx: common.UIAbilityContext): Promise<CalendarLoadResult> {
+async function loadOwnEvents(ctx: common.UIAbilityContext): Promise<EventsResult> {
   const cal = await getDefaultCalendar(ctx);
   if (cal === null) {
-    return new CalendarLoadResult(false, []);
+    return new EventsResult(false, []);
   }
   try {
     const keys: (keyof calendarManager.Event)[] = [
       'id', 'type', 'title', 'startTime', 'endTime', 'isAllDay', 'description', 'timeZone', 'reminderTime',
-      'recurrenceRule'
+      'recurrenceRule', 'identifier'
     ];
-    let events: calendarManager.Event[];
-    try {
-      const filter = calendarManager.EventFilter.filterByTime(0, FAR_FUTURE_MILLIS);
-      events = await cal.getEvents(filter, keys);
-    } catch (eWithKeys) {
-      hilog.error(LOG_DOMAIN, LOG_TAG, 'getEvents(filter, keys) error=%{public}s', JSON.stringify(eWithKeys));
-      events = await cal.getEvents();
-    }
-    hilog.info(LOG_DOMAIN, LOG_TAG, 'getEvents count=%{public}d', events.length);
-    const out: TodoItem[] = [];
-    for (let i = 0; i < events.length; i++) {
-      const t = toTodo(events[i]);
-      if (t !== null) {
-        out.push(t);
+    const filter = calendarManager.EventFilter.filterByTime(0, FAR_FUTURE_MILLIS);
+    const all = await cal.getEvents(filter, keys);
+    const out: calendarManager.Event[] = [];
+    for (let i = 0; i < all.length; i++) {
+      if (isOwnEvent(all[i].description)) {
+        out.push(all[i]);
       }
     }
-    out.sort((a: TodoItem, b: TodoItem) => a.startMillis - b.startMillis);
-    return new CalendarLoadResult(true, out);
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'getEvents count=%{public}d', out.length);
+    return new EventsResult(true, out);
   } catch (e) {
     cachedCalendar = null;
-    hilog.error(LOG_DOMAIN, LOG_TAG, 'loadCalendarTodos error=%{public}s', JSON.stringify(e));
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'loadOwnEvents error=%{public}s', JSON.stringify(e));
+    return new EventsResult(false, []);
+  }
+}
+
+/** 读取本应用写进系统日历的全部待办（ok=false 表示读取失败）。 */
+export async function loadCalendarTodos(ctx: common.UIAbilityContext): Promise<CalendarLoadResult> {
+  const r = await loadOwnEvents(ctx);
+  if (!r.ok) {
     return new CalendarLoadResult(false, []);
   }
+  const out: TodoItem[] = [];
+  for (let i = 0; i < r.events.length; i++) {
+    const t = toTodo(r.events[i]);
+    if (t !== null) {
+      out.push(t);
+    }
+  }
+  out.sort((a: TodoItem, b: TodoItem) => a.startMillis - b.startMillis);
+  return new CalendarLoadResult(true, out);
 }
 
 /** 读取提醒设置：与 Android Prefs.remindMinutes 的默认值一致（1440,60）。 */
@@ -242,7 +263,7 @@ export async function readRemindMinutes(ctx: common.UIAbilityContext): Promise<n
   }
 }
 
-function buildEvent(item: TodoItem, reminders: number[], id?: number): calendarManager.Event {
+function buildEvent(item: TodoItem, reminders: number[], id?: number, identifier?: string): calendarManager.Event {
   const ev: calendarManager.Event = {
     type: calendarManager.EventType.NORMAL,
     title: item.title,
@@ -254,6 +275,9 @@ function buildEvent(item: TodoItem, reminders: number[], id?: number): calendarM
   if (id !== undefined) {
     ev.id = id;
   }
+  if (identifier !== undefined && identifier.length > 0) {
+    ev.identifier = identifier;
+  }
   const freq = frequencyFromRepeat(item.repeat);
   if (freq !== undefined) {
     ev.recurrenceRule = { recurrenceFrequency: freq };
@@ -261,25 +285,34 @@ function buildEvent(item: TodoItem, reminders: number[], id?: number): calendarM
   return ev;
 }
 
-/** 新建待办到系统日历；返回事件 id 字符串，失败返回 ''。同标题+同开始时间已存在时返回既有 id（对齐 Android insertEvent 防重）。 */
-export async function addCalendarTodo(ctx: common.UIAbilityContext, item: TodoItem): Promise<string> {
+/**
+ * 新建待办到系统日历；返回事件 id 字符串，失败返回 ''。
+ * identifier 只给「旧 Preferences 迁移」用：同一条旧记录（同一 identifier）重试时认出已写过的那个事件，不重复建；
+ * **普通新建不去重**（同标题同时间的两条不同待办都合法，对齐 Android insertEvent 的“同标题+同时间”查重有账本排除）。
+ */
+export async function addCalendarTodo(ctx: common.UIAbilityContext, item: TodoItem,
+  identifier?: string): Promise<string> {
   const cal = await getDefaultCalendar(ctx);
   if (cal === null) {
     return '';
   }
   try {
-    const existing = await loadCalendarTodos(ctx);
-    if (!existing.ok) {
-      return '';
-    }
-    for (let i = 0; i < existing.items.length; i++) {
-      if (existing.items[i].title === item.title && existing.items[i].startMillis === item.startMillis) {
-        hilog.info(LOG_DOMAIN, LOG_TAG, 'dedupe todo -> event id=%{public}s', existing.items[i].id);
-        return existing.items[i].id;
+    if (identifier !== undefined && identifier.length > 0) {
+      const check = await loadOwnEvents(ctx);
+      if (!check.ok) {
+        return '';
+      }
+      for (let i = 0; i < check.events.length; i++) {
+        const candidate = check.events[i];
+        const existingId: number | undefined = candidate.id;
+        if (candidate.identifier === identifier && existingId !== undefined) {
+          hilog.info(LOG_DOMAIN, LOG_TAG, 'reuse migrated event id=%{public}d', existingId);
+          return existingId.toString();
+        }
       }
     }
     const reminders = await readRemindMinutes(ctx);
-    const id = await cal.addEvent(buildEvent(item, reminders));
+    const id = await cal.addEvent(buildEvent(item, reminders, undefined, identifier));
     hilog.info(LOG_DOMAIN, LOG_TAG, 'addEvent id=%{public}d', id);
     return id.toString();
   } catch (e) {
@@ -288,7 +321,11 @@ export async function addCalendarTodo(ctx: common.UIAbilityContext, item: TodoIt
   }
 }
 
-/** 更新系统日历里的一条待办；成功返回事件 id（一般为原 id，必要时重建得到新 id），失败返回 ''。 */
+/**
+ * 更新系统日历里的一条待办；成功返回事件 id（一般为原 id，必要时重建得到新 id），失败返回 ''。
+ * 实测 updateEvent 不带 recurrenceRule 清不掉旧重复：核对仍重复时**先 add 新事件、成功后再 delete 旧事件**，
+ * 新事件建不出来就保留旧事件并返回失败（不会先删后建丢数据）。核对读失败也返回失败，不能当已清除。
+ */
 export async function updateCalendarTodo(ctx: common.UIAbilityContext, id: string, item: TodoItem): Promise<string> {
   const cal = await getDefaultCalendar(ctx);
   if (cal === null) {
@@ -302,26 +339,57 @@ export async function updateCalendarTodo(ctx: common.UIAbilityContext, id: strin
     const reminders = await readRemindMinutes(ctx);
     await cal.updateEvent(buildEvent(item, reminders, numId));
     hilog.info(LOG_DOMAIN, LOG_TAG, 'updateEvent id=%{public}d', numId);
-    if (item.repeat === '不重复') {
-      // 实测 updateEvent 不带 recurrenceRule 不能清掉旧的重复规则；核对后仍重复就删掉重建（id 会变）
-      const check = await loadCalendarTodos(ctx);
-      let stillRepeating = false;
-      if (check.ok) {
-        for (let i = 0; i < check.items.length; i++) {
-          if (check.items[i].id === id && check.items[i].repeat !== '不重复') {
-            stillRepeating = true;
-            break;
-          }
+    if (item.repeat !== '不重复') {
+      return id;
+    }
+    const check = await loadOwnEvents(ctx);
+    if (!check.ok) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'verify after update failed id=%{public}d', numId);
+      return '';
+    }
+    let found = false;
+    let stillRepeating = false;
+    for (let i = 0; i < check.events.length; i++) {
+      const e = check.events[i];
+      if (e.id === numId) {
+        found = true;
+        if (e.recurrenceRule !== undefined) {
+          stillRepeating = true;
         }
-      }
-      if (stillRepeating) {
-        await cal.deleteEvent(numId);
-        const newId = await cal.addEvent(buildEvent(item, reminders));
-        hilog.info(LOG_DOMAIN, LOG_TAG, 'recreate to clear repeat old=%{public}d new=%{public}d', numId, newId);
-        return newId.toString();
+        break;
       }
     }
-    return id;
+    if (!found) {
+      return '';
+    }
+    if (!stillRepeating) {
+      return id;
+    }
+    // 先建新（不重复）事件；失败则旧重复事件原样保留
+    let newId = 0;
+    try {
+      newId = await cal.addEvent(buildEvent(item, reminders));
+      hilog.info(LOG_DOMAIN, LOG_TAG, 'recreated event new=%{public}d for old=%{public}d', newId, numId);
+    } catch (eAdd) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'recreate add failed old=%{public}d error=%{public}s', numId,
+        JSON.stringify(eAdd));
+      return '';
+    }
+    try {
+      await cal.deleteEvent(numId);
+      hilog.info(LOG_DOMAIN, LOG_TAG, 'deleted old repeating event id=%{public}d', numId);
+      return newId.toString();
+    } catch (eDel) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'delete old after recreate failed old=%{public}d error=%{public}s', numId,
+        JSON.stringify(eDel));
+      // 旧事件还在：尽力把刚建的新事件删掉回滚，避免两份；回滚失败也只能如实报失败
+      try {
+        await cal.deleteEvent(newId);
+      } catch (eRollback) {
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'rollback delete new failed=%{public}s', JSON.stringify(eRollback));
+      }
+      return '';
+    }
   } catch (e) {
     hilog.error(LOG_DOMAIN, LOG_TAG, 'updateEvent error=%{public}s', JSON.stringify(e));
     return '';
