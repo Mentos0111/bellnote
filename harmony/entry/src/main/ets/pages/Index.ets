@@ -23,6 +23,12 @@ import { SyncPage } from './SyncPage';
 import { SyncConflictPage } from './SyncConflictPage';
 import { CloudModelPage } from './CloudModelPage';
 import { LocalModelPage } from './LocalModelPage';
+import { RecognizePage } from './RecognizePage';
+import { AiTodoSpec, extractTextCloud } from '../ai/TodoAiExtractor';
+import {
+  openAiPrefs, readCloudModelEnabled, readCloudBaseUrl, readApiKey, readCloudModel,
+  readLocalModelEnabled, localModelById, isLocalModelReady
+} from '../model/AiSettings';
 import { ConfigCodePage } from './ConfigCodePage';
 import { FeedbackPage } from './FeedbackPage';
 import { requestAutoSync, setAutoSyncContext } from '../sync/SyncAuto';
@@ -97,6 +103,9 @@ struct Index {
   @State heightVp: number = 0;
   @State showDayProgress: boolean = true;
   @State endedStyle: string = 'wash';
+  /** 「✦ 让 AI 再认一次」：设置里同时开了 ai_allow + ai_text 才显示（对齐 EditActivity）。 */
+  @State aiTextRetryVisible: boolean = false;
+  @State aiRetryRunning: boolean = false;
   /** 换肤信号：Theme.setThemeMode / 系统深浅变化会改它的值；奇偶分支切换 = 整套页面重建（对齐 Android recreate）。 */
   @StorageLink('bellnoteThemeEpoch') themeEpoch: number = 0;
   private themeReady: boolean = false;
@@ -199,6 +208,7 @@ struct Index {
     }
     this.mainStarted = true;
     this.loadTodos();
+    this.reloadDisplayPrefs();
     this.autoCheckUpdate();
   }
 
@@ -963,6 +973,11 @@ struct Index {
       this.stashUi();
       return;
     }
+    if (key === 'camera') {
+      this.screen = 'recognize';
+      this.stashUi();
+      return;
+    }
     this.unimplemented(key);
   }
 
@@ -985,8 +1000,94 @@ struct Index {
       }
       this.showDayProgress = await this.prefs.get('day_progress_visible', true) as boolean;
       this.endedStyle = await this.prefs.get('ended_style', 'wash') as string;
+      const aiAllow = await this.prefs.get('ai_allow', true) as boolean;
+      const aiText = await this.prefs.get('ai_text', false) as boolean;
+      this.aiTextRetryVisible = aiAllow && aiText;
     } catch (e) {
       // 读偏好失败保持当前值
+    }
+  }
+
+  private showAiNotReady(cloudOn: boolean, hasKey: boolean, localOn: boolean, llmReady: boolean): void {
+    const cloudState = !cloudOn ? '没开' : (hasKey ? '已开' : '开着，但还没填 API Key');
+    const localState = !localOn ? '没开' : (llmReady ? '已就绪' : '开着，但模型还没下载');
+    AlertDialog.show({
+      title: 'AI 还没准备好',
+      message: '两条 AI 路都没准备好：\n\n· 云端模型：' + cloudState + '\n· 本地模型：' + localState +
+        '\n\n去「设置 → 识别方式」里打开任意一条，或直接按本地规则记。',
+      confirm: {
+        value: '知道了',
+        action: () => {
+        }
+      }
+    });
+  }
+
+  /**
+   * 编辑页「✦ 让 AI 再认一次」（对齐 EditActivity.runAiRecognize 的云端路）：
+   * 把标题框里的字 POST 到用户自己配置的 OpenAI 兼容 /chat/completions，认出第一条回填标题/时间/时长/备注/重复；
+   * 本地模型（LocalLlm）未移植，不算可用路径。保存仍走编辑页的「保存到日历」由用户确认。
+   */
+  private async runAiRecognize(): Promise<void> {
+    if (this.aiRetryRunning) {
+      return;
+    }
+    const text = this.editTitle.trim();
+    if (text.length === 0) {
+      this.toast('先写一句要记的事');
+      return;
+    }
+    this.aiRetryRunning = true;
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const p = await openAiPrefs(ctx);
+      const cloudOn = await readCloudModelEnabled(p);
+      const key = await readApiKey(p);
+      const localOn = await readLocalModelEnabled(p);
+      const localId = await p.get('local_model_id', 'gemma-1b') as string;
+      const llmReady = isLocalModelReady(ctx, localModelById(localId));
+      const cloudReady = cloudOn && key.trim().length > 0;
+      if (!cloudReady && !(localOn && llmReady)) {
+        this.aiRetryRunning = false;
+        this.showAiNotReady(cloudOn, key.trim().length > 0, localOn, llmReady);
+        return;
+      }
+      const notes: string[] = [];
+      if (cloudReady) {
+        const out = await extractTextCloud(key, await readCloudModel(p), text, Date.now(),
+          await readCloudBaseUrl(p));
+        if (out.specs.length > 0) {
+          const spec: AiTodoSpec = out.specs[0];
+          this.editTitle = spec.title;
+          uiState.editTitle = spec.title;
+          this.editStartMillis = spec.startMillis;
+          uiState.editStartMillis = spec.startMillis;
+          this.editDurationText = spec.durationMinutes.toString();
+          uiState.editDurationText = this.editDurationText;
+          this.editRepeatIndex = spec.repeatIndex;
+          uiState.editRepeatIndex = spec.repeatIndex;
+          if (spec.note.length > 0) {
+            this.editNote = spec.note;
+            uiState.editNote = spec.note;
+          }
+          if (out.specs.length > 1) {
+            this.toast('AI 认出 ' + out.specs.length + ' 条，先填了第一条；其余的在首页分开记');
+          } else {
+            this.toast('已用 AI 结果更新');
+          }
+          return;
+        }
+        notes.push('云端：' + (out.error.length > 0 ? out.error : '没有结果'));
+      }
+      if (localOn) {
+        notes.push('本地模型：未适配（本地推理未移植）');
+      }
+      this.toast('没认出来：' + (notes.length > 0 ? notes[0] : '没认出来，先按本地规则填着'));
+    } catch (e) {
+      const err = e as Error;
+      this.toast('没认出来：' + (err.message !== undefined ? err.message : ''));
+    } finally {
+      this.aiRetryRunning = false;
     }
   }
 
@@ -1025,6 +1126,11 @@ struct Index {
     }
     if (this.screen === 'cloudModel' || this.screen === 'localModel') {
       this.screen = 'settings';
+      this.stashUi();
+      return true;
+    }
+    if (this.screen === 'recognize') {
+      this.screen = 'home';
       this.stashUi();
       return true;
     }
@@ -1194,7 +1300,8 @@ struct Index {
       .border({ width: 1, color: T.cardStroke })
       .margin({ left: 8 })
       .onClick(() => {
-        this.unimplemented('截图建待办');
+        this.screen = 'recognize';
+        this.stashUi();
       })
     }
     .width('100%')
@@ -1695,6 +1802,18 @@ struct Index {
             .height(1)
             .backgroundColor(T.divider)
 
+          if (this.aiTextRetryVisible) {
+            Text(this.aiRetryRunning ? '✦ 正在认…' : '✦ 让 AI 再认一次')
+              .fontSize(14)
+              .fontColor(T.primary)
+              .padding({ top: 8, bottom: 8, right: 10 })
+              .margin({ top: 8 })
+              .opacity(this.aiRetryRunning ? 0.55 : 1)
+              .onClick(() => {
+                this.runAiRecognize();
+              })
+          }
+
           // 时间卡：大字时间 + 选日期/选时间
           Column() {
             this.caption('时间')
@@ -2000,6 +2119,17 @@ struct Index {
           onBack: () => {
             this.screen = 'settings';
             this.stashUi();
+          }
+        })
+      } else if (this.screen === 'recognize') {
+        RecognizePage({
+          onBack: () => {
+            this.screen = 'home';
+            this.stashUi();
+          },
+          onRecognized: (spec: AiTodoSpec) => {
+            this.editReturnScreen = '';
+            this.openEditNew(spec.title, spec.startMillis, spec.durationMinutes, spec.repeatIndex, spec.note);
           }
         })
       } else if (this.screen === 'sync') {
