@@ -46,6 +46,48 @@ export class CalendarLoadResult {
   }
 }
 
+/** 一次「清掉重复规则」的重建操作；先落盘再建新，崩溃/失败后下次加载按它收尾（保证最后只有一份）。 */
+class PendingReplace {
+  oldId: number = 0;
+  newIdentifier: string = '';
+}
+
+const PENDING_KEY = 'pendingReplace';
+
+async function loadPending(ctx: common.UIAbilityContext): Promise<PendingReplace[]> {
+  try {
+    const p = await preferences.getPreferences(ctx, { name: PREFS_NAME });
+    const raw = await p.get(PENDING_KEY, '[]') as string;
+    const arr = JSON.parse(raw) as PendingReplace[];
+    return arr === null || arr === undefined ? [] : arr;
+  } catch (e) {
+    return [];
+  }
+}
+
+async function savePending(ctx: common.UIAbilityContext, list: PendingReplace[]): Promise<boolean> {
+  try {
+    const p = await preferences.getPreferences(ctx, { name: PREFS_NAME });
+    await p.put(PENDING_KEY, JSON.stringify(list));
+    await p.flush();
+    return true;
+  } catch (e) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'savePending error=%{public}s', JSON.stringify(e));
+    return false;
+  }
+}
+
+async function removePending(ctx: common.UIAbilityContext, newIdentifier: string): Promise<void> {
+  const arr = await loadPending(ctx);
+  const rest: PendingReplace[] = [];
+  for (let i = 0; i < arr.length; i++) {
+    if (arr[i].newIdentifier !== newIdentifier) {
+      rest.push(arr[i]);
+    }
+  }
+  await savePending(ctx, rest);
+}
+
 /** 申请日历读写权限（用户拒绝返回 false）。 */
 export async function ensureCalendarAccess(ctx: common.UIAbilityContext): Promise<boolean> {
   try {
@@ -223,8 +265,54 @@ async function loadOwnEvents(ctx: common.UIAbilityContext): Promise<EventsResult
   }
 }
 
+/**
+ * 把上次没做完的「重建清重复」pending 收尾：新事件已在（按 identifier 认）而旧事件还在 → 删旧；
+ * 新事件不在 → 旧事件原样保留、清掉 pending；旧事件已不在 → 只清 pending。读失败就下次再试。
+ */
+async function reconcilePending(ctx: common.UIAbilityContext): Promise<void> {
+  const pend = await loadPending(ctx);
+  if (pend.length === 0) {
+    return;
+  }
+  const cal = await getDefaultCalendar(ctx);
+  if (cal === null) {
+    return;
+  }
+  const r = await loadOwnEvents(ctx);
+  if (!r.ok) {
+    return;
+  }
+  const remain: PendingReplace[] = [];
+  for (let i = 0; i < pend.length; i++) {
+    const p = pend[i];
+    let newExists = false;
+    let oldExists = false;
+    for (let j = 0; j < r.events.length; j++) {
+      const e = r.events[j];
+      if (e.identifier === p.newIdentifier) {
+        newExists = true;
+      }
+      if (e.id === p.oldId) {
+        oldExists = true;
+      }
+    }
+    if (!newExists || !oldExists) {
+      // 没建出来（旧保留）/ 已完成（旧不在了）
+      continue;
+    }
+    try {
+      await cal.deleteEvent(p.oldId);
+      hilog.info(LOG_DOMAIN, LOG_TAG, 'pending reconcile deleted old id=%{public}d', p.oldId);
+    } catch (e) {
+      remain.push(p);
+    }
+  }
+  await savePending(ctx, remain);
+}
+
 /** 读取本应用写进系统日历的全部待办（ok=false 表示读取失败）。 */
 export async function loadCalendarTodos(ctx: common.UIAbilityContext): Promise<CalendarLoadResult> {
+  await reconcilePending(ctx);
   const r = await loadOwnEvents(ctx);
   if (!r.ok) {
     return new CalendarLoadResult(false, []);
@@ -365,30 +453,53 @@ export async function updateCalendarTodo(ctx: common.UIAbilityContext, id: strin
     if (!stillRepeating) {
       return id;
     }
-    // 先建新（不重复）事件；失败则旧重复事件原样保留
+    // 先把「旧 id + 新事件专属 identifier」持久化成 pending，再建新、再删旧；
+    // 任何一步崩溃/失败，下次 loadCalendarTodos 的 reconcilePending 按 identifier 收尾，保证最后只有一份。
+    const newIdentifier = 'bellnote-replace-' + numId + '-' + Date.now();
+    const pend = await loadPending(ctx);
+    const pr = new PendingReplace();
+    pr.oldId = numId;
+    pr.newIdentifier = newIdentifier;
+    pend.push(pr);
+    if (!(await savePending(ctx, pend))) {
+      return '';
+    }
     let newId = 0;
     try {
-      newId = await cal.addEvent(buildEvent(item, reminders));
+      newId = await cal.addEvent(buildEvent(item, reminders, undefined, newIdentifier));
       hilog.info(LOG_DOMAIN, LOG_TAG, 'recreated event new=%{public}d for old=%{public}d', newId, numId);
     } catch (eAdd) {
       hilog.error(LOG_DOMAIN, LOG_TAG, 'recreate add failed old=%{public}d error=%{public}s', numId,
         JSON.stringify(eAdd));
+      await removePending(ctx, newIdentifier);
       return '';
     }
     try {
       await cal.deleteEvent(numId);
+      await removePending(ctx, newIdentifier);
       hilog.info(LOG_DOMAIN, LOG_TAG, 'deleted old repeating event id=%{public}d', numId);
       return newId.toString();
     } catch (eDel) {
       hilog.error(LOG_DOMAIN, LOG_TAG, 'delete old after recreate failed old=%{public}d error=%{public}s', numId,
         JSON.stringify(eDel));
-      // 旧事件还在：尽力把刚建的新事件删掉回滚，避免两份；回滚失败也只能如实报失败
-      try {
-        await cal.deleteEvent(newId);
-      } catch (eRollback) {
-        hilog.error(LOG_DOMAIN, LOG_TAG, 'rollback delete new failed=%{public}s', JSON.stringify(eRollback));
+      // 删除抛错不一定真没删：重读核对旧事件是否还在
+      const r2 = await loadOwnEvents(ctx);
+      let oldStill = true;
+      if (r2.ok) {
+        oldStill = false;
+        for (let i = 0; i < r2.events.length; i++) {
+          if (r2.events[i].id === numId) {
+            oldStill = true;
+            break;
+          }
+        }
       }
-      return '';
+      if (r2.ok && !oldStill) {
+        await removePending(ctx, newIdentifier);
+        return newId.toString();
+      }
+      // 旧还在（或读不清）：pending 留着，紧接着 Index 重新 load 时的 reconcile 会再删；新事件已建好先返回新 id
+      return newId.toString();
     }
   } catch (e) {
     hilog.error(LOG_DOMAIN, LOG_TAG, 'updateEvent error=%{public}s', JSON.stringify(e));

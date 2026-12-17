@@ -85,3 +85,6 @@ cd harmony
 ## 独立审查返工（2026-12-17 17:30）
 - `harmony-data-review` 对 `65201c0` 给出 **5 个阻塞**；下一提交已修：重复规则用 `EventFilter.filterByTime`+`eventKeys(recurrenceRule)` 能读回（真机：每天→重启仍每天→改回不重复会 delete+readd 清掉）；`addCalendarTodo` 同标题+同开始时间去重；`loadCalendarTodos` 返回 ok/items，读失败保留旧列表并提示；hilog 不再打标题/备注；保存/删除防连点。
 - 证据 `harmony/evidence/95–101`（重复每天→重启→回填→改回不重复→清理）；最终 `getEvents count=0`。**提醒仍被系统权限/AGC 权益阻塞，等本人选路线；权限拒绝/迁移/其余重复频率仍未真机验。**
+
+## 第二轮复核返工（2026-12-17 17:33，`7daf183`）
+- 复核 `b5fc000` 仍有 4 阻塞：改回不重复 delete→add 非原子（丢数据）；按同标题+同时间查重吞合法重复待办；带 key 读失败静默降级丢重复语义；更新后核对读失败仍报成功。`7daf183` 已改：先 add 新后 delete 旧（失败回滚）；迁移用 identifier 幂等、普通新建不去重；读失败不降级 ok=false；核对失败返回失败。真机回归 evidence 102–104（每天→重启→改不重复→新 279 建好删旧 278→freq=-1→删 279→count=0）。失败注入/真实旧数据迁移未验，等第三轮复核。

@@ -182,6 +182,12 @@
   - 非阻塞顺手：删除未使用的提醒代理试验代码与 PUBLISH_AGENT_REMINDER 声明；不再硬编码 timeZone（用系统默认）；`stripDescription` 只剥末尾固定标记；`saveEdit` 新建成功后清空字段回「新建待办」时间改回下一整点。
 - **仍未验/仍没做**：权限点「不允许」、旧 Preferences 迁移（无旧数据）、其他重复频率（只真机验了每天 + 改回不重复）、全天/参会人/多日历、提醒投递（仍被系统拦）。**独立审查复核：等审查员复核返工 commit，见回执补记。**
 
+## 五-B、第二轮复核与返工（2026-12-17 17:33，commit `7daf183`）
+- 审查员复核 `b5fc000`：**仍有 4 个阻塞**——①「改回不重复」的 delete→add 不是原子：add 失败/进程死在中间会永久丢这条待办；② addCalendarTodo 按「同标题+同时间」查重会吞掉本来就合法的同标题同时间待办（迁移也可能丢第二条）；③ 带 eventKey 的读取失败后静默降级为无 recurrenceRule 的默认读取且 ok=true；④ 更新后的核对读失败也返回成功「已更新」但旧重复还在。
+- `7daf183` 返工：① 改回不重复→**先 add 新事件成功后再 delete 旧事件**；add 失败保留旧；delete 旧失败→回滚删新并返回失败（无数据丢失优先）。② 取消按内容字段查重；迁移用稳定 `identifier='bellnote-legacy-<旧id>'` 认领（只有迁移这一路径按 identifier 查重），普通新建**不合并**同标题同时间。③ 带 eventKey 读取失败 → 直接 `ok=false`，不再降级。④ 更新后核对读失败/找不到事件一律返回失败，只有核对到该事件 `freq` 为空才算清掉。另 saving/deleting 共用一个互斥判据。
+- **真机回归（evidence 102–104，hilog BellnoteCal）**：新建「明天19:00 回归测试」选每天→`addEvent id=278`→`freq=3`；杀进程重启仍 `freq=3`（102 列表 15 分 · 每天）；改不重复保存→`recreated event new=279 for old=278`→`deleted old repeating event id=278`→`getEvents count=1`、`event id=279 freq=-1`（103 列表无「每天」后缀）→删 279→`getEvents count=0`（104 干净首页）。
+- **仍未验**：三轮失败注入（add 失败/delete 旧失败/核对读失败）没有真机或单测；迁移 identifier 路径没有旧数据可走（未真机验）；权限拒绝、每周/每月/每年、全天/参会人/多日历、提醒投递仍未验。**等第三轮复核**。
+
 ## 六、下一步
 1. **需要本人拍板/操作**：提醒走 ① 打开系统「日历」通知，还是 ② 去 AGC 申请「代理提醒」权益。
 2. 下一屏：设置页「保存」真正落 Preferences + 按 Android Prefs.kt 默认值/键位接线所有开关/选择器/只读输入；做到真存、重开仍在、拒绝路径不写。
