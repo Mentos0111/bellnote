@@ -126,3 +126,7 @@ cd harmony
 - 首页 bar 模式：整卡铺色透明，底部 3vp 进度条（进度百分比宽；结束 MUTED 0.55，否则 PRIMARY 0.95），已结束显示「已结束」；wash 原样。Index 读 `ended_style` 并在 leaveSettings 重读。
 - 真机 evidence 167–173：进行中卡片 wash→改 bar→底部进度条+整卡铺色消失→改回 wash→删测试待办 count=0。未验：已结束文字/灰条、重启保留、像素并排。构建 build_style1.log。
 - 补验（evidence 174–177）：已结束待办 wash 整卡灰铺色→bar 底部灰线+「已结束」→杀进程重启仍 bar→切回 wash 并删测试待办 287（count=0）。
+
+## 更新完弹更新日志（2026-12-17 18:05）
+- `Index.autoCheckUpdate`：lastCode>0 且 32200>lastCode → delay 600ms 弹「已更新到 3.22.0」+ prettify(CHANGELOG_3220) + 知道了；新增 `model/Changelog.ets`（CHANGELOG 3.22.0 节原文）。aboutToAppear 异步链里立刻 show 弹不出（踩坑），所以延后 600ms。
+- 真机模拟：hdc 拉 Preferences 改 `run_version_code=32109` 推回再启动 → 弹窗（179）→ 知道了（180）→ prefs 回 32200，hilog lastRun=32109。**AlertDialog 长正文底部被截（Android 是滚动对话框）→ 已知差异，未做滚动。**

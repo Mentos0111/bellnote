@@ -11,6 +11,7 @@ import {
   REPEAT_LABELS, TodoItem, TodoRow, todayProgress, TODAY_LABEL
 } from '../model/TodoModel';
 import { uiState } from '../model/UiState';
+import { CHANGELOG_3220 } from '../model/Changelog';
 import { quickParse } from '../parser/QuickParse';
 import { SettingsPage } from './SettingsPage';
 import { AboutPage } from './AboutPage';
@@ -114,6 +115,21 @@ struct Index {
       const ctx = getContext(this) as common.UIAbilityContext;
       const p = await preferences.getPreferences(ctx, { name: 'bellnote_harmony' });
       const lastCode = await p.get('run_version_code', 0) as number;
+      if (lastCode > 0 && CURRENT_VERSION_CODE > lastCode) {
+        // 刚更新完（上次运行的版本号比这次小）：弹一次这一版的更新日志（UpdateCenter.maybeShowChangelog）
+        // 延后到页面挂载后再弹（aboutToAppear 的异步链里立刻 show 会弹不出来——18:04 实测）
+        setTimeout(() => {
+          AlertDialog.show({
+            title: '已更新到 3.22.0',
+            message: '这一版更新了什么\n\n' + autoUpdateNotes(CHANGELOG_3220),
+            confirm: {
+              value: '知道了',
+              action: () => {
+              }
+            }
+          });
+        }, 600);
+      }
       await p.put('run_version_code', CURRENT_VERSION_CODE);
       await p.flush();
       req = http.createHttp();

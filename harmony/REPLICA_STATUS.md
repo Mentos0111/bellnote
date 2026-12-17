@@ -1,4 +1,4 @@
-# 鸿蒙原生版 · 1:1 复刻 Android 3.22.0 · 对照表与现状（2026-12-17）
+﻿# 鸿蒙原生版 · 1:1 复刻 Android 3.22.0 · 对照表与现状（2026-12-17）
 
 > **先说实话（2026-12-17 16:25 更新）**：首页/抽屉/编辑页/快速记一条以及本轮新增的**设置页首轮**已在 MatePad 11.5 真机运行并留截图。设置页的 8 组标题/顺序/控件/文案/默认全收起/展开收起/滚动/帮助弹窗/未适配 toast/返回，按 3.22.0 资源与真机截图为「**结构/文案已对照，细节未量测**」；全量 1:1 **仍未完成**，不能写 1:1 已通过。
 > 之前的简化版（勾选完成等）已撤下，代码里不再有那些自创控件；启动占位页和「鸿蒙原生版启动中」文案已从工程删除。设置页仅做外观与安全本地交互，所有底层设置写入/能力均未接，不冒充已实现。
@@ -244,6 +244,12 @@
 - **真机已验**（evidence 167–173）：快速记「今天HH:mm 样式自测」（进行中）→ 首页 wash 基线（167）；设置→外观→点「进度条」→ ActionSheet 两项（168）→ 选「条状进度条」→ 设置页显示「条状进度条」（169）→ 返回首页：卡片整卡铺色消失、底部出现黑色进度条、文字「进行中 · 还剩 8 分钟」（170）；重开设置→选回「整卡铺色」→ 恢复（171/172）→ 删除测试待办 286 → `getEvents count=0`（173 干净首页）。
 - **补充返验（2026-12-17 18:03，evidence 174–177）**：另一条已结束测试待办（今天 17:00，15 分）① wash 下：今天组进度条涂满、卡片整卡灰铺色、无「已结束」字（174）；② 切条状进度条后：卡片恢复白底、底部 3vp 灰线、进度文字「已结束」（175）；③ force-stop 重启后仍条状 + 「已结束」（176，`ended_style` 重启保留已验）；④ 切回 wash 后删除测试待办 287，`getEvents count=0`（177 干净首页）。**未验/未做**：像素并排；其余外观项（配色主题/明暗）没做。
 - 产物：`SettingsPage.ets`（endedStyle state/load/chooseEndedStyle/applyEndedStyle/endedStyleSpinner）、`Index.ets`（endedStyle/washStart/barEnded/bar 渲染）、evidence 167–173；构建 `build_style1.log` BUILD SUCCESSFUL；unsigned ``、signed `+signed`。
+
+## 五-K、刚更新完弹更新日志（2026-12-17 18:05，新）
+- 按 `UpdateCenter.maybeShowChangelog`：`Index.autoCheckUpdate()` 读到 Preferences `run_version_code`（上次运行版本）后，若 `lastCode>0 && 32200>lastCode` → 延后 600ms `AlertDialog.show`「已更新到 3.22.0」/「这一版更新了什么」+ `autoUpdateNotes(CHANGELOG_3220)` + 「知道了」；随后把 `run_version_code` 写回 32200。新增 `model/Changelog.ets`：`CHANGELOG_3220` 为根 `CHANGELOG.md` 的 `## [3.22.0]` 小节原文（580 字节，脚本原样提取）。**延迟 600ms 是实机踩坑**：在 aboutToAppear 异步链里立刻 `AlertDialog.show` 弹不出来（18:04 第一次模拟 lastRun=32109 但无弹窗）。
+- **真机验证方式**：force-stop 后把平板 Preferences `bellnote_harmony` 用 hdc 拉出来，把 `run_version_code` 由 32200 改成 32109（模拟“从 3.21.9 升上来”），`hdc file send` 回去，再启动。结果：弹窗「已更新到 3.22.0 / 这一版更新了什么 / 新增… / 更正… / 知道了」（evidence 179）；hilog `BellnoteUpdate auto check latestCode=32200 lastRun=32109`；点「知道了」后 dialog 关闭（180），Preferences `run_version_code` 回到 32200（实测 pull 出来），下次启动不再弹。**不是真实升级流程，只是模拟上次运行版本号；原安卓版升级到这里的路径没以真升级验。**
+- **已知差异**：ArkUI AlertDialog 的正文一屏放不下时底部被截（179 可见最后一段被「知道了」按钮挡/截断；安卓是可滚动的 dialog_update 自定义布局）。未做滚动正文对话框。副标题与正文合并进 message 文本。**未验**：点「知道了」之外（无其他按钮）；长文滚动（没做）。
+- 产物：`model/Changelog.ets`、`Index.ets` 启动更新日志、evidence 178–180；构建 `build_ulog2.log` BUILD SUCCESSFUL；unsigned 534,555 B sha256 `A68B247C…`、signed 571,436 B sha256 `AC184591…`。
 
 ## 六、下一步
 1. **需要本人拍板/操作**：提醒走 ① 打开系统「日历」通知，还是 ② 去 AGC 申请「代理提醒」权益。
