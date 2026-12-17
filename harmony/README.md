@@ -125,3 +125,4 @@ cd harmony
 - 设置→外观→进度条 可点 ActionSheet「整卡铺色 / 条状进度条」，选中即写 `ended_style` 立刻生效（对齐 Android setupEndedStyleSpinner）。
 - 首页 bar 模式：整卡铺色透明，底部 3vp 进度条（进度百分比宽；结束 MUTED 0.55，否则 PRIMARY 0.95），已结束显示「已结束」；wash 原样。Index 读 `ended_style` 并在 leaveSettings 重读。
 - 真机 evidence 167–173：进行中卡片 wash→改 bar→底部进度条+整卡铺色消失→改回 wash→删测试待办 count=0。未验：已结束文字/灰条、重启保留、像素并排。构建 build_style1.log。
+- 补验（evidence 174–177）：已结束待办 wash 整卡灰铺色→bar 底部灰线+「已结束」→杀进程重启仍 bar→切回 wash 并删测试待办 287（count=0）。

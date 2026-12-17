@@ -242,7 +242,7 @@
   - 首页按 `endedStyle`：`bar` 时去掉整卡铺色层（linearGradient 全透明），卡片底部画 3vp 进度条（宽=进度百分比；未结束 PRIMARY 0.95、已结束 MUTED 0.55）；已结束时进度文字显示「已结束」（wash 时仍不显示）；` wash` 原样。
   - `Index` 新增 `@State endedStyle`，`loadTodos` 读 `ended_style`；`leaveSettings → reloadDisplayPrefs` 也重读；`isWide` 分栏同样生效。保存的 `day_progress_visible`/`remind_list` 不受影响。
 - **真机已验**（evidence 167–173）：快速记「今天HH:mm 样式自测」（进行中）→ 首页 wash 基线（167）；设置→外观→点「进度条」→ ActionSheet 两项（168）→ 选「条状进度条」→ 设置页显示「条状进度条」（169）→ 返回首页：卡片整卡铺色消失、底部出现黑色进度条、文字「进行中 · 还剩 8 分钟」（170）；重开设置→选回「整卡铺色」→ 恢复（171/172）→ 删除测试待办 286 → `getEvents count=0`（173 干净首页）。
-- **未验/未做**：已结束项的「已结束」文字与灰色条没有截图（只验了进行中；代码按 Android 逻辑写）；`ended_style` 重启后仍在未单独验；未做像素并排。其余外观项（配色主题/明暗/显示今天进度条已完成）未动。
+- **补充返验（2026-12-17 18:03，evidence 174–177）**：另一条已结束测试待办（今天 17:00，15 分）① wash 下：今天组进度条涂满、卡片整卡灰铺色、无「已结束」字（174）；② 切条状进度条后：卡片恢复白底、底部 3vp 灰线、进度文字「已结束」（175）；③ force-stop 重启后仍条状 + 「已结束」（176，`ended_style` 重启保留已验）；④ 切回 wash 后删除测试待办 287，`getEvents count=0`（177 干净首页）。**未验/未做**：像素并排；其余外观项（配色主题/明暗）没做。
 - 产物：`SettingsPage.ets`（endedStyle state/load/chooseEndedStyle/applyEndedStyle/endedStyleSpinner）、`Index.ets`（endedStyle/washStart/barEnded/bar 渲染）、evidence 167–173；构建 `build_style1.log` BUILD SUCCESSFUL；unsigned ``、signed `+signed`。
 
 ## 六、下一步
