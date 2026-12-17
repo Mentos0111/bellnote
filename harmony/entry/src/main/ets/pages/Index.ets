@@ -26,6 +26,7 @@ import { NtfyPage } from './NtfyPage';
 import { CloudModelPage } from './CloudModelPage';
 import { LocalModelPage } from './LocalModelPage';
 import { RecognizePage } from './RecognizePage';
+import { VoicePage } from './VoicePage';
 import { AiTodoSpec, extractTextCloud } from '../ai/TodoAiExtractor';
 import {
   openAiPrefs, readCloudModelEnabled, readCloudBaseUrl, readApiKey, readCloudModel,
@@ -1013,6 +1014,11 @@ struct Index {
       this.stashUi();
       return;
     }
+    if (key === 'voice') {
+      this.screen = 'voice';
+      this.stashUi();
+      return;
+    }
     this.unimplemented(key);
   }
 
@@ -1166,6 +1172,11 @@ struct Index {
       return true;
     }
     if (this.screen === 'recognize') {
+      this.screen = 'home';
+      this.stashUi();
+      return true;
+    }
+    if (this.screen === 'voice') {
       this.screen = 'home';
       this.stashUi();
       return true;
@@ -2180,6 +2191,20 @@ struct Index {
           onRecognized: (spec: AiTodoSpec) => {
             this.editReturnScreen = '';
             this.openEditNew(spec.title, spec.startMillis, spec.durationMinutes, spec.repeatIndex, spec.note);
+          }
+        })
+      } else if (this.screen === 'voice') {
+        VoicePage({
+          onBack: () => {
+            this.screen = 'home';
+            this.stashUi();
+          },
+          onRecognized: (text: string) => {
+            // 对齐 Android：etQuick.setText(spoken) → submitQuick()（现有本地解析 → 编辑页确认保存）
+            this.screen = 'home';
+            this.quickText = text;
+            uiState.quickText = text;
+            this.submitQuick();
           }
         })
       } else if (this.screen === 'sync') {

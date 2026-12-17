@@ -15,6 +15,10 @@
     {
       "name": "perm_calendar_reason",
       "value": "用于读写待办所在的系统日历并设置提醒"
+    },
+    {
+      "name": "perm_microphone_reason",
+      "value": "用于把您说的一条待办转成文字，语音只在本机识别"
     }
   ]
 }
