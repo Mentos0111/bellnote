@@ -34,6 +34,7 @@ import {
 import { ConfigCodePage } from './ConfigCodePage';
 import { FeedbackPage } from './FeedbackPage';
 import { requestAutoSync, setAutoSyncContext } from '../sync/SyncAuto';
+import { requestNtfyWorkSync } from '../ntfy/NtfyWorkSchedule';
 import {
   addTodoWithLedger, deleteTodoWithLedger, recoverPendingTodoOps, updateTodoWithLedger
 } from '../data/TodoOps';
@@ -134,6 +135,7 @@ struct Index {
     try {
       setAutoSyncContext(getContext(this) as common.UIAbilityContext);
       requestAutoSync();
+      requestNtfyWorkSync(getContext(this) as common.UIAbilityContext);
     } catch (e) {
       // 自动同步上下文拿不到就不自动（手动同步/同步页照旧）
     }
@@ -158,6 +160,7 @@ struct Index {
     try {
       setAutoSyncContext(getContext(this) as common.UIAbilityContext);
       requestAutoSync();
+      requestNtfyWorkSync(getContext(this) as common.UIAbilityContext);
     } catch (e) {
       // ignore
     }

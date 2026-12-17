@@ -4,8 +4,9 @@
  */
 import { common } from '@kit.AbilityKit';
 import {
-  catchUpNtfy, loadNtfyConfig, NtfyCatchUpResult, NtfyConfig, ntfyLastSummary, saveNtfyConfig
+  catchUpNtfy, loadNtfyConfig, NtfyCatchUpResult, NtfyConfig, ntfyLastSummary, refreshNtfyPrefs, saveNtfyConfig
 } from '../ntfy/NtfyReceive';
+import { queryNtfyWorkRegistered, requestNtfyWorkSync, syncNtfyWork } from '../ntfy/NtfyWorkSchedule';
 
 const WINDOW_BG = '#F7F7F6';
 const SURFACE = '#FFFFFF';
@@ -29,6 +30,7 @@ export struct NtfyPage {
   @State lastSummary: string = '';
   @State busy: boolean = false;
   @State loaded: boolean = false;
+  @State workRegistered: boolean = false;
 
   aboutToAppear(): void {
     this.reload();
@@ -36,6 +38,7 @@ export struct NtfyPage {
 
   private async reload(): Promise<void> {
     const ctx = getContext(this) as common.UIAbilityContext;
+    await refreshNtfyPrefs(ctx);
     const c: NtfyConfig = await loadNtfyConfig(ctx);
     this.ntfyEnabled = c.enabled;
     this.server = c.server;
@@ -43,6 +46,7 @@ export struct NtfyPage {
     this.autoImport = c.autoImport;
     this.strictParse = c.strictParse;
     this.lastSummary = await ntfyLastSummary(ctx);
+    this.workRegistered = await queryNtfyWorkRegistered();
     this.loaded = true;
   }
 
@@ -55,6 +59,7 @@ export struct NtfyPage {
     c.autoImport = this.autoImport;
     c.strictParse = this.strictParse;
     await saveNtfyConfig(ctx, c);
+    requestNtfyWorkSync(ctx);
   }
 
   private toast(message: string): void {
@@ -81,6 +86,7 @@ export struct NtfyPage {
       this.toast(this.lastSummary);
     }
     this.busy = false;
+    this.workRegistered = await queryNtfyWorkRegistered();
   }
 
   private statusText(): string {
@@ -90,7 +96,7 @@ export struct NtfyPage {
     if (this.topic.trim().length === 0) {
       return '已开启，还没填主题：填了主题才会去拉取。';
     }
-    return '已开启：点「立即补查」从主题拉取推送（这一版不做后台定时拉取）。';
+    return '已开启：可点「立即补查」，也会按后台周期任务自动拉取。';
   }
 
   @Builder
@@ -252,8 +258,14 @@ export struct NtfyPage {
             .lineHeight(18)
             .fontColor(TEXT_SECONDARY)
             .margin({ top: 8 })
-          this.hint('这一版最小切片未做：后台定时轮询 / 通知监听（平台无 Android 通知监听同款能力）/ 消息记录 200 条 / 发送测试推送 / ' +
-            '删除·移动命令 / 自然语言推送解析（只认 JSON）。', 10)
+          Text(this.workRegistered ? '后台定时：已注册（WorkScheduler 周期任务，系统允许的最短周期 20 分钟一次；到点系统拉起，结果写「上次补查」）' : '后台定时：未注册（打开 ntfy 模式并填好主题后会自动注册）')
+            .width('100%')
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor(TEXT_SECONDARY)
+            .margin({ top: 8 })
+          this.hint('这一版未做：通知监听（平台无 Android 通知监听同款能力）/ 消息记录 200 条 / 发送测试推送 / ' +
+            '删除·移动命令 / 自然语言推送解析（只认 JSON）。后台定时用系统 WorkScheduler（不是 Android 的 15 分钟 JobScheduler；实际触发时机由系统决定，可能延后）。', 10)
         }
         .width('100%')
         .padding({ left: 20, right: 20, top: 10, bottom: 28 })

@@ -1,0 +1,32 @@
+ntfy 后台定时轮询（WorkScheduler）真机验证（Round 33，脱敏，2026-12-17 22:55–23:26，MatePad 11.5 / API26）
+
+【构建与安装（最终版）】
+build_ntfy10.log BUILD SUCCESSFUL；sign_ntfy9.log verify-app success + hdc install -r success。
+（中间试错构建 build_ntfy5..9 / sign_ntfy4..8 已覆盖，不入库）
+最终 signed/unsigned HAP 哈希见回执 §2。
+
+【Android 蓝本】
+NtfyBackground.kt：off/alarm/service 三模式；默认退路 = JobScheduler 15 分钟（FALLBACK_JOB_ID 4201 / FALLBACK_INTERVAL_MS 15*60*1000）。
+NtfyPollJob.onStartJob → Thread { NtfyFetcher.catchUp(this); Log.i("定时补查：…") } → jobFinished；不弹通知。
+NtfyPollScheduler.sync/reschedule → NtfyBackground.sync/reschedule。
+NtfyFetcher.catchUp：开关+主题非空才拉；游标/2h 窗口；TodoIngestor 入库（去重/严格等）。
+
+【鸿蒙实现】
+- 新增 `ntfy/NtfyWorkSchedule.ets`：官方 `@kit.BackgroundTasksKit` → `workScheduler.startWork(WorkInfo{workId:4201, bundleName:'com.azure.bellnote', abilityName:'NtfyWorkAbility', networkType:NETWORK_TYPE_ANY, isPersisted:true, isRepeat:true, repeatCycleTime:20*60*1000})`；只在「ntfy 开关开 + 主题非空」时注册；关掉/清空主题 → stopWork(needCancel=true)。已存在同 workId（obtainAllWorks）→ 不重复 startWork（否则 9700005 already added）。`requestNtfyWorkSync(ctx)` 800ms 防抖（设置逐字输入时不频繁 startWork）。`queryNtfyWorkRegistered()` 给页面显示状态。
+- 新增 `ntfy/NtfyWorkAbility.ets`：`WorkSchedulerExtensionAbility`（module.json5 extensionAbilities type: workScheduler，srcEntry ./ets/ntfy/NtfyWorkAbility.ets）。onWorkStart → `catchUpNtfy(this.context)`（同一引擎：单飞、去重、游标条件推进、失败如实摘要）→ 结果写 last_summary/last_at；只 hilog（BellnoteNtfy）不 toast。onWorkStop → hilog。
+- `NtfyPage`：每次 persist（开关/服务器/主题等改动）后 requestNtfyWorkSync；页面显示「后台定时：已注册（WorkScheduler 周期任务，系统允许的最短周期 20 分钟一次…）/ 未注册（打开 ntfy 模式并填好主题后会自动注册）」；状态文案改「可点立即补查，也会按后台周期任务自动拉取」；未做清单里去掉「后台定时轮询」。
+- `Index.aboutToAppear/onPageShow`：调 requestNtfyWorkSync（对齐 Android App 启动/回前台 sync 排班）。
+- 跨进程偏好缓存：WorkScheduler 跑在单独进程（日志 A00001/m.azure.bellnote:workScheduler），UI 进程的 preferences 内存缓存不会自动看到它写的 last_summary/游标。加 `refreshNtfyPrefs(ctx)`（preferences.removePreferencesFromCache）在 NtfyPage.reload 开头、catchUpNtfy 开头调用。
+
+【真机经过（时间均为 12-17）】
+1) 初始：ntfy prefs 已在上一轮清理（无文件）；随机测试主题 bellnote-w33-…（非真实私人主题，PC curl POST 到 ntfy.sh）。
+2) 22:56–22:58 手动仍可用：设「打开 ntfy 模式」+填主题 → 点「立即补查」→「补查：拉到 1 条，写进日历 1 条，没写 0 条」→ todo_ledger 出现「后台轮询测试待办」(createdAt 22:58:14, eventId 318)；页面「上次补查」更新。
+3) 调度注册失败/修正：先用 repeatCycleTime=15 分钟 → `hilog` 报 `BussinessError 9700005: StartWork failed. The repeatTime must be greater than or equal to 20 minutes.`（平台频率限制）→ 改成 20 分钟（系统允许的最短）。再装后 22:59:16 hilog `BellnoteNtfy: ntfy work scheduled id=4201`（进程 55925）。
+4) **后台真的被拉起**：22:59:23.221 `A00001/m.azure.bellnote:workScheduler/BellnoteNtfy: ntfy work start id=4201`（进程 55964，独立于 UI 进程 55925）→ 22:59:25.860 `ntfy work done ok=1 skipped=0 fetched=1 wrote=1 dropped=0` → todo_ledger 新增「后台定时拉取测试待办」createdAt 22:59:25 eventId 319（不是手动点出来的；当时 UI 页面没点补查）。
+   == 说明：注册 → 系统拉起 onWorkStart → 复用 catchUpNtfy → 卡片/账本写入，整条链路真机走通。
+5) 反复重装以后 startWork 报 `9700005 Calling startWork failed. The work has been already added.` → 改为先 obtainAllWorks 看 workId 在不在，在就当成功不再 startWork（已在代码里）。
+6) **未解决/未验**：22:59 首次触发之后，按 20 分钟应约 23:19:23 再跑；到 23:26:33 为止 hilog 没再出现 ntfy work start/done（可能系统待机/锁屏延后；也可能重装后周期重排）。**设备 23:20:59 起锁屏**（aa start 返回 10106102 locked）→ 按要求停止 UI 操作。另发现：22:59 后台那次之后读 bellnote_ntfy，`ntfy_last_at` 仍是 22:58:14、游标仍是旧值（UI 进程缓存把后台写回的 last_summary/游标盖回旧值）→ 已加 refreshNtfyPrefs（removePreferencesFromCache）修，但**没再等到下一次触发来验证这个修复**。
+7) 因锁屏，**测试数据没来得及清理**：设备上还有 2 条测试待办（「后台轮询测试待办」「后台定时拉取测试待办」）、bellnote_ntfy 仍是 enabled=true + 随机测试主题、workId 4201 仍注册着（20 分钟周期）。需要解锁后：删 2 条待办、把 ntfy 开关关掉/删 bellnote_ntfy 偏好（会 stopWork）、确认干净首页。随机测试主题 bellnote-w33-… 只在 _tmp/日志里，仓库未写。
+
+【截图】
+554_ntfy_work_registered.jpeg：NtfyPage 显示「上次补查：补查：拉到 1 条，写进日历 1 条，没写 0 条」+「后台定时：已注册（WorkScheduler 周期任务，系统允许的最短周期 20 分钟一次…）」（23:00 左右，锁屏前）。

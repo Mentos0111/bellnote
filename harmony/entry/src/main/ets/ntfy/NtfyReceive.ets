@@ -70,6 +70,19 @@ async function getPrefs(ctx: common.UIAbilityContext): Promise<preferences.Prefe
   return await preferences.getPreferences(ctx, { name: PREFS });
 }
 
+/**
+ * WorkScheduler 的扩展进程和 UI 进程各有一份 preferences 内存缓存：后台到点写完 last_summary/游标后，
+ * UI 进程的旧缓存里还是旧值（再 flush 还会把旧值写回去）。页面打开/补查前先把这个文件的缓存丢掉，
+ * 下次 getPreferences 会重新从磁盘读（已实测：不刷新会看到旧「上次补查」）。
+ */
+export async function refreshNtfyPrefs(ctx: common.UIAbilityContext): Promise<void> {
+  try {
+    await preferences.removePreferencesFromCache(ctx, { name: PREFS });
+  } catch (e) {
+    // ignore
+  }
+}
+
 export async function loadNtfyConfig(ctx: common.UIAbilityContext): Promise<NtfyConfig> {
   const c = new NtfyConfig();
   try {
@@ -302,6 +315,7 @@ export function isValidNtfyTopic(topic: string): boolean {
 }
 
 export async function catchUpNtfy(ctx: common.UIAbilityContext): Promise<NtfyCatchUpResult> {
+  await refreshNtfyPrefs(ctx);
   if (ntfyRunning) {
     const r = new NtfyCatchUpResult();
     r.skipped = true;
