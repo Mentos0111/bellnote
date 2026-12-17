@@ -942,12 +942,13 @@ class SyncEngine(context: Context) {
                     if (CalendarWritePolicy.mayEmitLocalVersion(true, content.readOnly, true)) {
                         emitCalendarIfChangedLocked(db, row.todoId, content)
                     }
-                }
-                // 记下「本机原件已经对齐到哪个 head 内容」（忽略归属设备），下一次才能区分本地新改动与未落库的远端改动
-                val afterSig = outcomeOfLocked(db, row.todoId)?.content?.let { signatureForApply(it) } ?: ""
-                if (afterSig.isNotEmpty() && row.appliedHash != afterSig) {
-                    val freshRow = SyncDb.loadCalendarMaps(db).firstOrNull { it.todoId == row.todoId } ?: row
-                    SyncDb.saveCalendarMap(db, freshRow.copy(appliedHash = afterSig))
+                    // 记下「本机原件已经对齐到哪个 head 内容」（忽略归属设备），下一次才能区分本地新改动与未落库的
+                    // 远端改动。pendingRemote 时绝不能把 appliedHash 提前更新：写回失败/崩溃后要能继续拦住旧原件。
+                    val afterSig = outcomeOfLocked(db, row.todoId)?.content?.let { signatureForApply(it) } ?: ""
+                    if (afterSig.isNotEmpty() && row.appliedHash != afterSig) {
+                        val freshRow = SyncDb.loadCalendarMaps(db).firstOrNull { it.todoId == row.todoId } ?: row
+                        SyncDb.saveCalendarMap(db, freshRow.copy(appliedHash = afterSig))
+                    }
                 }
             }
 
