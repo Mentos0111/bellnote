@@ -9,7 +9,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { picker, fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { systemShare } from '@kit.ShareKit';
-import { requestAutoSync } from '../sync/SyncAuto';
+import { notifySyncApplied, requestAutoSync } from '../sync/SyncAuto';
 import {
   ApplyReport, ExportResult, ImportInspection, NetSyncResult, SyncEngine, SyncStatus, describeNetError,
   syncUserMessage
@@ -343,6 +343,9 @@ export struct SyncPage {
       } else {
         this.toast('同步失败：' + describeNetError(result.error));
       }
+      if (result.added + result.changed + result.deleted > 0) {
+        notifySyncApplied();
+      }
       this.reloadOnBackground();
     }).catch(() => {
       this.syncing = false;
@@ -495,6 +498,9 @@ export struct SyncPage {
       } else {
         this.toast('已导入：新增 ' + report.added + ' / 修改 ' + report.changed + ' / 删除 ' + report.deleted +
           ' / 冲突 ' + report.conflicts);
+      }
+      if (report.added + report.changed + report.deleted > 0) {
+        notifySyncApplied();
       }
       requestAutoSync();
       this.reloadOnBackground();

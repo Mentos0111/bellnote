@@ -9,7 +9,7 @@ import { common } from '@kit.AbilityKit';
 import { SyncEngine, repeatFromWire, syncUserMessage } from '../sync/SyncEngine';
 import { SyncFormatException, SyncVersion, TodoContent } from '../sync/SyncModels';
 import { TodoOutcome } from '../sync/SyncMath';
-import { requestAutoSync } from '../sync/SyncAuto';
+import { notifySyncApplied, requestAutoSync } from '../sync/SyncAuto';
 
 
 const INTRO = '同一件事出现了分叉的版本。没有选之前不会替你做主，也不会丢任何一份；本机账本先停在两边共同的旧状态。选定后会生成一个覆盖所有旧分支的新版本，并写回本机账本和日历。';
@@ -151,6 +151,7 @@ export struct SyncConflictPage {
       this.busy = false;
       if (ok) {
         this.toast('已选用 ' + label + '，并写回账本和日历');
+        notifySyncApplied();
         requestAutoSync();
       } else {
         this.toast('这个冲突已经处理过了');

@@ -1,0 +1,26 @@
+Round 44：自动同步完成后首页列表刷新——真机验证（脱敏，2026-12-18 01:08–01:15）
+
+【改了什么（只 harmony）】
+- `sync/SyncAuto.ets`：`AutoSyncRunner` 现在 `Promise<boolean>`（有变化=true）；新增 `setSyncAppliedListener(fn)`（单监听，Index 注册）/ `notifySyncApplied()`。runAutoSync 里 runner 返回 true（本轮或并回的任一）→ `notifySyncApplied()`。不写 prefs、不 requestAutoSync → 不会循环。
+- `sync/SyncEngine.ets` 注册的 runner：`const r = await engine.syncNow(); return r.ok && (r.added + r.changed + r.deleted) > 0;`
+- `pages/Index.ets` aboutToAppear 里 `setSyncAppliedListener(() => { this.refreshTodosFromCalendar(); })`（只 `this.todos = r.items` 重读日历；不动编辑右栏字段 editTitle/editStartMillis/editNote/editRepeat/editDuration，不改 editExistingId，不调 loadTodos → 不会与正在编辑的右栏冲突）。
+- 手动路径也刷新：SyncPage.startNetSync 拿 `result` 后 changed>0 → notify；SyncPage.applyImport 成功 `report.added+changed+deleted>0` → notify（原有的 requestAutoSync 保留）；SyncConflictPage.resolveConflict ok → notify。
+- 注意：Android 版仍是原版行为（未改安卓）——其首页列表在自动同步完成那一刻是否重绘沿用原版；本轮修复只针对鸿蒙。
+
+【真机（设备同 R43：realme RMX5080 安卓 / MatePad 11.5，空间号 13b8e286…，两边同步保持开启，用户真实 39 条不动）】
+- 构建：build_r44 首次失败（report 变量误插到 joinSpace 分支）→ 改正位置 → build_r44b BUILD SUCCESSFUL；sign_r44 success + hdc install（数据保留，tablet enabled=true）。
+- 正向（手机新建 → 平板退后台/回前台一次 → 首页直接出现，不用再回一次）：
+  - 01:10:0x 手机首页快速记 **R44PHONE** 保存（不点立即同步）→ 手机自动发布。
+  - 平板：`uitest uiInput keyEvent Home` → `aa start` 回前台一次 → 等 8 秒 → dump 平板首页：**R44PHONE 直接显示**（没有再做返回/重进等操作）；hdc：ledger 有 R44PHONE；bellnote_sync last_result_at=01:10:32（自动）。→ 通过（修复前 R43 此处要再回一次首页才显示）。
+- 反向（平板新建 → 手机退后台/回前台）：
+  - 01:11:0x 平板快速记 **R44TAB** 保存 → 平板自动发布（ledger R44TAB）；手机 `input keyevent 3` → monkey 回前台一次 → 等 8 秒 → 手机首页当时仍只显示 R44PHONE；再等 ~10 秒也未变；进手机同步页看：「同步版本 97 个」「上次操作 12-18 01:11 导入：新增 1 / 修改 0 / 删除 0 / 冲突 0」「上次成功…收到 1 份」→ 再从同步页返回首页 → 手机首页出现 R44TAB。→ **安卓端自动同步数据成功（收到 1），但它的首页要等返回/重进才刷新（Android 原版行为，本轮只改 harmony 不改安卓）**。鸿蒙侧的正向已证。
+- 删除自动同步（两边都开）：
+  - 手机长按删 R44PHONE → 平板退后台/回前台（第一次 01:12:41 的自动同步没看到删除，疑手机发布还没到；**第二次** 回前台 01:13:07）→ hdc ledger 已无 R44PHONE，**平板首页直接不再显示 R44PHONE**（无需再返回）→ 鸿蒙 listener 刷新对删除也生效。
+  - 平板长按删 R44TAB → 平板自动发布（last_published_at 01:13:42, next_seq 43）→ 手机回前台两次后看同步页：「上次操作 12-18 01:14 导入：…删除 1」「收到 1 份」「同步版本 99 个」→ 返回手机首页 R44 全无（手机端仍要返回首页那次刷新才看到，Android 原版）。
+- 最终：两边同步保持开启（tablet enabled=true；手机同步页已开启），**两边同步版本 99 个**；平板 ledger 40 条（39 条真实 + 原「该复盘了」），手机真实待办在（抽验 大物考试）；R44 测试待办两边都删了。平板在同步页（最后为看版本），手机在首页。
+
+【未验/说明】
+- 手动「立即同步」/导入/冲突选择后的首页刷新：代码已加 notify（本轮真机没单独点这几项验证——改的是同一 notify 通路，正向自动已验证该通路）。
+- 「编辑右栏选中不变」：代码层 refreshTodosFromCalendar 只写 todos，不写 edit* 字段；本轮未在编辑中造自动同步来真机观察。
+- Android 首页列表在自动同步后仍不即时刷新（原版；需返回/重进一次）→ 只能改安卓才能解决，本轮未改。
+- 第二轮才拉到（手机发布延迟/竞速）的现象依旧：自动同步需 App 前台触发（onPageShow/onResume/保存）。

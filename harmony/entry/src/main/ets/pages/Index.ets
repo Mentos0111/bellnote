@@ -36,7 +36,7 @@ import {
 } from '../model/AiSettings';
 import { ConfigCodePage } from './ConfigCodePage';
 import { FeedbackPage } from './FeedbackPage';
-import { requestAutoSync, setAutoSyncContext } from '../sync/SyncAuto';
+import { notifySyncApplied, requestAutoSync, setAutoSyncContext, setSyncAppliedListener } from '../sync/SyncAuto';
 import { requestNtfyWorkSync } from '../ntfy/NtfyWorkSchedule';
 import { refreshNtfyPrefs } from '../ntfy/NtfyReceive';
 import {
@@ -141,6 +141,10 @@ struct Index {
   aboutToAppear(): void {
     try {
       setAutoSyncContext(getContext(this) as common.UIAbilityContext);
+      // Round 44：自动同步成功且有变化后，重读日历刷新首页 todos（只改 todos 列表，不动编辑右栏的标题/时间/备注字段）。
+      setSyncAppliedListener(() => {
+        this.refreshTodosFromCalendar();
+      });
       requestAutoSync();
       requestNtfyWorkSync(getContext(this) as common.UIAbilityContext);
     } catch (e) {

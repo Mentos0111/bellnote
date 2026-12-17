@@ -597,3 +597,9 @@
 - **自动同步（不点立即同步）**：A 手机首页快速记 **R43PHONE** 保存 → 平板退后台→回前台（onPageShow 自动同步）→ hdc ledger 出现 R43PHONE（last_result_at 01:02:26，无点按钮）→ 回首页显示 R43PHONE。B 平板快速记 **R43TAB** 保存 → 平板自动发布（last_published_at 01:03:40）→ 手机退后台→回前台（onResume 自动）→ 第一次 6 秒未见（疑竞速），第二次出现 R43TAB（01:04:56）。C 手机长按删 R43PHONE → 平板回前台自动（ledger 已无 R43PHONE）；平板长按删 R43TAB → 手机回前台自动 → 同步页「上次操作 01:06 导入 删除 1 · 收到 1 份」→ 回首页 R43 全无。**全程未点「立即同步」**（除加入后核对版本时点过一次）。
 - **最终状态**：两边同步**保持开启**，空间号 13b8e286…，**两边同步版本都 95 个**；测试待办两边删净，手机真实待办在，平板 ledger 40 条（39 条真实 + 原「该复盘了」）**未删**；手机首页、平板同步页。
 - **观察（未修）**：回前台自动同步先 loadTodos、后 sync 完成 → 首页列表当时不重绘（手机/平板都有旧项残留，ledger/日历已更新；再回一次首页或其它刷新后正确）→ 自动同步数据成功但 UI 要一次刷新；自动同步只在 App 前台（onPageShow/onResume/保存）触发，不是后台轮询。未验：v2 日历范围码、真机分片/墓碑、大账本。
+
+### Round 44：自动同步完成后首页列表刷新（2026-12-18 01:08–01:15，evidence 624）
+
+- **改动**：`SyncAuto` 的 runner 改 `Promise<boolean>`（syncNow ok 且有 added/changed/deleted）；新增 `setSyncAppliedListener(fn)`（Index aboutToAppear 注册）/ `notifySyncApplied()`；runAutoSync 有变化 → notify（不写 prefs、不 requestAutoSync → 不循环）。Index 的 listener 只调 `refreshTodosFromCalendar()`（只改 this.todos，不动 editTitle/editStartTime/editNote 等编辑右栏字段，不调 loadTodos）。手动：「立即同步」result changed>0、导入 report 有变化、冲突 resolve ok → notify。
+- **真机**（两边同步保持开启，空间号 13b8e286…，用户真实 39 条未动）：① 手机新建 **R44PHONE**（不点立即同步）→ 平板退后台/回前台**一次** → 等 8s 首页**直接出现 R44PHONE**（hdc ledger 有它、last_result_at 01:10:32）✓；② 平板建 **R44TAB** → 手机退后台/回前台 → 手机同步页显示「导入 新增1 / 收到1份」（版本 97）但**手机首页要返回后才显示** = Android 原版行为（未改安卓）；③ 手机删 R44PHONE → 平板第二次回前台（第一次 01:12:41 疑竞速）→ ledger 无该条、**平板首页直接消失** ✓；④ 平板删 R44TAB → 平板发布 01:13:42 → 手机回前台后同步页「删除 1 · 收到 1 份」版本 99 → 返回首页 R44 全无。最终：**两边同步版本 99、同步保持开启**；平板 ledger 40 条（39 真实 + 原来「该复盘了」）、手机真实待办在；R44 测试待办两边已删。
+- **未验**：手动立即同步/导入/冲突后的列表刷新（代码走同一 notify 通路，未单独真机点）；编辑右栏在自动同步时的保持（代码只改 todos，未真机造）；Android 首页仍要在同步完成后返回/重进才刷新（原版行为，只能改安卓）。

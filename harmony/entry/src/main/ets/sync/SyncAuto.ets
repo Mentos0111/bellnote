@@ -9,7 +9,7 @@
  */
 import { common } from '@kit.AbilityKit';
 
-export type AutoSyncRunner = (ctx: common.UIAbilityContext) => Promise<void>;
+export type AutoSyncRunner = (ctx: common.UIAbilityContext) => Promise<boolean>;
 
 const DEBOUNCE_MS = 1500;
 
@@ -18,6 +18,25 @@ let runner: AutoSyncRunner | null = null;
 let timer: number = -1;
 let running: boolean = false;
 let rerun: boolean = false;
+
+/** 同步把新数据落进账本/日历后的界面刷新通知（Index 注册：它只重读日历，不再触发自动同步）。 */
+let appliedListener: (() => void) | null = null;
+
+/** Index 注册/替换（单监听）：自动同步有变化、手动立即同步/导入/冲突选用成功后调它刷新首页 todos。 */
+export function setSyncAppliedListener(fn: (() => void) | null): void {
+  appliedListener = fn;
+}
+
+/** 通知界面重读待办列表（只读日历、不写、不 requestAutoSync → 不会循环触发同步）。 */
+export function notifySyncApplied(): void {
+  if (appliedListener !== null) {
+    try {
+      appliedListener();
+    } catch (e) {
+      // 界面刷新失败不影响同步本身
+    }
+  }
+}
 
 /** 注记一个可用的 UIAbilityContext（Index 入口/前台时调用）。 */
 export function setAutoSyncContext(ctx: common.UIAbilityContext): void {
@@ -52,6 +71,7 @@ async function runAutoSync(): Promise<void> {
     return;
   }
   running = true;
+  let anyChanged = false;
   try {
     do {
       rerun = false;
@@ -61,13 +81,20 @@ async function runAutoSync(): Promise<void> {
         break;
       }
       try {
-        await fn(c);
+        const changed = await fn(c);
+        if (changed === true) {
+          anyChanged = true;
+        }
       } catch (e) {
         // 自动同步失败静默（状态已由 syncNow 写进 prefs：net_last_error / net_last_error_at），不弹 toast
       }
     } while (rerun);
   } finally {
     running = false;
+  }
+  if (anyChanged) {
+    // 自动同步成功且有变化 → 让首页/列表从日历重读（Round 44：回前台时 loadTodos 先跑、sync 后完成，之前不重绘）
+    notifySyncApplied();
   }
   if (rerun) {
     requestAutoSync();

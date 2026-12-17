@@ -1670,10 +1670,11 @@ export function syncUserMessage(code: string): string {
 
 // ---------------- 自动同步 runner（SyncAuto 防抖/单飞；这里只提供真正的执行动作） ----------------
 
-registerAutoSyncRunner(async (ctx: common.UIAbilityContext): Promise<void> => {
+registerAutoSyncRunner(async (ctx: common.UIAbilityContext): Promise<boolean> => {
   const engine = new SyncEngine(ctx);
   if (!(await engine.isEnabled())) {
-    return;
+    return false;
   }
-  await engine.syncNow();
+  const r = await engine.syncNow();
+  return r.ok && (r.added + r.changed + r.deleted) > 0;
 });
