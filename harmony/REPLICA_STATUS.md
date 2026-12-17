@@ -230,6 +230,12 @@
 - **真机已验**：设置→版本信息展开→点「检查更新」→ 约 0.4s 后截到 toast「已是最新版（3.22.0）」（165）；同时页面仍在版本信息展开。**未验**：fetch 失败提示、有新版弹窗（现在远程=3.22.0 没有新版可测，没造假数据）、去下载打开浏览器、`以后再说`、`prettifyNotes` 用真数据。**没做**：每次打开自动查一次（版本提示里的那句「每次打开 App 会自动查一次」目前仍不成立）、「更新完弹更新日志」、启动时 new version 卡片；这些留给后面的更新中心整页/启动流程。
 - 产物：`SettingsPage.ets` 检查更新、`module.json5` INTERNET、evidence 165–166；构建 `build_update1.log` BUILD SUCCESSFUL。HAP 指纹见回执。
 
+## 五-I、启动时自动检查更新（2026-12-17 18:05，新）
+- 按 `UpdateCenter.onAppStart` 的 checkInBackground/maybePromptNewVersion：`Index.aboutToAppear()` 里调 `autoCheckUpdate()` —— 读 Preferences `run_version_code` 并写回当前 32200；静默 http GET 同一个 Gitee version.json（8s 超时、UA Bellnote/3.22.0）；失败只记 hilog；成功把 `update_latest_code/name/notes/url/checked_at` 存入 Preferences；`versionCode <= 32200` 不弹；有新版且 `update_dismissed_code != 新 versionCode` 才弹「发现新版本」/`3.22.0 → 新版（可以用新版了）`/notes/「去下载」/「以后再说」（记 dismissed）。**没做**：刚更新完弹更新日志（run_version_code 变了的那段 maybeShowChangelog 没做）。复用设置页的手动检查逻辑但代码是两份（未抽公版）。
+- **真机已验**：装新包、force-stop、冷启动后 hilog `BellnoteUpdate: auto check latestCode=32200 lastRun=0`（17:58:57）→ 自动检查真的跑了；远程=当前版本，所以没弹窗（符合原版：已是最新不打扰）。
+- **未验**：有新版时启动弹窗/去下载/以后再说/失败分支（远程现在不是新版，无法真机造）；`update_latest_*` 写入后的读取（本轮没人读这些键）。截图无（自动检查静默）；证据是上句 hilog。
+- 产物：`Index.ets`（autoCheckUpdate 等）、evidence 无新图（hilog 证据见本段）；构建 `build_update2.log` BUILD SUCCESSFUL；unsigned 520,068 B sha256 `EE5D1D75…`、signed 561,508 B sha256 `40CB4F5C…`。
+
 ## 六、下一步
 1. **需要本人拍板/操作**：提醒走 ① 打开系统「日历」通知，还是 ② 去 AGC 申请「代理提醒」权益。
 2. 下一屏：设置页「保存」真正落 Preferences + 按 Android Prefs.kt 默认值/键位接线所有开关/选择器/只读输入；做到真存、重开仍在、拒绝路径不写。

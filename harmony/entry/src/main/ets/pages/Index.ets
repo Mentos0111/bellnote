@@ -1,5 +1,7 @@
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
+import { http } from '@kit.NetworkKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   addCalendarTodo, deleteCalendarTodo, ensureCalendarAccess, loadCalendarTodos, updateCalendarTodo
 } from '../data/CalendarStore';
@@ -32,6 +34,35 @@ const MUTED = '#9AA5A0';
 const ON_PRIMARY = '#FFFFFF';
 const APP_VERSION_LABEL = 'v3.22.0';
 const WIDE_BREAKPOINT = 720;
+const UPDATE_VERSION_JSON_URL = 'https://gitee.com/Mentos0111/bellnote/releases/download/latest/version.json';
+const CURRENT_VERSION_CODE = 32200;
+
+class AutoUpdateInfo {
+  versionName: string = '';
+  versionCode: number = 0;
+  notes: string = '';
+  downloadUrl: string = '';
+}
+
+function autoUpdateNotes(markdown: string): string {
+  const lines: string[] = markdown.split('\n');
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i].trim();
+    if (line.length === 0) {
+      continue;
+    }
+    while (line.startsWith('#')) {
+      line = line.substring(1).trim();
+    }
+    line = line.split('**').join('').split('`').join('');
+    if (line.startsWith('- ')) {
+      line = '· ' + line.substring(2);
+    }
+    out.push(line);
+  }
+  return out.join('\n');
+}
 
 /**
  * Bellnote：按 Android 3.22.0 的布局/文案/颜色/交互复刻。
@@ -68,6 +99,91 @@ struct Index {
   aboutToAppear(): void {
     this.restoreUi();
     this.loadTodos();
+    this.autoCheckUpdate();
+  }
+
+  /**
+   * 启动时自动检查一次更新（对齐 UpdateCenter.onAppStart 的 checkInBackground/maybePromptNewVersion）：
+   * 静默 GET 公开 version.json，失败不打扰；记下 run_version_code；有新版且没点过「以后再说」才弹原版文案的弹窗。
+   * 目前未做「刚更新完弹更新日志」那部分。
+   */
+  private async autoCheckUpdate(): Promise<void> {
+    let req: http.HttpRequest | null = null;
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const p = await preferences.getPreferences(ctx, { name: 'bellnote_harmony' });
+      const lastCode = await p.get('run_version_code', 0) as number;
+      await p.put('run_version_code', CURRENT_VERSION_CODE);
+      await p.flush();
+      req = http.createHttp();
+      const resp = await req.request(UPDATE_VERSION_JSON_URL, {
+        method: http.RequestMethod.GET,
+        connectTimeout: 8000,
+        readTimeout: 8000,
+        header: { 'User-Agent': 'Bellnote/3.22.0' }
+      });
+      if (resp.responseCode !== 200 || typeof resp.result !== 'string') {
+        hilog.info(0x0001, 'BellnoteUpdate', 'auto check failed code=%{public}d', resp.responseCode);
+        return;
+      }
+      const info = JSON.parse(resp.result as string) as AutoUpdateInfo;
+      if (info.versionCode === undefined) {
+        return;
+      }
+      hilog.info(0x0001, 'BellnoteUpdate', 'auto check latestCode=%{public}d lastRun=%{public}d',
+        info.versionCode, lastCode);
+      await p.put('update_latest_code', info.versionCode);
+      await p.put('update_latest_name', info.versionName);
+      await p.put('update_latest_notes', info.notes);
+      await p.put('update_latest_url', info.downloadUrl);
+      await p.put('update_checked_at', Date.now());
+      await p.flush();
+      if (info.versionCode <= CURRENT_VERSION_CODE) {
+        return;
+      }
+      const dismissed = await p.get('update_dismissed_code', 0) as number;
+      if (dismissed === info.versionCode) {
+        return;
+      }
+      const notes = info.notes !== undefined && info.notes.trim().length > 0
+        ? autoUpdateNotes(info.notes) : '这一版主要是修问题和优化细节。';
+      AlertDialog.show({
+        title: '发现新版本',
+        message: '3.22.0  →  ' + info.versionName + '（可以用新版了）\n\n' + notes,
+        primaryButton: {
+          value: '去下载',
+          action: () => {
+            const target = info.downloadUrl !== undefined && info.downloadUrl.length > 0
+              ? info.downloadUrl
+              : 'https://gitee.com/Mentos0111/bellnote/releases/download/latest/bellnote-latest.apk';
+            try {
+              (getContext(this) as common.UIAbilityContext).openLink(target);
+            } catch (e) {
+              this.toast(target);
+            }
+          }
+        },
+        secondaryButton: {
+          value: '以后再说',
+          action: () => {
+            p.put('update_dismissed_code', info.versionCode).then(() => {
+              p.flush();
+            }).catch(() => {
+            });
+          }
+        }
+      });
+    } catch (e) {
+      hilog.info(0x0001, 'BellnoteUpdate', 'auto check error');
+    } finally {
+      if (req !== null) {
+        try {
+          await req.destroy();
+        } catch (e2) {
+          // ignore
+        }
+      }
+    }
   }
 
   private isWide(): boolean {

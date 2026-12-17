@@ -115,3 +115,8 @@ cd harmony
 ## 设置页「检查更新」手动检查（2026-12-17 18:00）
 - 设置→版本信息→检查更新 改为 `SettingsPage.checkUpdate()`：http GET Gitee 固定 version.json（UA Bellnote/3.22.0，8s 超时）→ 已是最新 toast「已是最新版（3.22.0）」/ 失败原版提示 / 有新版弹「发现新版本」（去下载 openLink、以后再说）。`module.json5` 加 ohos.permission.INTERNET。
 - 真机：165 截到「已是最新版（3.22.0）」。未验：失败/有新版/去下载。**没做**：启动自动查更新、更新日志、新版卡片。
+
+## 启动自动检查更新（2026-12-17 18:05）
+- `Index.aboutToAppear` → `autoCheckUpdate()`：写 `run_version_code`=32200，静默 GET Gitee version.json（8s），存 `update_latest_*`；`versionCode<=32200` 不弹；有新版且未 dismissed → AlertDialog「发现新版本」/去下载（openLink）/以后再说（记 update_dismissed_code）。失败只写 hilog BellnoteUpdate。
+- 真机冷启动 hilog `auto check latestCode=32200 lastRun=0`；无弹窗（已是最新）。
+- **没做**：刚更新完弹更新日志；有新版/失败/去下载等分支未真机验。构建 build_update2.log；HAP signed 561,508 B `40CB4F5C…` / unsigned 520,068 B `EE5D1D75…`。
