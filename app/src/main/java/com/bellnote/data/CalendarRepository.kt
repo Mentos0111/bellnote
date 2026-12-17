@@ -1,4 +1,4 @@
-﻿package com.bellnote.data
+package com.bellnote.data
 
 import android.content.ContentUris
 import android.content.ContentValues
@@ -376,7 +376,7 @@ class CalendarRepository(private val context: Context) {
             "${android.provider.CalendarContract.Attendees.EVENT_ID} = ?", arrayOf(eventId.toString()), null
         )?.use { it.moveToFirst() } ?: false
     } catch (e: Exception) {
-        // 参会人表读不到时以系统 HAS_ATTENDEES 标志为准（见调用处）
+        // 参会人表读不到时按「没有参会人」处理（Events 表没有 hasAttendees 列可查）
         false
     }
 
@@ -389,7 +389,7 @@ class CalendarRepository(private val context: Context) {
         if (allowed.isEmpty()) return emptyList()
         val projection = arrayOf(
             Events._ID, Events.TITLE, Events.DTSTART, Events.DTEND, Events.DURATION, Events.RRULE,
-            Events.DESCRIPTION, Events.EVENT_LOCATION, Events.CALENDAR_ID, Events.ALL_DAY, "hasAttendees",
+            Events.DESCRIPTION, Events.EVENT_LOCATION, Events.CALENDAR_ID, Events.ALL_DAY,
             Events.ORGANIZER
         )
         val out = ArrayList<com.bellnote.sync.ExternalCalendarEvent>()
@@ -408,7 +408,6 @@ class CalendarRepository(private val context: Context) {
                 val idxLoc = cursor.getColumnIndex(Events.EVENT_LOCATION)
                 val idxCal = cursor.getColumnIndex(Events.CALENDAR_ID)
                 val idxAllDay = cursor.getColumnIndex(Events.ALL_DAY)
-                val idxHasAtt = cursor.getColumnIndex("hasAttendees")
                 val idxOrg = cursor.getColumnIndex(Events.ORGANIZER)
                 while (cursor.moveToNext()) {
                     val calId = if (idxCal >= 0) cursor.getLong(idxCal) else -1L
@@ -417,7 +416,6 @@ class CalendarRepository(private val context: Context) {
                     val org = if (idxOrg >= 0) cursor.getString(idxOrg) else null
                     if (isOwnMarker(desc, org)) continue
                     val id = cursor.getLong(idxId)
-                    val flag = idxHasAtt >= 0 && cursor.getInt(idxHasAtt) == 1
                     val end = if (idxEnd >= 0 && !cursor.isNull(idxEnd)) cursor.getLong(idxEnd) else null
                     out.add(
                         com.bellnote.sync.ExternalCalendarEvent(
@@ -431,7 +429,7 @@ class CalendarRepository(private val context: Context) {
                             description = desc,
                             rrule = if (idxRule >= 0) cursor.getString(idxRule) else null,
                             durationRaw = if (idxDur >= 0) cursor.getString(idxDur) else null,
-                            hasAttendees = flag || attendeesTableNonEmpty(id)
+                            hasAttendees = attendeesTableNonEmpty(id)
                         )
                     )
                 }
@@ -447,7 +445,7 @@ class CalendarRepository(private val context: Context) {
         if (eventId <= 0) return null
         val projection = arrayOf(
             Events._ID, Events.TITLE, Events.DTSTART, Events.DTEND, Events.DURATION, Events.RRULE,
-            Events.DESCRIPTION, Events.EVENT_LOCATION, Events.CALENDAR_ID, Events.ALL_DAY, "hasAttendees",
+            Events.DESCRIPTION, Events.EVENT_LOCATION, Events.CALENDAR_ID, Events.ALL_DAY,
             Events.ORGANIZER, Events.DELETED
         )
         return try {
@@ -465,8 +463,6 @@ class CalendarRepository(private val context: Context) {
                 val locIdx = c.getColumnIndex(Events.EVENT_LOCATION)
                 val calIdx = c.getColumnIndex(Events.CALENDAR_ID)
                 val allDayIdx = c.getColumnIndex(Events.ALL_DAY)
-                val attIdx = c.getColumnIndex("hasAttendees")
-                val flag = attIdx >= 0 && c.getInt(attIdx) == 1
                 com.bellnote.sync.ExternalCalendarEvent(
                     eventId = id,
                     calendarId = if (calIdx >= 0) c.getLong(calIdx) else -1L,
@@ -478,7 +474,7 @@ class CalendarRepository(private val context: Context) {
                     description = if (descIdx >= 0) c.getString(descIdx) else null,
                     rrule = if (ruleIdx >= 0) c.getString(ruleIdx) else null,
                     durationRaw = if (durIdx >= 0) c.getString(durIdx) else null,
-                    hasAttendees = flag || attendeesTableNonEmpty(id)
+                    hasAttendees = attendeesTableNonEmpty(id)
                 )
             }
         } catch (e: Exception) {

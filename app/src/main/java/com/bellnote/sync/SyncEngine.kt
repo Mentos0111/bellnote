@@ -932,12 +932,22 @@ class SyncEngine(context: Context) {
                 if (row.originKey != key || row.calendarId != live.calendarId || row.readOnly != content.readOnly) {
                     SyncDb.saveCalendarMap(db, row.copy(originKey = key, calendarId = live.calendarId, readOnly = content.readOnly))
                 }
-                if (!CalendarWritePolicy.mayEmitLocalVersion(true, content.readOnly, true)) continue
-                if (!emitCalendarIfChangedLocked(db, row.todoId, content)) {
-                    val o = outcomeOfLocked(db, row.todoId)
-                    if (o != null && o.conflict) {
-                        // 冲突未选：本机后续改动先不写，等去冲突页选完
+                // 防回声/防覆盖：版本表里的 head 如果还没落到本机原件（appliedHash 对不上，例如上次落库失败或
+                // 崩溃在合并后、写回前），这时不能把「旧的本机原件」当成新改动写成新版本把远端结果盖掉。
+                // 先跳过，让 reconcileCalendarLocked 去写回/重试；写回成功后 capture 再正常比较。
+                val headSig = outcomeOfLocked(db, row.todoId)?.content?.let { signatureForApply(it) } ?: ""
+                val pendingRemote = row.appliedHash.isNotBlank() && !content.readOnly &&
+                    headSig.isNotEmpty() && headSig != row.appliedHash
+                if (!pendingRemote) {
+                    if (CalendarWritePolicy.mayEmitLocalVersion(true, content.readOnly, true)) {
+                        emitCalendarIfChangedLocked(db, row.todoId, content)
                     }
+                }
+                // 记下「本机原件已经对齐到哪个 head 内容」（忽略归属设备），下一次才能区分本地新改动与未落库的远端改动
+                val afterSig = outcomeOfLocked(db, row.todoId)?.content?.let { signatureForApply(it) } ?: ""
+                if (afterSig.isNotEmpty() && row.appliedHash != afterSig) {
+                    val freshRow = SyncDb.loadCalendarMaps(db).firstOrNull { it.todoId == row.todoId } ?: row
+                    SyncDb.saveCalendarMap(db, freshRow.copy(appliedHash = afterSig))
                 }
             }
 
@@ -961,7 +971,8 @@ class SyncEngine(context: Context) {
                     SyncDb.saveCalendarMap(
                         db,
                         missing.copy(
-                            eventId = ev.eventId, calendarId = ev.calendarId, originKey = key, readOnly = content.readOnly
+                            eventId = ev.eventId, calendarId = ev.calendarId, originKey = key, readOnly = content.readOnly,
+                            appliedHash = signatureForApply(content)
                         )
                     )
                     continue
@@ -971,7 +982,7 @@ class SyncEngine(context: Context) {
                     db,
                     CalendarMapRow(
                         todoId = todoId, eventId = ev.eventId, calendarId = ev.calendarId, originKey = key,
-                        ownerLocal = true, readOnly = content.readOnly
+                        ownerLocal = true, readOnly = content.readOnly, appliedHash = signatureForApply(content)
                     )
                 )
                 if (!insertLocalCalendarVersionLocked(db, todoId, content)) failed++
@@ -983,7 +994,11 @@ class SyncEngine(context: Context) {
                 val outcome = outcomeOfLocked(db, row.todoId) ?: continue
                 val current = outcome.content ?: continue
                 if (outcome.conflict) continue
-                if (!emitCalendarIfChangedLocked(db, row.todoId, Tombstone.of(current))) failed++
+                val tomb = Tombstone.of(current)
+                if (!emitCalendarIfChangedLocked(db, row.todoId, tomb)) failed++
+                val after = outcomeOfLocked(db, row.todoId)?.content
+                val tombSig = Tombstone.of(current).let { signatureForApply(it) }
+                SyncDb.saveCalendarMap(db, row.copy(appliedHash = tombSig, readOnly = current.readOnly))
             }
             db.setTransactionSuccessful()
         } catch (e: Exception) {
@@ -1008,6 +1023,9 @@ class SyncEngine(context: Context) {
         ).joinToString("\u0000")
         return SyncDigest.sha256Hex(raw.toByteArray(Charsets.UTF_8))
     }
+
+    /** 「本机原件已对齐到哪个内容」的签名：忽略归属设备（远端写入后 ownerDevice 会变，但内容算已对齐）。 */
+    private fun signatureForApply(c: TodoContent): String = contentSignature(c.copy(ownerDevice = ""))
 
     /**
      * 把合并后的系统日历结论落到本机：远端的落「同步日程」镜像，本机原件按可双向/只读边界处理。
@@ -1144,7 +1162,7 @@ class SyncEngine(context: Context) {
                     if (row != null) {
                         SyncDb.saveCalendarMap(
                             db,
-                            row.copy(calendarId = calId, readOnly = desired.readOnly, appliedHash = contentSignature(desired))
+                            row.copy(calendarId = calId, readOnly = desired.readOnly, appliedHash = signatureForApply(desired))
                         )
                     }
                     return true
@@ -1158,7 +1176,7 @@ class SyncEngine(context: Context) {
                     if (row != null) {
                         SyncDb.saveCalendarMap(
                             db,
-                            row.copy(calendarId = calId, readOnly = desired.readOnly, appliedHash = contentSignature(desired))
+                            row.copy(calendarId = calId, readOnly = desired.readOnly, appliedHash = signatureForApply(desired))
                         )
                     }
                     return true
@@ -1193,7 +1211,7 @@ class SyncEngine(context: Context) {
             db,
             CalendarMapRow(
                 todoId = todoId, eventId = targetId, calendarId = calId, originKey = row?.originKey ?: "",
-                ownerLocal = false, readOnly = desired.readOnly, appliedHash = contentSignature(desired)
+                ownerLocal = false, readOnly = desired.readOnly, appliedHash = signatureForApply(desired)
             )
         )
         return true
@@ -1222,14 +1240,17 @@ class SyncEngine(context: Context) {
             // 原件现在带参会人了（本机后来加的）：远端结果一律不写回
             if (live.hasAttendees) return true
             val actual = CalendarScope.toContent(live, SyncPrefs.deviceId(app))
-            if (actual != null && CalendarScope.sameVisible(actual, desired)) return true
+            if (actual != null && CalendarScope.sameVisible(actual, desired)) {
+                SyncDb.saveCalendarMap(db, row.copy(appliedHash = signatureForApply(desired)))
+                return true
+            }
             val ok = try {
                 calendars.updateExternalEvent(row.eventId, desired)
             } catch (e: Exception) {
                 false
             }
             if (ok) {
-                SyncDb.saveCalendarMap(db, row.copy(appliedHash = contentSignature(desired)))
+                SyncDb.saveCalendarMap(db, row.copy(appliedHash = signatureForApply(desired)))
             }
             return ok
         }
