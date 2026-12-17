@@ -1,24 +1,38 @@
 /**
- * ntfy 收件最小切片（Round 31）：用户填一个 ntfy 主题（+可选服务器），「立即补查」去拉
+ * ntfy 收件最小切片（Round 31，含独立审查返工）：用户填一个 ntfy 主题（+可选服务器），「立即补查」去拉
  * `<server>/<topic>/json?poll=1&since=<秒>`（NDJSON），解析 event=message 的正文：
  *   - 只认 JSON 推送（Android TodoParser 的 JSON 格式最小子集）：{"title":"…","time":"yyyy-MM-dd HH:mm",
- *     "duration":60, "note":"…"}（duration 可省=60 分钟；time 必须是未来时间，否则丢弃）；
- *   - 写进待办走 TodoOps.addTodoWithLedger（写系统日历+账本，与手动新建同一套 pending 恢复）；
+ *     "duration":60, "note":"…"}；title 缺省用 ntfy 消息自带的 title 兜底；
+ *   - time 只要求能被解析（yyyy-MM-dd HH:mm 本地时间），**不比较 now**：过去时间照常写入（会进首页「已过期」组，与 Android 一致）；
+ *   - duration：默认 15 分钟；数字或数字字符串 → Math.floor 后 coerce 到 5..1440；非法回退 15；
  *   - 「严格识别」（默认开）：认不出标题/时间的丢弃；关掉时「有标题但没时间」按当前时间+1 小时写（Android 非严格口径）；
+ *   - 写前按「同标题（trim）+ 同开始时间」找本应用已有待办：同内容跳过（不重复建）；内容不同走 updateTodoWithLedger 更新；
+ *     没有则 addTodoWithLedger（写系统日历+账本，与手动新建同一套 pending 恢复）；
+ *   - 模块级单飞（ntfyRunning）；游标按主题分开存；只有整批都成功收尾才推进游标（有失败/中途异常不推进，下次重拉，
+ *     重复消息由上面的去重兜底）；autoImport 关闭只拉不写、也不推进游标；
  *   - action=delete/move 这类命令与自然语言纯文本解析、消息记录 200 条、后台定时轮询、通知监听——本轮未实现；
- *   - 失败不写成功：HTTP 错/网络错/服务器地址不对 → 结果 ok=false + 失败摘要（写 prefs 给页面显示）。
+ *   - 失败不写成功：HTTP 错/网络错/服务器地址不对/响应不是文本 → ok=false + 失败摘要（写 prefs 给页面显示）。
  * 偏好放独立文件 bellnote_ntfy（不碰同步/账本偏好）；主题只进请求 URL，不写日志。
  */
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { http } from '@kit.NetworkKit';
-import { checkEndpoint, utf8Length } from '../sync/SyncModels';
+import { checkEndpoint } from '../sync/SyncModels';
 import { TodoItem } from '../model/TodoModel';
-import { addTodoWithLedger, recoverPendingTodoOps } from '../data/TodoOps';
+import { loadCalendarTodos } from '../data/CalendarStore';
+import { addTodoWithLedger, recoverPendingTodoOps, updateTodoWithLedger } from '../data/TodoOps';
 
 const PREFS = 'bellnote_ntfy';
 export const DEFAULT_WINDOW_SECONDS = 2 * 60 * 60;
 const MAX_MESSAGES = 30;
+const DEFAULT_DURATION_MINUTES = 15;
+const MIN_DURATION_MINUTES = 5;
+const MAX_DURATION_MINUTES = 1440;
+const MAX_TITLE_CHARS = 200;
+const MAX_NOTE_CHARS = 4096;
+
+/** 模块级单飞：同步/旋转/重进页面都不会并发跑两份补查。 */
+let ntfyRunning: boolean = false;
 
 export class NtfyKeys {
   static readonly enabled: string = 'ntfy_enabled';
@@ -26,9 +40,13 @@ export class NtfyKeys {
   static readonly topic: string = 'ntfy_topic';
   static readonly autoImport: string = 'ntfy_auto_import';
   static readonly strictParse: string = 'ntfy_strict_parse';
-  static readonly since: string = 'ntfy_since';
   static readonly lastSummary: string = 'ntfy_last_summary';
   static readonly lastAt: string = 'ntfy_last_at';
+}
+
+/** 每主题各自的游标键（换主题不沿用旧游标）。 */
+function sinceKey(topic: string): string {
+  return 'ntfy_since_' + topic;
 }
 
 export class NtfyConfig {
@@ -119,10 +137,6 @@ export async function ntfyLastSummary(ctx: common.UIAbilityContext): Promise<str
   return await readLastSummary(ctx);
 }
 
-function pad2(n: number): string {
-  return n < 10 ? '0' + n.toString() : n.toString();
-}
-
 /** 解析 Android 推送的 "yyyy-MM-dd HH:mm"（本地时间）→ 毫秒；不合法返回 0。 */
 export function parsePushTime(raw: string): number {
   const m = raw.trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})$/);
@@ -147,7 +161,7 @@ export function parsePushTime(raw: string): number {
 interface NtfyPushJson {
   title?: string;
   time?: string;
-  duration?: number;
+  duration?: number | string;
   note?: string;
   action?: string;
 }
@@ -203,13 +217,13 @@ class ParsedPush {
   ok: boolean = false;
   title: string = '';
   startMillis: number = 0;
-  durationMinutes: number = 60;
+  durationMinutes: number = DEFAULT_DURATION_MINUTES;
   note: string = '';
 }
 
-/** 只认 JSON 推送（最小子集）；认不出/过去时间/空标题 → ok=false（丢弃，不写）。 */
-export function parsePushText(text: string, now: number, strict: boolean): ParsedPush {
-  let p: ParsedPush = new ParsedPush();
+/** 只认 JSON 推送（最小子集）。认不出标题/时间 → ok=false（丢弃，不写）。过去时间照常可写（不当丢弃理由）。 */
+export function parsePushText(text: string, now: number, strict: boolean, fallbackTitle: string): ParsedPush {
+  const p: ParsedPush = new ParsedPush();
   let j: NtfyPushJson;
   try {
     j = JSON.parse(text.trim()) as NtfyPushJson;
@@ -224,9 +238,16 @@ export function parsePushText(text: string, now: number, strict: boolean): Parse
     // 删除/移动等命令本轮不做（最小切片），按「没写」计
     return p;
   }
-  const title = typeof j.title === 'string' ? j.title.trim() : '';
+  let title = typeof j.title === 'string' ? j.title.trim() : '';
+  if (title.length === 0) {
+    // ntfy 消息自带的 title 兜底（Android TodoParser.parseAll(title, text, now) 的 title 参数）
+    title = fallbackTitle.trim();
+  }
   if (title.length === 0) {
     return p;
+  }
+  if (title.length > MAX_TITLE_CHARS) {
+    title = title.substring(0, MAX_TITLE_CHARS).trim();
   }
   let start = typeof j.time === 'string' ? parsePushTime(j.time) : 0;
   if (start <= 0) {
@@ -235,23 +256,67 @@ export function parsePushText(text: string, now: number, strict: boolean): Parse
     }
     start = now + 60 * 60 * 1000;
   }
-  if (start <= now) {
-    // Android 协议：时间必须是未来，解析不出/已过去直接丢弃
-    return p;
+  // 注意：这里不比较 start 与 now —— Android 对完整日期时间不做「必须未来」判断，过去时间照常写入（进首页「已过期」组）。
+  let dur = DEFAULT_DURATION_MINUTES;
+  let durValid = false;
+  if (typeof j.duration === 'number') {
+    if (Number.isFinite(j.duration)) {
+      durValid = true;
+      dur = Math.floor(j.duration);
+    }
+  } else if (typeof j.duration === 'string' && j.duration.trim().length > 0) {
+    const n = Number(j.duration.trim());
+    if (Number.isFinite(n)) {
+      durValid = true;
+      dur = Math.floor(n);
+    }
   }
-  let dur = 60;
-  if (typeof j.duration === 'number' && Number.isFinite(j.duration) && j.duration > 0) {
-    dur = Math.floor(j.duration);
+  if (durValid) {
+    if (dur < MIN_DURATION_MINUTES) {
+      dur = MIN_DURATION_MINUTES;
+    }
+    if (dur > MAX_DURATION_MINUTES) {
+      dur = MAX_DURATION_MINUTES;
+    }
+  } else {
+    dur = DEFAULT_DURATION_MINUTES;
+  }
+  let note = typeof j.note === 'string' ? j.note : '';
+  if (note.length > MAX_NOTE_CHARS) {
+    note = note.substring(0, MAX_NOTE_CHARS);
   }
   p.ok = true;
   p.title = title;
   p.startMillis = start;
   p.durationMinutes = dur;
-  p.note = typeof j.note === 'string' ? j.note : '';
+  p.note = note;
   return p;
 }
 
+/** ntfy 主题名：非空、≤64、只允许 [A-Za-z0-9_-]（拼进 URL 前再 encode）。 */
+export function isValidNtfyTopic(topic: string): boolean {
+  if (topic.length === 0 || topic.length > 64) {
+    return false;
+  }
+  return /^[A-Za-z0-9_-]+$/.test(topic);
+}
+
 export async function catchUpNtfy(ctx: common.UIAbilityContext): Promise<NtfyCatchUpResult> {
+  if (ntfyRunning) {
+    const r = new NtfyCatchUpResult();
+    r.skipped = true;
+    r.summary = '已经在补查了，稍等看结果';
+    return r;
+  }
+  ntfyRunning = true;
+  try {
+    return await catchUpNtfyInner(ctx);
+  } finally {
+    ntfyRunning = false;
+  }
+}
+
+async function catchUpNtfyInner(ctx: common.UIAbilityContext): Promise<NtfyCatchUpResult> {
   const res = new NtfyCatchUpResult();
   const cfg = await loadNtfyConfig(ctx);
   if (!cfg.enabled) {
@@ -263,6 +328,12 @@ export async function catchUpNtfy(ctx: common.UIAbilityContext): Promise<NtfyCat
   if (topic.length === 0) {
     res.skipped = true;
     res.summary = '还没填 ntfy 主题，跳过补查';
+    return res;
+  }
+  if (!isValidNtfyTopic(topic)) {
+    res.ok = false;
+    res.summary = '补查失败：ntfy 主题只能用字母/数字/-/_（最多 64 个字符）';
+    await writeSummary(ctx, res.summary);
     return res;
   }
   const ep = checkEndpoint(cfg.server);
@@ -290,11 +361,12 @@ export async function catchUpNtfy(ctx: common.UIAbilityContext): Promise<NtfyCat
   const p = await getPrefs(ctx);
   const nowSec = Math.floor(Date.now() / 1000);
   const floor = nowSec - DEFAULT_WINDOW_SECONDS;
-  const storedRaw = await p.get(NtfyKeys.since, 0);
+  const sKey = sinceKey(topic);
+  const storedRaw = await p.get(sKey, 0);
   const stored = typeof storedRaw === 'number' ? Math.floor(storedRaw as number) : 0;
   const since = (stored >= floor && stored <= nowSec) ? stored : floor;
   const base = ep.normalized.endsWith('/') ? ep.normalized.substring(0, ep.normalized.length - 1) : ep.normalized;
-  const url = base + '/' + topic + '/json?poll=1&since=' + since.toString();
+  const url = base + '/' + encodeURIComponent(topic) + '/json?poll=1&since=' + since.toString();
 
   let raw = '';
   let req: http.HttpRequest | null = null;
@@ -312,7 +384,13 @@ export async function catchUpNtfy(ctx: common.UIAbilityContext): Promise<NtfyCat
       await writeSummary(ctx, res.summary);
       return res;
     }
-    raw = typeof resp.result === 'string' ? resp.result as string : '';
+    if (typeof resp.result !== 'string') {
+      res.ok = false;
+      res.summary = '补查失败：ntfy 返回的不是文本';
+      await writeSummary(ctx, res.summary);
+      return res;
+    }
+    raw = resp.result as string;
   } catch (e) {
     res.ok = false;
     res.summary = '补查失败：网络不通或服务器没响应';
@@ -335,44 +413,107 @@ export async function catchUpNtfy(ctx: common.UIAbilityContext): Promise<NtfyCat
     }
   }
   const take = fresh.length > MAX_MESSAGES ? fresh.slice(fresh.length - MAX_MESSAGES) : fresh;
+  res.fetched = take.length;
+  if (!cfg.autoImport) {
+    // 只拉不写：也不推进游标（重开 autoImport 后还能补写）
+    res.summary = '补查：拉到 ' + res.fetched.toString() + ' 条（自动把推送写进日历已关闭，没有写）';
+    return res;
+  }
+
+  // 去重要对照本应用现有待办：先读日历（读失败就不写、不推进游标）
+  let existingList: TodoItem[] = [];
+  try {
+    const cal = await loadCalendarTodos(ctx);
+    if (!cal.ok) {
+      res.ok = false;
+      res.summary = '补查失败：读本机日历失败，这次没写（下次再试）';
+      await writeSummary(ctx, res.summary);
+      return res;
+    }
+    existingList = cal.items;
+  } catch (e3) {
+    res.ok = false;
+    res.summary = '补查失败：读本机日历失败，这次没写（下次再试）';
+    await writeSummary(ctx, res.summary);
+    return res;
+  }
+
   const now = Date.now();
   let newest = stored;
+  let failed = false;
   for (let i = 0; i < take.length; i++) {
     const msg = take[i];
-    if (msg.timeSeconds > newest) {
-      newest = msg.timeSeconds;
-    }
-    if (!cfg.autoImport) {
-      res.dropped++;
-      continue;
-    }
-    const parsed = parsePushText(msg.text, now, cfg.strictParse);
+    const parsed = parsePushText(msg.text, now, cfg.strictParse, msg.title);
     if (!parsed.ok) {
       res.dropped++;
+      if (msg.timeSeconds > newest) {
+        newest = msg.timeSeconds;
+      }
       continue;
+    }
+    // 同标题（trim）+ 同开始时间 → 同一条：同内容跳过，内容不同走更新
+    let existing: TodoItem | null = null;
+    for (let j = 0; j < existingList.length; j++) {
+      if (existingList[j].title.trim() === parsed.title && existingList[j].startMillis === parsed.startMillis) {
+        existing = existingList[j];
+        break;
+      }
     }
     try {
       const item = new TodoItem('', parsed.title, parsed.startMillis, parsed.durationMinutes, parsed.note, '不重复');
-      const r = await addTodoWithLedger(ctx, item, '', 'ntfy', 0);
-      if (r.ok) {
-        res.wrote++;
+      if (existing !== null) {
+        const same = existing.durationMinutes === parsed.durationMinutes &&
+          existing.note === parsed.note && existing.repeat === '不重复';
+        if (same) {
+          res.dropped++;
+        } else {
+          const r = await updateTodoWithLedger(ctx, existing.id, item, '', 'ntfy', 0);
+          if (r.ok) {
+            res.wrote++;
+          } else {
+            failed = true;
+            break;
+          }
+        }
       } else {
-        res.dropped++;
+        const r = await addTodoWithLedger(ctx, item, '', 'ntfy', 0);
+        if (r.ok) {
+          res.wrote++;
+          existingList.push(new TodoItem(r.eventId, parsed.title, parsed.startMillis, parsed.durationMinutes,
+            parsed.note, '不重复'));
+        } else {
+          failed = true;
+          break;
+        }
       }
-    } catch (e3) {
-      res.dropped++;
+    } catch (e4) {
+      failed = true;
+      break;
+    }
+    if (msg.timeSeconds > newest) {
+      newest = msg.timeSeconds;
     }
   }
-  res.fetched = take.length;
+
+  if (failed) {
+    // 有没写成功的：不推进游标（下次重拉整批；已写成功的重复消息由同标题+开始时间去重跳过）
+    res.ok = false;
+    res.summary = '补查：拉到 ' + res.fetched.toString() + ' 条，写进日历 ' + res.wrote.toString() +
+      ' 条，没写 ' + res.dropped.toString() + ' 条；有没写成功的，游标没推进，下次会重试';
+    await writeSummary(ctx, res.summary);
+    return res;
+  }
+
+  // 整批成功收尾：推进该主题的游标
   try {
     if (take.length > 0) {
-      await p.put(NtfyKeys.since, newest);
+      await p.put(sKey, newest);
     } else if (stored <= 0) {
-      await p.put(NtfyKeys.since, nowSec);
+      await p.put(sKey, nowSec);
     }
     await p.flush();
-  } catch (e4) {
-    // 游标写失败：下次会重新拉到（重复消息由时间/去重兜底），不报成功也不报失败
+  } catch (e5) {
+    // 游标写失败：下次会重拉整批；重复消息由「同标题+开始时间」去重兜底，不会重复建
   }
   if (res.fetched === 0) {
     res.summary = '补查：没有新消息';

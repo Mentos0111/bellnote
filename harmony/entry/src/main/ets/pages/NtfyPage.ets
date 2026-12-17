@@ -226,7 +226,9 @@ export struct NtfyPage {
 
           this.switchRow('自动把推送写进日历', 2)
           this.switchRow('严格识别（只写认得出标题和时间的）', 3)
-          this.hint('这一版只认 JSON 推送：{"title":"标题","time":"yyyy-MM-dd HH:mm","duration":60,"note":"备注"}；时间必须是未来。' +
+          this.hint('这一版只认 JSON 推送：{"title":"标题","time":"yyyy-MM-dd HH:mm","duration":60,"note":"备注"}；' +
+            '时间解析得出就写（过去的时间照写，会进首页「已过期」组）；时长默认 15 分钟、限 5–1440。' +
+            '同标题+同开始时间的重复推送不会重复建，内容不同会更新这条。' +
             '「严格识别」关掉时，有标题但没时间的按当前时间+1 小时写入（对齐原版非严格口径）。', 2)
 
           Button(this.busy ? '正在补查…' : '立即补查', { type: ButtonType.Normal })

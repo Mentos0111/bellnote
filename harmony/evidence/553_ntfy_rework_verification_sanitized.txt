@@ -1,0 +1,31 @@
+ntfy 收件 3 阻塞返工真机验证（Round 31 返工，脱敏，2026-12-17 22:47–22:53，MatePad 11.5 / API26）
+
+【构建与安装】
+build_ntfy4.log BUILD SUCCESSFUL；sign_ntfy3.log verify-app success + hdc install -r success。
+signed entry-default-signed.hap 2,281,467 B sha256 44CB251C036362EE8940A322DE1D22AEDED63859AD257E89889282B5F98C6252
+unsigned entry-default-unsigned.hap 2,229,320 B sha256 4D1E9332F178BCCAA23317C7DACD2ECB4B02BF63B8B0A1DE81DDC941D70E4028
+
+【返工点】
+1) 去重：写前用 loadCalendarTodos 找「同标题(trim)+同开始时间」；同内容（duration/note/repeat 同）跳过不算写；内容不同 updateTodoWithLedger 更新；没有才 addTodoWithLedger。模块级 ntfyRunning 单飞（并发调用直接返回 skipped「已经在补查了…」）。游标 per-topic（ntfy_since_<topic>），整批全成功才推进；有失败不推进（下次重拉靠去重兜底）；autoImport 关只拉不写、不推进游标；删掉「重复消息由时间/去重兜底」的不实注释。
+2) duration：默认 15；数字/数字字符串 → Math.floor → clamp 5..1440；非法回退 15。
+3) 时间：去掉 start<=now 丢弃（仅要求能解析 yyyy-MM-dd HH:mm）；过去时间照写，会进首页「已过期」组；NtfyPage 说明同步改正（不再说「时间必须是未来」，并写清默认 15/限 5–1440/同标题+开始时间去重）。
+非阻塞顺手修：主题校验（只允许 [A-Za-z0-9_-]，≤64）+ encodeURIComponent；title 截到 200、note 截到 4096；JSON 没 title 时用 ntfy 消息自带 title 兜底；resp.result 非 string 当失败摘要；NtfyPage 输入逐字符即 persist（本轮本来如此）。
+
+【真机（随机测试主题 bellnote-n31r-…，PC curl POST，非真实私人主题）】
+A. 同一条 JSON `{"title":"重复推送测试","time":"2026-12-18 10:00"}` POST 两次 → 立即补查 → 「拉到 2 条，写进日历 1 条，没写 1 条」→ 只建 1 条（去重生效；缺省 duration 15）。
+B. 再 POST 同一条 → 立即补查 → 「拉到 1 条，写进日历 0 条，没写 1 条」（同内容跳过）。
+C. POST `{"title":"重复推送测试","time":"2026-12-18 10:00","duration":30}`（同标题+时间，内容不同）→ 「拉到 1 条，写进日历 1 条，没写 0 条」→ 读 todo_ledger：仍只有 1 条「重复推送测试」，durationMinutes 由 15 变 30（更新不是新增）。
+D. 再 POST 同一条（duration 30）→ 「拉到 1 条，写进日历 0 条，没写 1 条」（更新后同内容再跳过）。
+E. 一次 POST 4 条：`过期推送测试 2026-12-16 09:00`（过去时间）、`时长上限测试 … duration:"9999"`、`时长非法测试 … duration:"abc"`、`时长太小测试 … duration:1` → 立即补查 → 「拉到 4 条，写进日历 4 条，没写 0 条」；
+   读 todo_ledger：过期推送测试 durationMinutes=15（过去时间照写）、时长上限测试=1440、时长非法测试=15、时长太小测试=5；标题/起始时间正确。
+F. 回首页（550_ntfy_rework_home_dedupe_duration.jpeg）：出现「重复推送测试 30 分」「时长上限测试 1440 分」「时长非法测试 15 分」「时长太小测试 5 分」+ 折叠的「已过期 · 1」；点开「已过期」看到「过期推送测试」（551_ntfy_rework_expired_group.jpeg）→ 过去时间确实进「已过期」组。
+G. 清理：长按删除 5 条测试待办 → 首页「暂无待办」；force-stop 后删 bellnote_ntfy 偏好 + .lock → 重启 → `todo_ledger=[]`、`todo_pending_ops=[]`、hilog getEvents count=0（22:53:10、22:53:22）；截图 552_ntfy_rework_final_clean_home.jpeg；bellnote_sync 未启用（只剩 cached_conflicts=0，本轮未碰）。
+（本轮未写含密钥/真实主题的日志或仓库文件；临时测试消息文件在 _tmp 已删。测试主题为一次性随机主题。）
+
+【未真机验】
+- 模块级单飞并发（只代码走查：ntfyRunning 在 catchUpNtfy 入口直接返回 skipped 摘要；NtfyPage 为页面实例 busy，主要靠这个模块锁兜底）。
+- 失败不推进游标路径（未真机造 TodoOps 失败/读日历失败；代码：failed=true 不 put 游标、ok=false、摘要写明有没写成功的下次重试）。
+- autoImport 关（代码：只拉不写、不推进游标）。
+- per-topic 游标换主题（代码：since 键含 topic；未真机换主题对比）。
+- 主题合法校验/encodeURIComponent、title 兜底、resp.result 非 string 失败、title/note 截断（走查；未逐项真机造）。
+- 单飞窗口内的重复点击、游标写失败（只走查）。
