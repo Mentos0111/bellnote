@@ -31,6 +31,8 @@ object SyncPrefs {
     private const val KEY_LAST_NET_ERROR_AT = "net_last_error_at"
     private const val KEY_LAST_NET_ERROR = "net_last_error"
     private const val KEY_LAST_NET_SUMMARY = "net_last_summary"
+    private const val KEY_SCOPE = "scope"
+    private const val KEY_SKIPPED_SYSTEM_EVENTS = "skipped_system_events"
 
     private fun sp(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -55,6 +57,16 @@ object SyncPrefs {
 
     fun deviceId(context: Context): String = sp(context).getString(KEY_DEVICE, "") ?: ""
 
+    /** 当前同步范围；没存过（含旧空间）= 仅 Bellnote。 */
+    fun scope(context: Context): SyncScope =
+        SyncScope.fromWire(sp(context).getString(KEY_SCOPE, null)) ?: SyncScope.BELLNOTE
+
+    /** 最近一次系统日历扫描里因字段超长/不合法而跳过的条数（界面可见提示）。 */
+    fun skippedSystemEvents(context: Context): Int = sp(context).getInt(KEY_SKIPPED_SYSTEM_EVENTS, 0)
+    fun setSkippedSystemEvents(context: Context, count: Int) {
+        sp(context).edit().putInt(KEY_SKIPPED_SYSTEM_EVENTS, count).apply()
+    }
+
     /** 每生成一个版本取一个全新的、本设备单调递增的序号。用 commit 保证落盘后才返回。 */
     @Synchronized
     fun allocateSeq(context: Context): Long {
@@ -72,6 +84,7 @@ object SyncPrefs {
             .putString(KEY_SPACE, space.spaceId)
             .putString(KEY_TOPIC, space.topic)
             .putString(KEY_KEY, space.keyBase64)
+            .putString(KEY_SCOPE, space.scope.wire)
             .putString(KEY_DEVICE, deviceId)
             .putLong(KEY_NEXT_SEQ, 0L)
             .apply()

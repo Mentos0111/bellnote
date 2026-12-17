@@ -32,6 +32,15 @@ internal object SyncDb {
         while (c.moveToNext()) {
             try {
                 val vector = VectorCodec.decode(c.getString(c.getColumnIndexOrThrow(SyncSchema.COL_VECTOR)))
+                // 扩展列：老库刚加列时行里是默认值；按列名安全读取（列不存在 → 默认 Bellnote）
+                fun optStr(col: String): String? {
+                    val i = c.getColumnIndex(col)
+                    return if (i >= 0 && !c.isNull(i)) c.getString(i) else null
+                }
+                fun optInt(col: String, def: Int = 0): Int {
+                    val i = c.getColumnIndex(col)
+                    return if (i >= 0 && !c.isNull(i)) c.getInt(i) else def
+                }
                 val content = TodoContent(
                     title = c.getString(c.getColumnIndexOrThrow(SyncSchema.COL_TITLE)) ?: "",
                     startMillis = c.getLong(c.getColumnIndexOrThrow(SyncSchema.COL_START)),
@@ -39,7 +48,14 @@ internal object SyncDb {
                     note = if (c.isNull(c.getColumnIndexOrThrow(SyncSchema.COL_NOTE))) null
                     else c.getString(c.getColumnIndexOrThrow(SyncSchema.COL_NOTE)),
                     repeat = c.getString(c.getColumnIndexOrThrow(SyncSchema.COL_REPEAT)) ?: "NONE",
-                    present = c.getInt(c.getColumnIndexOrThrow(SyncSchema.COL_PRESENT)) == 1
+                    present = c.getInt(c.getColumnIndexOrThrow(SyncSchema.COL_PRESENT)) == 1,
+                    kind = optStr(SyncSchema.COL_KIND) ?: TodoContent.KIND_BELLNOTE,
+                    allDay = optInt(SyncSchema.COL_ALL_DAY) == 1,
+                    location = optStr(SyncSchema.COL_LOCATION),
+                    rrule = optStr(SyncSchema.COL_RRULE),
+                    durationRaw = optStr(SyncSchema.COL_DURATION_RAW),
+                    readOnly = optInt(SyncSchema.COL_READ_ONLY) == 1,
+                    ownerDevice = optStr(SyncSchema.COL_OWNER_DEVICE) ?: ""
                 )
                 out.add(
                     SyncVersion(
@@ -57,17 +73,25 @@ internal object SyncDb {
     }
 
     fun insert(db: SQLiteDatabase, v: SyncVersion) {
+        val c = v.content
         val values = ContentValues().apply {
             put(SyncSchema.COL_TODO_ID, v.todoId)
             put(SyncSchema.COL_DEVICE_ID, v.deviceId)
             put(SyncSchema.COL_SEQ, v.seq)
             put(SyncSchema.COL_VECTOR, VectorCodec.encode(v.vector))
-            put(SyncSchema.COL_PRESENT, if (v.content.present) 1 else 0)
-            put(SyncSchema.COL_TITLE, v.content.title)
-            put(SyncSchema.COL_START, v.content.startMillis)
-            put(SyncSchema.COL_DURATION, v.content.durationMinutes)
-            put(SyncSchema.COL_NOTE, v.content.note)
-            put(SyncSchema.COL_REPEAT, v.content.repeat)
+            put(SyncSchema.COL_PRESENT, if (c.present) 1 else 0)
+            put(SyncSchema.COL_TITLE, c.title)
+            put(SyncSchema.COL_START, c.startMillis)
+            put(SyncSchema.COL_DURATION, c.durationMinutes)
+            put(SyncSchema.COL_NOTE, c.note)
+            put(SyncSchema.COL_REPEAT, c.repeat)
+            put(SyncSchema.COL_KIND, c.kind)
+            put(SyncSchema.COL_ALL_DAY, if (c.allDay) 1 else 0)
+            put(SyncSchema.COL_LOCATION, c.location)
+            put(SyncSchema.COL_RRULE, c.rrule)
+            put(SyncSchema.COL_DURATION_RAW, c.durationRaw)
+            put(SyncSchema.COL_READ_ONLY, if (c.readOnly) 1 else 0)
+            put(SyncSchema.COL_OWNER_DEVICE, c.ownerDevice)
         }
         db.insertOrThrow(TABLE, null, values)
     }
@@ -135,7 +159,103 @@ internal object SyncDb {
     fun clearOrphans(db: SQLiteDatabase) {
         db.delete(SyncSchema.TABLE_ORPHAN_EVENTS, null, null)
     }
+
+    // ---- 系统日历：稳定同步号 ↔ 本机 eventId 映射 ----
+
+    fun loadCalendarMaps(db: SQLiteDatabase): List<CalendarMapRow> {
+        val out = ArrayList<CalendarMapRow>()
+        try {
+            db.rawQuery("SELECT * FROM ${SyncSchema.TABLE_CALENDAR_MAP}", null).use { c ->
+                while (c.moveToNext()) {
+                    out.add(
+                        CalendarMapRow(
+                            todoId = c.getString(c.getColumnIndexOrThrow(SyncSchema.COL_TODO_ID)),
+                            eventId = c.getLong(c.getColumnIndexOrThrow(SyncSchema.COL_MAP_EVENT_ID)),
+                            calendarId = c.getLong(c.getColumnIndexOrThrow(SyncSchema.COL_MAP_CALENDAR_ID)),
+                            originKey = c.getString(c.getColumnIndexOrThrow(SyncSchema.COL_MAP_ORIGIN_KEY)) ?: "",
+                            ownerLocal = c.getInt(c.getColumnIndexOrThrow(SyncSchema.COL_MAP_OWNER_LOCAL)) == 1,
+                            readOnly = c.getInt(c.getColumnIndexOrThrow(SyncSchema.COL_MAP_READ_ONLY)) == 1,
+                            appliedHash = c.getString(c.getColumnIndexOrThrow(SyncSchema.COL_MAP_APPLIED_HASH)) ?: ""
+                        )
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("SyncStore", "读同步日历映射失败：${e.javaClass.simpleName}")
+        }
+        return out
+    }
+
+    fun saveCalendarMap(db: SQLiteDatabase, row: CalendarMapRow) {
+        val values = ContentValues().apply {
+            put(SyncSchema.COL_TODO_ID, row.todoId)
+            put(SyncSchema.COL_MAP_EVENT_ID, row.eventId)
+            put(SyncSchema.COL_MAP_CALENDAR_ID, row.calendarId)
+            put(SyncSchema.COL_MAP_ORIGIN_KEY, row.originKey)
+            put(SyncSchema.COL_MAP_OWNER_LOCAL, if (row.ownerLocal) 1 else 0)
+            put(SyncSchema.COL_MAP_READ_ONLY, if (row.readOnly) 1 else 0)
+            put(SyncSchema.COL_MAP_APPLIED_HASH, row.appliedHash)
+        }
+        db.insertWithOnConflict(SyncSchema.TABLE_CALENDAR_MAP, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun clearCalendarMaps(db: SQLiteDatabase) {
+        db.delete(SyncSchema.TABLE_CALENDAR_MAP, null, null)
+    }
+
+    /**
+     * 首次认领改了规范同步号时，日历映射行也要跟着改名（否则本机原件会被当成「没映射的记录」，
+     * 远程结论会再落一份镜像）。目标已有映射时：优先保留本机原件那条（ownerLocal）。
+     */
+    fun rekeyCalendarMap(db: SQLiteDatabase, from: String, to: String) {
+        if (from == to || from.isBlank()) return
+        try {
+            val rows = loadCalendarMaps(db)
+            val src = rows.firstOrNull { it.todoId == from } ?: return
+            val dst = rows.firstOrNull { it.todoId == to }
+            db.delete(SyncSchema.TABLE_CALENDAR_MAP, "${SyncSchema.COL_TODO_ID} IN (?, ?)", arrayOf(from, to))
+            if (dst == null || src.ownerLocal || !dst.ownerLocal) {
+                saveCalendarMap(db, src.copy(todoId = to))
+            } else {
+                saveCalendarMap(db, dst.copy(todoId = to))
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("SyncStore", "rekey 日历映射失败：${e.javaClass.simpleName}")
+        }
+    }
+
+    fun addPendingEvent(db: SQLiteDatabase, todoId: String) {
+        val values = ContentValues().apply { put(SyncSchema.COL_TODO_ID, todoId) }
+        db.insertWithOnConflict(SyncSchema.TABLE_PENDING_EVENTS, null, values, SQLiteDatabase.CONFLICT_IGNORE)
+    }
+
+    fun removePendingEvent(db: SQLiteDatabase, todoId: String) {
+        db.delete(SyncSchema.TABLE_PENDING_EVENTS, "${SyncSchema.COL_TODO_ID} = ?", arrayOf(todoId))
+    }
+
+    fun pendingEventIds(db: SQLiteDatabase): List<String> {
+        val out = ArrayList<String>()
+        db.rawQuery("SELECT ${SyncSchema.COL_TODO_ID} FROM ${SyncSchema.TABLE_PENDING_EVENTS} ORDER BY 1", null)
+            .use { c -> while (c.moveToNext()) out.add(c.getString(0)) }
+        return out
+    }
+
+    fun clearPendingEvents(db: SQLiteDatabase) {
+        db.delete(SyncSchema.TABLE_PENDING_EVENTS, null, null)
+    }
 }
+
+/** 一条系统日历记录的本地映射。ownerLocal=true 表示本机有它的原件（不在「同步日程」里），
+ *  false 表示它是「同步日程」里的镜像；镜像永远不产生本地版本。 */
+data class CalendarMapRow(
+    val todoId: String,
+    val eventId: Long = -1L,
+    val calendarId: Long = -1L,
+    val originKey: String = "",
+    val ownerLocal: Boolean = false,
+    val readOnly: Boolean = false,
+    val appliedHash: String = ""
+)
 
 /** Android 侧的版本持久化入口（使用 TodoStore 的库文件）。 */
 class SyncRepository(context: Context) {
@@ -198,8 +318,12 @@ class SyncRepository(context: Context) {
         } catch (e: Exception) {
             android.util.Log.w("SyncStore", "rekey pending 失败：${e.javaClass.simpleName}")
         }
+        // 日历映射也要跟着规范号走（范围 all 的首次认领）
+        SyncDb.rekeyCalendarMap(db, from, to)
     }
 
     fun pendingIds(): List<String> = SyncDb.pendingIds(database())
     fun orphanIds(): List<Long> = SyncDb.orphanIds(database())
+    fun calendarMaps(): List<CalendarMapRow> = SyncDb.loadCalendarMaps(database())
+    fun pendingEventIds(): List<String> = SyncDb.pendingEventIds(database())
 }

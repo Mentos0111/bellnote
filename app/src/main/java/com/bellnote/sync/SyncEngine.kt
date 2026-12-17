@@ -46,7 +46,10 @@ class SyncEngine(context: Context) {
         val lastNetSuccessAt: Long = 0L,
         val lastNetError: String = "",
         val lastNetSummary: String = "",
-        val lastNetErrorAt: Long = 0L
+        val lastNetErrorAt: Long = 0L,
+        val scope: SyncScope = SyncScope.BELLNOTE,
+        val skippedSystemEvents: Int = 0,
+        val pendingSystemEvents: Int = 0
     )
 
     /** 一次联网同步的结果（计数用于 UI/toast；不含正文）。 */
@@ -92,7 +95,10 @@ class SyncEngine(context: Context) {
             lastNetSuccessAt = SyncPrefs.lastNetSuccessAt(app),
             lastNetError = SyncPrefs.lastNetError(app),
             lastNetSummary = SyncPrefs.lastNetSummary(app),
-            lastNetErrorAt = SyncPrefs.lastNetErrorAt(app)
+            lastNetErrorAt = SyncPrefs.lastNetErrorAt(app),
+            scope = SyncPrefs.scope(app),
+            skippedSystemEvents = SyncPrefs.skippedSystemEvents(app),
+            pendingSystemEvents = SyncDb.pendingEventIds(repo.database()).size
         )
     }
 
@@ -125,17 +131,23 @@ class SyncEngine(context: Context) {
 
     /** 新建同步空间（完全离线）。默认关闭 → 用户点「新建」才会走到这里。 */
     @Synchronized
-    fun createSpace(serverInput: String): SyncSpace = SyncGate.withLock {
+    fun createSpace(serverInput: String, scope: SyncScope = SyncScope.BELLNOTE): SyncSpace = SyncGate.withLock {
         if (SyncPrefs.isEnabled(app)) throw SyncFormatException("already-enabled")
         val check = NtfyEndpoint.check(serverInput)
         if (!check.ok) throw SyncFormatException("bad-server")
-        val space = PairCode.newSpace(check.normalized, receiveTopics())
+        val space = PairCode.newSpace(check.normalized, receiveTopics(), scope = scope)
         clearStagingLocked()
         SyncPrefs.clear(app)
         SyncPrefs.saveNewSpace(app, space, SyncIds.newId())
         bootstrapVersions()
+        if (scope == SyncScope.ALL_CALENDAR) {
+            // 范围 all 的第一轮：把符合的本机系统事件初始化纳入（同一套版本表）
+            captureCalendarLocked()
+        }
         refreshSummaryCacheLocked()
-        SyncPrefs.setLastResult(app, "已新建同步空间")
+        SyncPrefs.setLastResult(
+            app, if (scope == SyncScope.ALL_CALENDAR) "已新建同步空间（含系统日历）" else "已新建同步空间"
+        )
         SyncAutoSync.request(app)
         space
     }
@@ -147,13 +159,15 @@ class SyncEngine(context: Context) {
             SyncDb.clear(db)
             SyncDb.clearPending(db)
             SyncDb.clearOrphans(db)
+            SyncDb.clearCalendarMaps(db)
+            SyncDb.clearPendingEvents(db)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
     }
 
-    /** 加入已有同步空间：只导入配对码、写本机配置；同步包靠用户稍后手动导入。 */
+    /** 加入已有同步空间：只导入配对码、写本机配置；同步包靠用户稍后手动导入。范围跟随配对码。 */
     @Synchronized
     fun joinSpace(rawCode: String): SyncSpace = SyncGate.withLock {
         if (SyncPrefs.isEnabled(app)) throw SyncFormatException("already-enabled")
@@ -163,13 +177,19 @@ class SyncEngine(context: Context) {
         SyncPrefs.clear(app)
         SyncPrefs.saveNewSpace(app, space, SyncIds.newId())
         bootstrapVersions()
+        if (space.scope == SyncScope.ALL_CALENDAR) captureCalendarLocked()
         refreshSummaryCacheLocked()
-        SyncPrefs.setLastResult(app, "已加入同步空间")
+        SyncPrefs.setLastResult(
+            app, if (space.scope == SyncScope.ALL_CALENDAR) "已加入同步空间（含系统日历）" else "已加入同步空间"
+        )
         SyncAutoSync.request(app)
         space
     }
 
-    /** 停用：只清同步配置、密钥、版本表、日历待重试/孤儿队列；账本 todos 与系统日历一概不动。 */
+    /**
+     * 停用：只清同步配置、密钥、版本表、日历映射/待重试队列；账本 todos 与系统日历一概不动
+     * （之前收进「同步日程」的镜像事件留在本机日历里，成为普通本地日程）。
+     */
     @Synchronized
     fun disable() = SyncGate.withLock {
         SyncPrefs.clear(app)
@@ -179,6 +199,8 @@ class SyncEngine(context: Context) {
             SyncDb.clear(db)
             SyncDb.clearPending(db)
             SyncDb.clearOrphans(db)
+            SyncDb.clearCalendarMaps(db)
+            SyncDb.clearPendingEvents(db)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -235,9 +257,10 @@ class SyncEngine(context: Context) {
         SyncPrefs.setBootstrapSkipped(app, skipped)
     }
 
-    /** 导出：全部版本 → 规范快照 → 压缩 → AES-256-GCM 加密。 */
+    /** 导出：全部版本 → 规范快照 → 压缩 → AES-256-GCM 加密。导出前先把本机系统日历的新改动捕捉进版本。 */
     fun exportPackage(): ExportResult = SyncGate.withLock {
         val space = SyncPrefs.space(app) ?: throw SyncFormatException("not-enabled")
+        captureCalendarLocked()
         val versions = repo.loadVersions()
         if (versions.size >= SyncLimits.MAX_VERSIONS) throw SyncFormatException("too-many-versions")
         val snapshot = SyncSnapshot.encode(versions)
@@ -258,6 +281,12 @@ class SyncEngine(context: Context) {
         val space = SyncPrefs.space(app) ?: throw SyncFormatException("not-enabled")
         val snapshot = SyncCrypto.decrypt(packageBytes, space.keyBytes())
         val incoming = SyncSnapshot.decode(snapshot)
+        // 范围不匹配：仅 Bellnote 空间里出现系统日历记录 → 直接拒绝（不静默接收、不写本机）
+        if (SyncPrefs.scope(app) == SyncScope.BELLNOTE && incoming.any { it.content.kind == TodoContent.KIND_CALENDAR }) {
+            throw SyncFormatException("scope-mismatch")
+        }
+        // 预览前先捕捉本机系统日历的新改动（只新增本机版本，不改用户数据），保证预览与确认同一口径
+        captureCalendarLocked()
         val localVersions = repo.loadVersions()
         val active = LinkedHashMap<String, TodoContent>()
         for (row in store.all()) {
@@ -267,6 +296,11 @@ class SyncEngine(context: Context) {
                     row.title, row.startMillis, row.durationMinutes, row.note, row.repeat.name, true
                 ).normalized()
             }
+        }
+        // 系统日历记录不在 todos 账本里：当前本机呈现以版本集合的 outcome 为准（冲突时是共同祖先）
+        for (o in SyncLedger(localVersions).outcomes()) {
+            val c = o.content
+            if (c != null && c.isCalendar) active[o.todoId] = c.normalized()
         }
         val plan = ImportPlanner.plan(
             localVersions, active.entries.map { it.key to it.value }, incoming,
@@ -302,22 +336,25 @@ class SyncEngine(context: Context) {
         } finally {
             db.endTransaction()
         }
-        val calendarFailures = processPendingCalendarLocked()
+        val calendarFailures = processPendingCalendarLocked() + reconcileCalendarLocked()
         refreshSummaryCacheLocked()
-        val text = "导入：新增 $added / 修改 $changed / 删除 $deleted / 冲突 ${fresh.plan.diff.conflicts}"
+        // 报告口径用与预览同一份 diff（含系统日历记录；applyLedgerLocked 只落 Bellnote 账本）
+        val reportDiff = fresh.plan.diff
+        val text = "导入：新增 ${reportDiff.added} / 修改 ${reportDiff.changed} / 删除 ${reportDiff.deleted} / 冲突 ${reportDiff.conflicts}"
         SyncPrefs.setLastResult(app, text)
         // 离线导入 / 用户确认后（事务已提交）→ 自动联网一次；在线收回来的包在 syncNow 末尾
         // 统一按“状态是否还要回发”决定，不再从远端落库反过来触发一轮。
         if (requestAutoSync) SyncAutoSync.request(app)
         ApplyReport(
-            diff = ImportDiff(added, changed, deleted, fresh.plan.diff.conflicts, fresh.plan.diff.conflictIds),
+            diff = ImportDiff(reportDiff.added, reportDiff.changed, reportDiff.deleted, reportDiff.conflicts, reportDiff.conflictIds),
             calendarFailures = calendarFailures
         )
     }
 
-    /** 打开 App / 首页时调用的幂等恢复：重算账本 + 重试日历队列（H4）。 */
+    /** 打开 App / 首页时调用的幂等恢复：先捕捉系统日历改动，重算账本 + 重试日历队列（H4）。 */
     fun recoverAll(): MaterializeReport = SyncGate.withLock<MaterializeReport> {
         if (SyncPrefs.space(app) == null) return MaterializeReport(0, 0, 0, 0)
+        captureCalendarLocked()
         val db = repo.database()
         var added = 0
         var changed = 0
@@ -333,7 +370,7 @@ class SyncEngine(context: Context) {
         } finally {
             db.endTransaction()
         }
-        val failures = processPendingCalendarLocked()
+        val failures = processPendingCalendarLocked() + reconcileCalendarLocked()
         refreshSummaryCacheLocked()
         MaterializeReport(added, changed, deleted, failures)
     }
@@ -364,6 +401,7 @@ class SyncEngine(context: Context) {
             db.endTransaction()
         }
         processPendingCalendarLocked()
+        reconcileCalendarLocked()
         refreshSummaryCacheLocked()
         SyncPrefs.setLastResult(app, "已选定冲突版本，并生成覆盖所有旧分支的新版本")
         SyncAutoSync.request(app)
@@ -400,6 +438,18 @@ class SyncEngine(context: Context) {
             SyncPrefs.lastPublishedAt(app)
         )
         val wire = NtfySyncWire(space.server, space.topic)
+        // 范围 all：每次同步触发（自动/手动）先捕捉本机系统日历改动（写成本机版本）再交换；
+        // 同时重试上次没落成功的镜像 / 恢复被本地误改误删的只读镜像。
+        if (SyncPrefs.scope(app) == SyncScope.ALL_CALENDAR) {
+            SyncGate.withLock {
+                try {
+                    captureCalendarLocked()
+                    reconcileCalendarLocked()
+                } catch (e: Exception) {
+                    Log.w(TAG, "同步前捕捉系统日历失败：${e.javaClass.simpleName}")
+                }
+            }
+        }
         val previousCursor = SyncPrefs.lastFetchSeconds(app)
         val fetched: List<SyncRemoteMessage> = try {
             wire.fetchMessages(previousCursor)
@@ -565,6 +615,8 @@ class SyncEngine(context: Context) {
             if (row.syncId.isNotBlank()) activeById.putIfAbsent(row.syncId, row)
         }
         for (o in outcomes) {
+            // 系统日历记录绝不放 TodoStore（对账/收件/编辑页都不该把它当 Bellnote 待办）
+            if (o.heads.firstOrNull()?.content?.isCalendar == true) continue
             val desired = o.content?.normalized()?.takeIf { it.present }
             val activeRow = activeById[o.todoId]
             val current = activeRow?.let { contentOf(it) }
@@ -759,6 +811,445 @@ class SyncEngine(context: Context) {
         return true
     }
 
+    // ---------------- 系统日历（范围 all_calendar）：捕捉本机改动 + 落「同步日程」镜像 ----------------
+
+    private fun startOfTodayLocal(): Long {
+        val c = java.util.Calendar.getInstance()
+        c.set(java.util.Calendar.HOUR_OF_DAY, 0)
+        c.set(java.util.Calendar.MINUTE, 0)
+        c.set(java.util.Calendar.SECOND, 0)
+        c.set(java.util.Calendar.MILLISECOND, 0)
+        return c.timeInMillis
+    }
+
+    private fun outcomeOfLocked(db: SQLiteDatabase, todoId: String): TodoOutcome? {
+        val vs = SyncDb.loadForTodo(db, todoId)
+        if (vs.isEmpty()) return null
+        return SyncLedger(vs).outcome(todoId)
+    }
+
+    /** 在调用方已开启的事务里，为本设备新增一条系统日历版本（同一套版本向量/校验/序号）。 */
+    private fun insertLocalCalendarVersionLocked(db: SQLiteDatabase, todoId: String, content: TodoContent): Boolean {
+        val deviceId = SyncPrefs.deviceId(app)
+        if (!SyncIds.isHexId(deviceId)) return false
+        val existing = SyncDb.loadForTodo(db, todoId)
+        val maxOwn = maxOf(
+            SyncDb.maxDeviceSeq(db, deviceId),
+            existing.maxOfOrNull { it.vector[deviceId] ?: 0L } ?: 0L
+        )
+        var seq = SyncPrefs.allocateSeq(app)
+        while (seq <= maxOwn) seq = SyncPrefs.allocateSeq(app)
+        val version = SyncVersion(todoId, deviceId, seq, VersionMath.extendVector(existing, deviceId, seq), content)
+        if (SyncValidate.version(version) != null) return false
+        SyncDb.insert(db, version)
+        return true
+    }
+
+    /**
+     * 只有「内容真的变了」才写本机版本：冲突未选时跳过（不替人选边）；内容相同不写（不产回声）。
+     */
+    private fun emitCalendarIfChangedLocked(db: SQLiteDatabase, todoId: String, desired: TodoContent): Boolean {
+        val outcome = outcomeOfLocked(db, todoId)
+        if (outcome != null && outcome.conflict) return false
+        val current = outcome?.content
+        if (desired.present) {
+            if (current != null && CalendarScope.sameVisible(current, desired)) return false
+        } else {
+            if (current == null) return false
+        }
+        if (SyncValidate.content(desired) != null) return false
+        return insertLocalCalendarVersionLocked(db, todoId, desired)
+    }
+
+    /**
+     * 范围 all 时：扫描可写系统日历（listCalendars 口径，排除 Bellnote 的「待办」/镜像「同步日程」/
+     * Bellnote 账本管着的事件），把新增 / 改动 / 删除变成本设备的因果版本：
+     *  - 新事件 → 新稳定同步号 + 映射；今天本地零点前已结束的不纳入；
+     *  - 已映射的本机原件：内容变了写新版本；系统里没了写墓碑（不复活）；篡改不了历史；
+     *  - eventId 变了：仅当旧 eventId 已不存在、且 日历+标题+开始+全天+原始重复 完全一致时，按 originKey 认回同一同步号；
+     *  - 「同步日程」里的镜像永不产生版本（只读单向，本地改删被忽略，下次同步恢复）。
+     * 返回本次因超长/不合法跳过的系统事件条数（同步写入 SyncPrefs，界面可见）。
+     */
+    private fun captureCalendarLocked(): Int {
+        if (SyncPrefs.scope(app) != SyncScope.ALL_CALENDAR) return 0
+        if (SyncPrefs.space(app) == null) return 0
+        val deviceId = SyncPrefs.deviceId(app)
+        if (!SyncIds.isHexId(deviceId)) return 0
+        // 没读权限 / 日历列表读不到时什么都不做（绝不能因此把它当成「全被删了」写墓碑）
+        if (!Prefs.hasCalendarReadPermission(app)) return SyncPrefs.skippedSystemEvents(app)
+        val allCalendars = try {
+            calendars.listCalendars()
+        } catch (e: Exception) {
+            emptyList()
+        }
+        if (allCalendars.isEmpty()) return SyncPrefs.skippedSystemEvents(app)
+        val db = repo.database()
+        val maps = SyncDb.loadCalendarMaps(db)
+        val mapByEventId = maps.filter { it.eventId > 0 }.associateBy { it.eventId }
+        val sourceIds = allCalendars.filter {
+            it.accountName != CalendarRepository.ACCOUNT_NAME &&
+                it.accountName != CalendarRepository.LEGACY_ACCOUNT_NAME &&
+                it.accountName != CalendarRepository.SYNC_ACCOUNT_NAME
+        }.map { it.id }.toSet()
+        val todayStart = startOfTodayLocal()
+        val ownEventIds = try {
+            store.activeEventIds()
+        } catch (e: Exception) {
+            emptySet()
+        }
+        // 多取两天：全天事件按 UTC 零点存，东八区会落在本地今天零点之前；真正是否纳入再由纯过滤判定。
+        val candidates = try {
+            calendars.listScopeCandidateEvents(todayStart - 2 * 86_400_000L)
+        } catch (e: Exception) {
+            emptyList()
+        }
+        var skipped = 0
+        var failed = 0
+        val rebound = HashSet<String>()
+        db.beginTransaction()
+        try {
+            val missingRows = ArrayList<CalendarMapRow>()
+
+            // 1) 已映射的本机原件：对照本机日历核对改动 / 删除
+            for (row in maps) {
+                if (!row.ownerLocal) continue
+                val live = try {
+                    calendars.loadExternalEvent(row.eventId)
+                } catch (e: Exception) {
+                    null
+                }
+                val stillThere = live != null && live.calendarId in sourceIds
+                if (!stillThere || live == null) {
+                    missingRows.add(row)
+                    continue
+                }
+                val content = CalendarScope.toContent(live, deviceId)
+                if (content == null) {
+                    skipped++
+                    continue
+                }
+                val key = CalendarScope.originKey(live)
+                if (row.originKey != key || row.calendarId != live.calendarId || row.readOnly != content.readOnly) {
+                    SyncDb.saveCalendarMap(db, row.copy(originKey = key, calendarId = live.calendarId, readOnly = content.readOnly))
+                }
+                if (!CalendarWritePolicy.mayEmitLocalVersion(true, content.readOnly, true)) continue
+                if (!emitCalendarIfChangedLocked(db, row.todoId, content)) {
+                    val o = outcomeOfLocked(db, row.todoId)
+                    if (o != null && o.conflict) {
+                        // 冲突未选：本机后续改动先不写，等去冲突页选完
+                    }
+                }
+            }
+
+            // 2) 新出现的系统事件（或 eventId 变了但 originKey 还能唯一重认的）
+            val missingByOrigin = missingRows.filter { it.originKey.isNotBlank() }.associateBy { it.originKey }
+            for (ev in candidates) {
+                if (ev.eventId in ownEventIds) continue
+                if (ev.eventId in mapByEventId) continue
+                if (!CalendarScope.include(ev, todayStart)) continue
+                val content = CalendarScope.toContent(ev, deviceId)
+                if (content == null) {
+                    skipped++
+                    continue
+                }
+                val key = CalendarScope.originKey(ev)
+                val missing = missingByOrigin[key]
+                if (missing != null && rebound.add(missing.todoId)) {
+                    if (CalendarWritePolicy.mayEmitLocalVersion(true, content.readOnly, true)) {
+                        emitCalendarIfChangedLocked(db, missing.todoId, content)
+                    }
+                    SyncDb.saveCalendarMap(
+                        db,
+                        missing.copy(
+                            eventId = ev.eventId, calendarId = ev.calendarId, originKey = key, readOnly = content.readOnly
+                        )
+                    )
+                    continue
+                }
+                val todoId = SyncIds.newId()
+                SyncDb.saveCalendarMap(
+                    db,
+                    CalendarMapRow(
+                        todoId = todoId, eventId = ev.eventId, calendarId = ev.calendarId, originKey = key,
+                        ownerLocal = true, readOnly = content.readOnly
+                    )
+                )
+                if (!insertLocalCalendarVersionLocked(db, todoId, content)) failed++
+            }
+
+            // 3) 其余找不到的已映射原件 → 墓碑（同一个原件的 tombstone 只写一次：当前已是墓碑时 emit 返回 false）
+            for (row in missingRows) {
+                if (row.todoId in rebound) continue
+                val outcome = outcomeOfLocked(db, row.todoId) ?: continue
+                val current = outcome.content ?: continue
+                if (outcome.conflict) continue
+                if (!emitCalendarIfChangedLocked(db, row.todoId, Tombstone.of(current))) failed++
+            }
+            db.setTransactionSuccessful()
+        } catch (e: Exception) {
+            Log.w(TAG, "捕捉系统日历失败：${e.javaClass.simpleName}")
+            failed++
+        } finally {
+            try {
+                db.endTransaction()
+            } catch (e: Exception) {
+            }
+        }
+        SyncPrefs.setSkippedSystemEvents(app, skipped)
+        if (failed > 0) Log.w(TAG, "系统日历捕捉有 $failed 条没写成（下次触发会重试）")
+        return skipped
+    }
+
+    private fun contentSignature(c: TodoContent): String {
+        val raw = listOf(
+            c.kind, c.title, c.startMillis.toString(), c.durationMinutes.toString(), c.note ?: "",
+            c.repeat, c.present.toString(), c.allDay.toString(), c.location ?: "", c.rrule ?: "",
+            c.durationRaw ?: "", c.readOnly.toString(), c.ownerDevice, c.present.toString()
+        ).joinToString("\u0000")
+        return SyncDigest.sha256Hex(raw.toByteArray(Charsets.UTF_8))
+    }
+
+    /**
+     * 把合并后的系统日历结论落到本机：远端的落「同步日程」镜像，本机原件按可双向/只读边界处理。
+     * 幂等：每次打开/导入/解决冲突/同步都会跑；被用户误改误删的镜像会恢复；失败进 pending 队列下次重试。
+     * 返回本次仍失败的条数。
+     */
+    private fun reconcileCalendarLocked(): Int {
+        if (SyncPrefs.scope(app) != SyncScope.ALL_CALENDAR) return 0
+        if (SyncPrefs.space(app) == null) return 0
+        val deviceId = SyncPrefs.deviceId(app)
+        if (!SyncIds.isHexId(deviceId)) return 0
+        if (!Prefs.hasCalendarPermission(app)) {
+            // 没日历写权限：把有镜像需求的标进 pending（可见提示），下次有权限再重试
+            val db0 = repo.database()
+            val ledger0 = SyncLedger(SyncDb.loadAll(db0))
+            val maps0 = SyncDb.loadCalendarMaps(db0).associateBy { it.todoId }
+            var pending = 0
+            for (o in ledger0.outcomes()) {
+                if (o.heads.none { it.content.isCalendar }) continue
+                val row = maps0[o.todoId]
+                if (row == null || !row.ownerLocal) {
+                    if (o.content != null) {
+                        SyncDb.addPendingEvent(db0, o.todoId)
+                        pending++
+                    }
+                }
+            }
+            return pending
+        }
+        val db = repo.database()
+        val ledger = SyncLedger(SyncDb.loadAll(db))
+        val calendarOutcomes = ledger.outcomes().filter { o -> o.heads.any { it.content.isCalendar } }
+        val maps = SyncDb.loadCalendarMaps(db).associateBy { it.todoId }
+        val boundMirrorEvents = maps.values.filter { !it.ownerLocal && it.eventId > 0 }.map { it.eventId }.toMutableSet()
+        var mirrorCalId = -1L
+        var mirrorCalTried = false
+        fun mirrorCal(): Long {
+            if (!mirrorCalTried) {
+                mirrorCalTried = true
+                mirrorCalId = try {
+                    calendars.ensureSyncCalendarId()
+                } catch (e: Exception) {
+                    -1L
+                }
+            }
+            return mirrorCalId
+        }
+        var failures = 0
+        for (o in calendarOutcomes) {
+            val desired = o.content
+            val row = maps[o.todoId]
+            if (row == null) {
+                if (desired == null) continue
+                val ok = upsertMirrorLocked(db, o.todoId, null, desired, deviceId, boundMirrorEvents, ::mirrorCal)
+                if (!ok) {
+                    SyncDb.addPendingEvent(db, o.todoId)
+                    failures++
+                }
+                continue
+            }
+            if (row.ownerLocal) {
+                val ok = applyCalendarToLocalOriginalLocked(db, row, o, desired)
+                if (!ok) failures++
+                continue
+            }
+            if (desired == null) {
+                val ok = deleteMirrorLocked(db, row)
+                if (ok) {
+                    SyncDb.removePendingEvent(db, o.todoId)
+                } else {
+                    SyncDb.addPendingEvent(db, o.todoId)
+                    failures++
+                }
+            } else {
+                val ok = upsertMirrorLocked(db, o.todoId, row, desired, deviceId, boundMirrorEvents, ::mirrorCal)
+                if (ok) {
+                    SyncDb.removePendingEvent(db, o.todoId)
+                } else {
+                    SyncDb.addPendingEvent(db, o.todoId)
+                    failures++
+                }
+            }
+        }
+        return failures
+    }
+
+    private fun deleteMirrorLocked(db: SQLiteDatabase, row: CalendarMapRow): Boolean {
+        val eventId = row.eventId
+        if (eventId <= 0) return true
+        val live = try {
+            calendars.loadExternalEvent(eventId)
+        } catch (e: Exception) {
+            null
+        }
+        if (live == null) return true
+        val ok = try {
+            calendars.deleteEvent(eventId)
+        } catch (e: Exception) {
+            false
+        }
+        if (ok) return true
+        return try {
+            calendars.loadExternalEvent(eventId) == null
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
+     * 往「同步日程」写/更新镜像：只写本机日历（独立 local account），绝不写用户账号、绝不写参会人/
+     * 组织者、不发邀请。内容已经一致就不写；崩溃遗留的镜像按 exact 标题+开始+全天认回，避免重复。
+     */
+    private fun upsertMirrorLocked(
+        db: SQLiteDatabase,
+        todoId: String,
+        row: CalendarMapRow?,
+        desired: TodoContent,
+        deviceId: String,
+        boundMirrorEvents: MutableSet<Long>,
+        mirrorCal: () -> Long
+    ): Boolean {
+        val calId = mirrorCal()
+        if (calId <= 0) return false
+        val existingId = row?.eventId ?: -1L
+        if (existingId > 0) {
+            val live = try {
+                calendars.loadExternalEvent(existingId)
+            } catch (e: Exception) {
+                null
+            }
+            if (live != null && live.calendarId == calId) {
+                val actual = CalendarScope.toContent(live, deviceId)
+                if (actual != null && CalendarScope.sameMirrorContent(actual, desired)) {
+                    if (row != null) {
+                        SyncDb.saveCalendarMap(
+                            db,
+                            row.copy(calendarId = calId, readOnly = desired.readOnly, appliedHash = contentSignature(desired))
+                        )
+                    }
+                    return true
+                }
+                val updated = try {
+                    calendars.updateSyncEvent(existingId, desired, calId)
+                } catch (e: Exception) {
+                    false
+                }
+                if (updated) {
+                    if (row != null) {
+                        SyncDb.saveCalendarMap(
+                            db,
+                            row.copy(calendarId = calId, readOnly = desired.readOnly, appliedHash = contentSignature(desired))
+                        )
+                    }
+                    return true
+                }
+                // 更新失败：如果事件还在就不盲插（防重复）；真没了再走下面重建
+                val still = try {
+                    calendars.loadExternalEvent(existingId)
+                } catch (e: Exception) {
+                    null
+                }
+                if (still != null) return false
+            }
+        }
+        // 崩溃恢复：镜像日历里已有 exact 匹配且没绑给别的同步号
+        var targetId = -1L
+        try {
+            val found = calendars.findSyncEvent(calId, desired.title, desired.startMillis, desired.allDay)
+            if (found != null && found > 0 && found !in boundMirrorEvents) targetId = found
+        } catch (e: Exception) {
+        }
+        if (targetId < 0) {
+            targetId = try {
+                calendars.insertSyncEvent(desired, calId)
+            } catch (e: Exception) {
+                -1L
+            }
+        }
+        if (targetId <= 0) return false
+        boundMirrorEvents.add(targetId)
+        if (existingId > 0 && existingId != targetId) boundMirrorEvents.remove(existingId)
+        SyncDb.saveCalendarMap(
+            db,
+            CalendarMapRow(
+                todoId = todoId, eventId = targetId, calendarId = calId, originKey = row?.originKey ?: "",
+                ownerLocal = false, readOnly = desired.readOnly, appliedHash = contentSignature(desired)
+            )
+        )
+        return true
+    }
+
+    /**
+     * 本机原件的远端结果处理：
+     *  - 可双向（无参会人）：远端合并结果写回本机原件；墓碑则删本机原件。
+     *  - 只读（含参会人）：绝不把远端内容写回原账号原件，也绝不因远端/合并结论删原件。
+     *  - 本机原件已经没了：不往用户账号里重建（删除就是删除，由捕捉写墓碑）。
+     */
+    private fun applyCalendarToLocalOriginalLocked(
+        db: SQLiteDatabase,
+        row: CalendarMapRow,
+        outcome: TodoOutcome,
+        desired: TodoContent?
+    ): Boolean {
+        val live = try {
+            calendars.loadExternalEvent(row.eventId)
+        } catch (e: Exception) {
+            null
+        }
+        if (desired != null) {
+            if (desired.readOnly) return true
+            if (live == null) return true
+            // 原件现在带参会人了（本机后来加的）：远端结果一律不写回
+            if (live.hasAttendees) return true
+            val actual = CalendarScope.toContent(live, SyncPrefs.deviceId(app))
+            if (actual != null && CalendarScope.sameVisible(actual, desired)) return true
+            val ok = try {
+                calendars.updateExternalEvent(row.eventId, desired)
+            } catch (e: Exception) {
+                false
+            }
+            if (ok) {
+                SyncDb.saveCalendarMap(db, row.copy(appliedHash = contentSignature(desired)))
+            }
+            return ok
+        }
+        // 墓碑
+        val anyReadOnly = row.readOnly || outcome.heads.any { it.content.readOnly }
+        if (anyReadOnly) return true
+        if (live == null) return true
+        val ok = try {
+            calendars.deleteEvent(row.eventId)
+        } catch (e: Exception) {
+            false
+        }
+        if (ok) return true
+        return try {
+            calendars.loadExternalEvent(row.eventId) == null
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     // ---------------- 小工具 ----------------
 
     private fun contentOf(row: LocalTodo): TodoContent =
@@ -789,13 +1280,20 @@ class SyncEngine(context: Context) {
         fun summaryText(context: Context): String {
             val space = SyncPrefs.space(context)
             if (space == null) {
-                return "未开启（默认关闭）。只同步 Bellnote 自己的待办账本；不会同步日历账号、设置、AI Key、ntfy 收件设置和日志。"
+                return "未开启（默认关闭）。只同步 Bellnote 自己的待办账本；开启时可选「仅 Bellnote」或「系统日历全部待办」（可写日历、今天起未结束；含参会人的只读副本不回写）。不同步日历账号、设置、AI Key、ntfy 收件设置和日志。"
             }
             val conflicts = SyncPrefs.cachedConflictCount(context)
             val skipped = SyncPrefs.bootstrapSkipped(context)
-            val lines = StringBuilder("已开启 · 联网同步（端到端加密，经 ntfy 专用主题中转）")
+            val scope = SyncPrefs.scope(context)
+            val lines = StringBuilder("已开启 · ")
+            lines.append(if (scope == SyncScope.ALL_CALENDAR) "系统日历全部待办 + Bellnote 账本" else "仅 Bellnote 账本")
+            lines.append(" · 联网同步（端到端加密，经 ntfy 专用主题中转）")
+            lines.append("\n范围：").append(scope.label)
+                .append("（改范围须先停用，再重新新建/加入）")
             if (conflicts > 0) lines.append("\n冲突待处理 $conflicts 条，点开去选")
             if (skipped > 0) lines.append("\n有 $skipped 条旧待办数据不合法，没纳入同步（点开看处理办法）")
+            val skippedSys = SyncPrefs.skippedSystemEvents(context)
+            if (skippedSys > 0) lines.append("\n有 $skippedSys 条系统日程超长/不合法，这次跳过了")
             return lines.toString()
         }
 
@@ -809,7 +1307,11 @@ class SyncEngine(context: Context) {
             "too-large", "too-many-versions" ->
                 "同步包太大了（超过大小/版本数上限）。可以停用同步后重新新建空间来清掉旧版本历史；本机待办不会丢"
             "too-large-network" ->
-                "同步包太大（联网上限 64KB），请用离线同步包；本机待办不会丢"
+                "同步包太大（联网上限 64KB），请用离线同步包；本机数据不会丢"
+            "scope-mismatch" ->
+                "这个空间是「仅 Bellnote」范围，包里却带了系统日历记录，已拒绝（没有改动本机数据）"
+            "bad-kind", "bad-owner", "bad-location", "bad-rrule", "bad-duration-raw", "bad-scope" ->
+                "同步包里的记录类型/系统日程字段不合法，已拒绝（没有改动本机数据）"
             "corrupt-compressed" -> "同步包内容坏了（解压失败）"
             "trailing-bytes", "bad-order" -> "同步包数据乱序或有重复，已拒绝"
             "bad-title", "bad-start", "bad-duration", "bad-note", "bad-repeat", "bad-tombstone",

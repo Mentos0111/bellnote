@@ -599,7 +599,7 @@ class SettingsActivity : AppCompatActivity() {
         line.text = try {
             com.bellnote.sync.SyncEngine.summaryText(this)
         } catch (e: Exception) {
-            "未开启（默认关闭）。只同步 Bellnote 自己的待办账本。"
+            "未开启（默认关闭）。可选仅 Bellnote 或系统日历全部待办（可写日历、今天起未结束）。"
         }
     }
 

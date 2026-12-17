@@ -406,6 +406,23 @@ object CalendarScope {
 
     /** 两次扫描内容比较用：忽略归属设备（避免远程应用后本地扫描又回写回声版本）。 */
     fun sameVisible(a: TodoContent, b: TodoContent): Boolean = a.sameSyncedFields(b) && a.present == b.present
+
+    /**
+     * 本机映射的稳定「原件指纹」：本机 eventId 变了（系统重建事件）时，用 日历 + 标题 + 开始 + 全天 + 原始重复
+     * 重新认回同一个同步号。只在 oldEventId 已经不存在时才用，不做模糊匹配。
+     */
+    fun originKey(event: ExternalCalendarEvent): String {
+        val raw = listOf(
+            event.calendarId.toString(), event.startMillis.toString(), if (event.allDay) "1" else "0",
+            event.title.trim(), event.rrule?.trim().orEmpty(), event.endMillis?.toString() ?: ""
+        ).joinToString("\u0000")
+        return SyncDigest.sha256Hex(raw.toByteArray(Charsets.UTF_8))
+    }
+
+    /** 「同步日程」镜像读回来与版本内容比较：镜像不带参会人/归属，只比用户可见字段。 */
+    fun sameMirrorContent(actual: TodoContent, desired: TodoContent): Boolean =
+        actual.copy(ownerDevice = "", readOnly = false).normalized() ==
+            desired.copy(ownerDevice = "", readOnly = false).normalized()
 }
 
 /**

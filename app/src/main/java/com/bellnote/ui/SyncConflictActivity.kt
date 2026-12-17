@@ -13,6 +13,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.bellnote.R
 import com.bellnote.data.RepeatRule
+import com.bellnote.sync.CalendarText
 import com.bellnote.sync.SyncEngine
 import com.bellnote.sync.SyncOps
 import com.bellnote.sync.SyncVersion
@@ -69,7 +70,7 @@ class SyncConflictActivity : AppCompatActivity() {
         val sorted = conflicts.sortedWith(compareBy({ earliestStart(it) }, { it.todoId }))
         for (outcome in sorted) {
             val head = TextView(this).apply {
-                text = "同一条待办 · ${outcome.heads.size} 个并发版本，请选一个"
+                text = "同一条待办 / 日程 · ${outcome.heads.size} 个并发版本，请选一个"
                 setTextColor(colorOf(R.attr.bnTextPrimary))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                 setTypeface(typeface, Typeface.BOLD)
@@ -122,9 +123,31 @@ class SyncConflictActivity : AppCompatActivity() {
     private fun describe(version: SyncVersion): String {
         val c = version.content
         if (!c.present) {
-            return if (c.title.isNotBlank()) "删除（原：${c.title}）" else "删除（这个版本表示删掉这条待办）"
+            return if (c.title.isNotBlank()) {
+                "删除（原：${c.title}）" + if (c.isCalendar) "\n类型：系统日程" else ""
+            } else "删除（这个版本表示删掉这条记录）"
         }
         val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
+        if (c.isCalendar) {
+            val fmtDay = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).apply {
+                timeZone = java.util.TimeZone.getTimeZone("UTC")
+            }
+            return buildString {
+                append("类型：系统日程")
+                if (c.readOnly) append(" · 只读副本（原日程含参会人；不回写原账号、不发邀请）")
+                append('\n')
+                append("标题：").append(c.title).append('\n')
+                if (c.allDay) {
+                    append("日期：").append(fmtDay.format(Date(c.startMillis))).append(" 全天\n")
+                } else {
+                    append("开始时间：").append(fmt.format(Date(c.startMillis))).append('\n')
+                }
+                append("时长：").append(durationLabel(c.durationMinutes)).append('\n')
+                append("地点：").append(c.location?.takeIf { it.isNotBlank() } ?: "（无）").append('\n')
+                append("备注：").append(c.note?.takeIf { it.isNotBlank() } ?: "（无）").append('\n')
+                append("重复：").append(CalendarText.repeatLabel(c.rrule.orEmpty().ifBlank { null }))
+            }
+        }
         return buildString {
             append("标题：").append(c.title).append('\n')
             append("开始时间：").append(fmt.format(Date(c.startMillis))).append('\n')
@@ -132,6 +155,13 @@ class SyncConflictActivity : AppCompatActivity() {
             append("备注：").append(c.note?.takeIf { it.isNotBlank() } ?: "（无）").append('\n')
             append("重复：").append(repeatLabel(c.repeat))
         }
+    }
+
+    private fun durationLabel(minutes: Int): String = when {
+        minutes >= 1440 && minutes % 1440 == 0 -> "${minutes / 1440} 天"
+        minutes >= 1440 -> "${minutes / 1440} 天 ${(minutes % 1440) / 60} 小时"
+        minutes >= 60 -> if (minutes % 60 == 0) "${minutes / 60} 小时" else "${minutes / 60} 小时 ${minutes % 60} 分钟"
+        else -> "$minutes 分钟"
     }
 
     private fun repeatLabel(raw: String): String =

@@ -11,6 +11,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.RadioButton
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -21,6 +22,7 @@ import com.bellnote.sync.SyncEngine
 import com.bellnote.sync.SyncFormatException
 import com.bellnote.sync.SyncLimits
 import com.bellnote.sync.SyncOps
+import com.bellnote.sync.SyncScope
 import com.bellnote.util.NtfyEndpoint
 import com.bellnote.util.ThemeManager
 import com.bellnote.util.enableHomeUp
@@ -127,6 +129,17 @@ class SyncActivity : AppCompatActivity() {
         findViewById<View>(R.id.groupDisabled).visibility = if (st.enabled) View.GONE else View.VISIBLE
         findViewById<View>(R.id.groupEnabled).visibility = if (st.enabled) View.VISIBLE else View.GONE
         if (!st.enabled) return
+        findViewById<TextView>(R.id.tvSyncScope).text = when (st.scope) {
+            SyncScope.ALL_CALENDAR ->
+                "同步范围：系统日历全部待办\n" +
+                    "扫可写日历里「今天本地零点起还没结束」的日程（含全天、跨天、重复系列整条、地点、备注、原始重复规则）；" +
+                    "不含只读节假日/生日订阅和多年以前已结束的历史。含参会人的账号日程只读单向：只收进本机独立日历「同步日程」的副本，" +
+                    "不传参会人/组织者、不发邀请、绝不回写原账号；无参会人的才双向、并发冲突两份都留到冲突页选。\n" +
+                    "改范围须先停用，再重新新建/加入。"
+            SyncScope.BELLNOTE ->
+                "同步范围：仅 Bellnote（只同步 Bellnote 自己的待办账本，行为同以前）。\n" +
+                    "要改成「系统日历全部待办」须先停用，再重新新建/加入。"
+        }
         findViewById<TextView>(R.id.tvSyncState).text = buildString {
             append("联网同步已开启 · 端到端加密，经 ntfy 专用主题中转")
             append("\n空间号：").append(st.spaceId.take(8)).append("…")
@@ -180,6 +193,18 @@ class SyncActivity : AppCompatActivity() {
             warnings.add(
                 "有 ${st.pendingCalendar} 条待办的日历还没写成功（可能没日历权限或被系统拒绝）。" +
                     "账本已保存，打开 App / 对账时会自动重试。"
+            )
+        }
+        if (st.skippedSystemEvents > 0) {
+            warnings.add(
+                "有 ${st.skippedSystemEvents} 条系统日程因为标题/备注/地点/重复规则超长或格式不合法，这次跳过了（原样留在本机日历，没有截断也没有上传）。" +
+                    "去日历里改短或删掉不需要的日程后，下次同步会重新检查。"
+            )
+        }
+        if (st.pendingSystemEvents > 0) {
+            warnings.add(
+                "有 ${st.pendingSystemEvents} 条系统日程还没写进本机「同步日程」日历（可能没日历权限或被系统拒绝）。" +
+                    "版本还在，打开 App / 下次同步会自动重试。"
             )
         }
         if (st.versionCount >= 45_000) {
@@ -237,10 +262,15 @@ class SyncActivity : AppCompatActivity() {
                 .setMessage(check.reason ?: "请检查服务器地址").setPositiveButton("知道了", null).show()
             return
         }
+        val scope = if (findViewById<RadioButton>(R.id.rbScopeCalendar).isChecked) {
+            SyncScope.ALL_CALENDAR
+        } else {
+            SyncScope.BELLNOTE
+        }
         busy = true
         SyncOps.run {
             try {
-                engine.createSpace(check.normalized)
+                engine.createSpace(check.normalized, scope)
                 runOnUiThread {
                     busy = false
                     if (isFinishing || isDestroyed) return@runOnUiThread
@@ -264,10 +294,12 @@ class SyncActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("已新建同步空间")
             .setMessage(
-                "配对码已经生成在本页——它就是钥匙，只当面给信任的设备，不要发群里。\n\n" +
+                "同步范围：${status?.scope?.label ?: SyncScope.BELLNOTE.label}（配对码里带着范围，加入的设备会跟着用；要改范围须先停用再新建/加入）。\n\n" +
+                    "配对码已经生成在本页——它就是钥匙，只当面给信任的设备，不要发群里。\n\n" +
                     "下一步：另一台设备粘贴配对码「加入同步空间」。两台都开着 App 时会经 ntfy 自动加密同步，" +
                     "也可以点「立即同步」。没网时仍可点「导出同步包」，用系统文件管理器或分享面板传给另一台，" +
-                    "对方加入后再导入这个包。"
+                    "对方加入后再导入这个包。\n\n" +
+                    "选了「系统日历全部待办」的话：本机可写日历里今天起未结束的日程会开始纳入；如果还没给日历权限，先回首页授权。"
             )
             .setPositiveButton("复制配对码") { _, _ -> copyCode() }
             .setNegativeButton("知道了", null)
@@ -282,9 +314,11 @@ class SyncActivity : AppCompatActivity() {
             minLines = 3
         }
         val hint = TextView(this).apply {
-            text = "加入会开启同一个同步空间（本机待办和日历先不动）。" +
-                "之后打开 App / 保存后会自动经 ntfy 加密同步，也可点「立即同步」；没网时导入对方导出的同步包也能传。" +
-                "本机已有的「同标题 + 同开始时间」待办会按同一件事合并。\n\n" +
+            text = "加入会开启同一个同步空间。同步范围自动跟随对方的配对码：旧码 = 仅 Bellnote；带范围的码会显示在同步页顶部，" +
+                "加入后不能直接改（要换先停用再重新加入）。\n\n" +
+                "加入不会动你现有的系统日历原件；之后打开 App / 保存后会自动经 ntfy 加密同步，也可点「立即同步」；" +
+                "没网时导入对方导出的同步包也能传。本机已有的「同标题 + 同开始时间」同类型记录会按同一件事合并。" +
+                "若对方范围含系统日历：收到的是独立本机日历「同步日程」里的副本（含参会人的只读单向、不回写原账号、不发邀请）。\n\n" +
                 "配对码就是钥匙：只当面给信任的设备，不要发群里。"
             textSize = 12f
             setPadding(0, 0, 0, dp(8))
@@ -506,8 +540,9 @@ class SyncActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("停用跨设备同步？")
             .setMessage(
-                "本机待办和日历不会动。\n" +
-                    "会清掉这台手机上的同步配置、钥匙、同步版本和冲突暂存；以后要同步得新建同步空间或重新加入。"
+                "本机待办和日历不会动；之前收进「同步日程」日历的副本会留下，成为本机普通日程。\n" +
+                    "会清掉这台手机上的同步配置、钥匙、同步版本、日历映射和冲突暂存；以后要同步得新建同步空间或重新加入。" +
+                    "要换同步范围也是先停用，再重新新建/加入。"
             )
             .setPositiveButton("停用") { _, _ ->
                 if (busy) return@setPositiveButton

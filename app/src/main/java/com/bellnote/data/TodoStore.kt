@@ -41,7 +41,7 @@ data class LocalTodo(
 }
 
 private const val DB_NAME = "bellnote_todos.db"
-private const val DB_VERSION = 3
+private const val DB_VERSION = 4
 private const val TABLE = "todos"
 
 private const val COL_ID = "id"
@@ -740,6 +740,10 @@ class TodoStore(context: Context) {
             }
             if (oldVersion < 3) {
                 // v3：日历待重试队列 + 复活孤儿事件队列（H4 / M3），只加表不动已有数据。
+                SyncSchema.apply(db)
+            }
+            if (oldVersion < 4) {
+                // v4：同步范围可选——sync_versions 只加列（默认 bellnote）、新日历映射/待重试表。只加不删。
                 SyncSchema.apply(db)
             }
         }

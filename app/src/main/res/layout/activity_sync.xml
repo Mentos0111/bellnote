@@ -18,7 +18,7 @@
             android:id="@+id/tvSyncIntro"
             style="@style/HintText"
             android:layout_marginTop="6dp"
-            android:text="默认关闭。开启后只同步 Bellnote 自己的待办账本：标题、开始时间、时长、备注、重复规则、是否删除。不同步本机 eventId、日历账号、设置、AI Key、ntfy 收件设置和日志。" />
+            android:text="默认关闭。可选两种同步范围：① 仅 Bellnote（默认）：只同步 Bellnote 自己的待办账本（标题、开始时间、时长、备注、重复规则、是否删除）；② 系统日历全部待办：另外同步可写日历里今天起未结束的日程（含其他 App 建的全天、重复、带地点/备注的日程）。不同步本机 eventId、日历账号、设置、AI Key、ntfy 收件设置和日志。" />
 
         <!-- 未开启 -->
         <LinearLayout
@@ -26,6 +26,35 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical">
+
+            <TextView
+                style="@style/SectionLabel"
+                android:text="同步范围（新建时选；加入时跟随对方配对码）" />
+
+            <RadioGroup
+                android:id="@+id/rgScope"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+                <RadioButton
+                    android:id="@+id/rbScopeBellnote"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:checked="true"
+                    android:text="仅 Bellnote（默认）" />
+
+                <RadioButton
+                    android:id="@+id/rbScopeCalendar"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="系统日历全部待办" />
+            </RadioGroup>
+
+            <TextView
+                android:id="@+id/tvScopeExplain"
+                style="@style/HintText"
+                android:text="仅 Bellnote：只带 Bellnote 自己记的待办，行为和以前完全一样。\n系统日历全部待办：只扫可写的系统日历里「今天本地零点起还没结束」的日程（含全天、跨天、重复系列整条、地点、备注、原始重复规则；不含只读的节假日/生日订阅，也不含多年以前已结束的历史）。含参会人的账号日程只作只读单向复制：另一台只收到独立本机日历「同步日程」里的只读副本，参会人和组织者不外传、不发邀请，也绝不回写原账号；无参会人的日程才可双向，并发改动两份都留、到冲突页选。会加密上传更多日程（联网同步包上限 64KB，太大时请用离线同步包）。启用后不能直接改范围：要先停用，再重新新建/加入。" />
 
             <TextView
                 style="@style/FormLabel"
@@ -67,6 +96,11 @@
             <TextView
                 style="@style/SectionLabel"
                 android:text="同步状态" />
+
+            <TextView
+                android:id="@+id/tvSyncScope"
+                style="@style/HintText"
+                android:layout_marginTop="4dp" />
 
             <TextView
                 android:id="@+id/tvSyncState"
@@ -172,12 +206,12 @@
             <TextView
                 style="@style/HintText"
                 android:layout_marginTop="4dp"
-                android:text="停用只清这台手机上的同步配置、钥匙、同步版本与冲突暂存；本机待办和日历不动。" />
+                android:text="停用只清这台手机上的同步配置、钥匙、同步版本、日历映射与冲突暂存；本机待办和日历不动（之前收进「同步日程」日历的副本会留成本机普通日程）。要换同步范围，先停用再重新新建/加入。" />
         </LinearLayout>
 
         <TextView
             style="@style/HintText"
             android:layout_marginTop="16dp"
-            android:text="隐私：默认关闭。开启后只在你打开 App / 保存后自动触发或点「立即同步」时，把端到端加密的账本快照经你选的 ntfy 服务器短期中转（服务器只看到随机主题和密文，看不到标题、备注和钥匙）；它不是云端长期备份，设备都离线或清掉数据时无法找回。不会自动同步设置、AI Key、外部日历。离线同步包照旧可用。" />
+            android:text="隐私：默认关闭。开启后只在你打开 App / 保存后自动触发或点「立即同步」时，把端到端加密的同步快照经你选的 ntfy 服务器短期中转（服务器只看到随机主题和密文，看不到标题、备注、地点和钥匙）；它不是云端长期备份，设备都离线或清掉数据时无法找回。范围选「系统日历全部待办」时只上传可写日历里今天起未结束的日程（标题、时间、全天、地点、备注、原始重复规则）；参会人、组织者、邀请、通知、颜色、附件、时区细节和账号信息不传、不同步。收到的系统日程只写本机独立日历「同步日程」，不写进任何邮箱/Google 账号。不会自动同步设置或 AI Key。离线同步包照旧可用。" />
     </LinearLayout>
 </ScrollView>
