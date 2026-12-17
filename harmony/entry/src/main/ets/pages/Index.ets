@@ -2,6 +2,8 @@ import { applySystemBars, T } from '../theme/Theme';
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { http } from '@kit.NetworkKit';
+import { camera, cameraPicker } from '@kit.CameraKit';
+import { fileIo as fs, fileUri } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { ensureCalendarAccess, loadCalendarTodos } from '../data/CalendarStore';
 import {
@@ -121,6 +123,9 @@ struct Index {
   @State gateReady: boolean = false;
   @State onboarded: boolean = false;
   private privacyGateMode: boolean = false;
+  /** 抽屉「拍照识别」拍完后传给 RecognizePage 的图片 URI 与自动识别标记（对齐 Android ImportActivity auto=true）。 */
+  private recognizeInitialUri: string = '';
+  private recognizeAuto: boolean = false;
   private privacyReturnScreen: string = 'settings';
   /** 「诊断与反馈」从设置还是从「关于 Bellnote」进的：返回回原页。 */
   private feedbackReturnScreen: string = 'settings';
@@ -970,6 +975,40 @@ struct Index {
     this.toast('该功能暂未适配');
   }
 
+  /**
+   * 抽屉「拍照识别」：对齐 Android MainActivity.takePhoto/takePicture —— 系统相机拍完直接进识别页并自动识别。
+   * 用 CameraKit 的官方相机选择器 cameraPicker.pick（不需要 CAMERA 权限，拍照/确认/取消都在系统界面）。
+   */
+  private async takePhotoFromHome(): Promise<void> {
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const dir = ctx.cacheDir + '/photos';
+      try {
+        fs.mkdirSync(dir, true);
+      } catch (e2) {
+        // 目录已存在
+      }
+      const path = dir + '/photo-' + Date.now().toString() + '.jpg';
+      const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE);
+      fs.closeSync(file);
+      const profile: cameraPicker.PickerProfile = {
+        cameraPosition: camera.CameraPosition.CAMERA_POSITION_BACK,
+        saveUri: fileUri.getUriFromPath(path)
+      };
+      const result = await cameraPicker.pick(ctx, [cameraPicker.PickerMediaType.PHOTO], profile);
+      if (result.resultCode === 0 && result.resultUri !== undefined && result.resultUri.length > 0) {
+        this.recognizeInitialUri = result.resultUri;
+        this.recognizeAuto = true;
+        this.screen = 'recognize';
+        this.stashUi();
+      }
+    } catch (e) {
+      const err = e as Error;
+      const msg = err.message !== undefined && err.message.length > 0 ? err.message : '未知错误';
+      this.toast('打不开相机：' + msg);
+    }
+  }
+
   private handleNav(key: string): void {
     this.drawerOpen = false;
     uiState.drawerOpen = false;
@@ -1010,8 +1049,7 @@ struct Index {
       return;
     }
     if (key === 'camera') {
-      this.screen = 'recognize';
-      this.stashUi();
+      this.takePhotoFromHome();
       return;
     }
     if (key === 'voice') {
@@ -1357,6 +1395,8 @@ struct Index {
       .border({ width: 1, color: T.cardStroke })
       .margin({ left: 8 })
       .onClick(() => {
+        this.recognizeInitialUri = '';
+        this.recognizeAuto = false;
         this.screen = 'recognize';
         this.stashUi();
       })
@@ -2184,6 +2224,8 @@ struct Index {
         })
       } else if (this.screen === 'recognize') {
         RecognizePage({
+          initialUri: this.recognizeInitialUri,
+          autoRecognize: this.recognizeAuto,
           onBack: () => {
             this.screen = 'home';
             this.stashUi();

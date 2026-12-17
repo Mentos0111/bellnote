@@ -24,11 +24,27 @@ export struct RecognizePage {
   @State status: string = '';
   @State busy: boolean = false;
   @State ocrText: string = '';
+  /** 抽屉「拍照识别」从系统相机返回后带进来的图片（对齐 ImportActivity 的 incoming intent + auto=true）。 */
+  initialUri: string = '';
+  autoRecognize: boolean = false;
   onBack: () => void = () => {
   };
   onRecognized: (spec: AiTodoSpec) => void = () => {
   };
   private scroll: Scroller = new Scroller();
+
+  aboutToAppear(): void {
+    if (this.initialUri.length > 0) {
+      this.imageUri = this.initialUri;
+      this.ocrText = '';
+      this.status = '已选好截图，会自动开始识别；也可以点下面的按钮';
+      if (this.autoRecognize) {
+        setTimeout(() => {
+          this.recognize();
+        }, 320);
+      }
+    }
+  }
 
   private toast(message: string): void {
     try {
