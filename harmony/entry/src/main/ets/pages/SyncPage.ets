@@ -12,6 +12,7 @@ import {
   ApplyReport, ExportResult, ImportInspection, NetSyncResult, SyncEngine, SyncStatus, describeNetError,
   syncUserMessage
 } from '../sync/SyncEngine';
+import { CalendarScopeProbeResult, probeCalendarScope, probeSummaryText } from '../sync/CalendarScopeProbe';
 import { MAX_PACKAGE_BYTES, NTFY_DEFAULT, SyncFormatException, checkEndpoint } from '../sync/SyncModels';
 import { SCOPE_ALL_CALENDAR, SCOPE_BELLNOTE } from '../sync/SyncCodec';
 
@@ -164,8 +165,9 @@ export struct SyncPage {
       return;
     }
     if (this.scopeIndex === 1) {
-      // 本版未实现「系统日历全部待办」：明确提示，不假装新建成功
-      this.toast(syncUserMessage('calendar-unsupported'));
+      // 本版未实现「系统日历全部待办」：先真机探明 Calendar Kit 能看到哪些日历，再用实测结果如实说明平台限制，
+      // 不假装新建成功（原文案「这一版还没适配」保留）。
+      this.showScopeUnavailable();
       return;
     }
     const input = this.serverText.trim().length === 0 ? NTFY_DEFAULT : this.serverText;
@@ -188,6 +190,28 @@ export struct SyncPage {
     }).catch((e: Object) => {
       this.busy = false;
       this.toast('新建失败：' + this.describeError(e));
+    });
+  }
+
+  /** 点「系统日历全部待办」+「新建同步空间」：跑一次平台能力探针（只读日历列表+试建后删除），弹窗说明限制。 */
+  private async showScopeUnavailable(): Promise<void> {
+    const ctx = getContext(this) as common.UIAbilityContext;
+    let detail = '';
+    try {
+      const r: CalendarScopeProbeResult = await probeCalendarScope(ctx);
+      detail = probeSummaryText(r);
+    } catch (e) {
+      detail = '平台能力探针没跑成（内部错误）。';
+    }
+    AlertDialog.show({
+      title: '「系统日历全部待办」暂不可用',
+      message: '这一版还没适配。\n鸿蒙 Calendar Kit 的 getAllCalendars 只返回本应用自己创建/默认的日历，' +
+        '读不到其它应用或系统账号的日历，拿不到 Android「可写日历里今天起未结束的日程」这种数据来源。\n' + detail,
+      confirm: {
+        value: '知道了',
+        action: () => {
+        }
+      }
     });
   }
 
@@ -811,6 +835,15 @@ export struct SyncPage {
         this.radioRow('系统日历全部待办', 1)
       }
       .width('100%')
+
+      if (this.scopeIndex === 1) {
+        Text('当前平台限制：「系统日历全部待办」这一版还没适配——鸿蒙 Calendar Kit 只能读到本应用自己创建/默认的日历，读不到其它应用或系统账号的日历。点「新建同步空间」可查看本机实测到的日历数。')
+          .width('100%')
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor(DANGER)
+          .margin({ top: 6 })
+      }
 
       this.hint(SCOPE_EXPLAIN, 4)
       this.formLabel(SERVER_LABEL, 8)

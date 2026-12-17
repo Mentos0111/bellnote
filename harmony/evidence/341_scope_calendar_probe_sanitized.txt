@@ -1,0 +1,29 @@
+「系统日历全部待办」范围 · 平台能力探明与如实标注（round 19，2026-12-17 20:15–20:18，MatePad 11.5 / API26，脱敏文本）
+
+【官方 SDK 文档（S:\command-line-tools\sdk\default\openharmony\ets\api\@ohos.calendarManager.d.ts）】
+- getAllCalendars(): Promise<Calendar[]> —— 注释原文「Obtains the created and default Calendar objects of the current application.」
+  权限：READ_CALENDAR（普通应用可申请）；READ_WHOLE_CALENDAR 是 API 21+ 的整机日历权限（系统级，未在 module.json5 申请，普通应用也拿不到）。
+- createCalendar(calendarAccount: CalendarAccount): Promise<Calendar> —— 权限 WRITE_CALENDAR（已授）。
+- CalendarAccount { name, type: CalendarType, displayName? }，CalendarType.LOCAL = 'local'。
+=> 官方能力只保证「本应用自己创建/默认的日历」，没有读其它应用/系统账号日历的普通权限 API。
+
+【真机探针（新增 sync/CalendarScopeProbe.ets：只做 getAllCalendars → 试建本应用第二本本地日历 → 再 getAllCalendars → deleteCalendar；不读写任何事件）】
+- 首次：getAllCalendars 读到 1 本日历（phone/local/Phone）。
+- 试建本应用第二本本地日历「同步日程」（account name bellnote-sync-probe@local, type local, displayName 同步日程）成功；
+  建后 getAllCalendars 读到 2 本；探测后 deleteCalendar 成功。
+- 再点一次探针（验证清理）：又读到 1 本日历 → 删干净了。
+- evidence：338_scope_calendar_selected_platform_hint.jpeg（选中「系统日历全部待办」时红色平台限制提示）；
+  339_scope_calendar_probe_dialog.jpeg（点「新建同步空间」弹出「「系统日历全部待办」暂不可用」+
+  「这一版还没适配。…这次 getAllCalendars 读到 1 本日历（phone/local/Phone）。试建本应用第二本本地日历「同步日程」成功，建后 getAllCalendars 读到 2 本；探测后已删除。」）；
+  340_scope_probe_final_clean_home.jpeg（弹窗关掉→返回→首页干净）。
+- 设备终态：bellnote_sync 只剩 cached_conflicts=0（仍未开启同步）、todo_ledger=[]、首页「暂无待办」；探测日历已删。
+
+【结论（如实）】
+- 鸿蒙普通应用读不到「其它应用或系统账号的可写日历」，Android 3.22.0 的「系统日历全部待办」范围
+  （可写日历里今天本地零点起还没结束的日程、含全天/重复/地点/备注、含参会人只读单向、独立「同步日程」镜像日历）
+  在鸿蒙**未实现**（不是没做代码，而是官方普通权限 API 拿不到数据源；不伪造结果）。
+- 能做的已验证：createCalendar 建本应用第二本本地日历成功（可作将来「同步日程」镜像的落点），探针用完已删。
+- 保留：范围单选「系统日历全部待办」原样（点新建 → 弹窗说明平台限制+实测数字，不再用含糊 toast）；
+  选它时在范围说明上方显示红色平台限制提示；解码到 all_calendar 的 v2 配对码加入时仍报 calendar-unsupported。
+- 未实现：CalendarScope 的 capture/reconcile（今天起未结束筛选、重复系列判断、只读/节假日订阅排除、含参会人只读单向、
+  「同步日程」镜像日历、墓碑/冲突的日历语义）、v2 快照的日历字段采集与写回、v2 配对码编码（encode 仍只发 v1 Bellnote）。

@@ -409,3 +409,11 @@
 - **未真机验**：App 从后台恢复（onPageShow 已接，只验了杀进程重启组合）；自动同步失败静默（未造断网）；自动同步与本地写并发排队（依赖 SYNC_GATE）；多请求防抖合并（逻辑走查）。**未做**：冲突页/日历范围等前轮以外项未动。
 
 - **自动同步（round 18，16ec6d3）独立审查结论：无阻塞**。SyncAuto 1500ms 防抖/单飞+rerun/失败静默、SyncEngine 注册 runner、触发点（启动/onPageShow/leaveSettings/TodoOps 公开写成功/recoverPending recovered/页面新建·加入·导入·选冲突/对账 repair 有 done）；核对不回声不循环、无 self-deadlock、停用竞态安全。非阻塞：少量触发缺口（runReconcile 首次基线导入、repair done==0 有 pending、resolve apply-partial）、runReconcile 未整轮持 gate（timer 可窄并发）、自动失败无退避重试、停用后仍挂 timer 空跑。未真机：后台恢复 onPageShow、失败静默、并发排队、防抖合并、真双机。
+
+### Round 19：「系统日历全部待办」范围——平台能力探明（**平台限制，未实现**，2026-12-17 20:15–20:18，evidence 338–341）
+
+- **SDK 事实**（`@ohos.calendarManager.d.ts`）：`getAllCalendars()` 注释原文 “Obtains the created and default Calendar objects of the current application.”（READ_CALENDAR 普通权限）；`READ_WHOLE_CALENDAR` 是 API21+ 的整机日历权限、未申请且普通应用拿不到；`createCalendar(CalendarAccount{name,type:LOCAL,displayName})` 在 WRITE_CALENDAR（已授）下可用。
+- **真机探针**（新增 `sync/CalendarScopeProbe.ets`：getAllCalendars → 试建本应用第二本本地日历「同步日程」→ 再 getAllCalendars → deleteCalendar；不读写事件）：首次读到 **1 本**（phone/local/Phone）；试建「同步日程」**成功**，建后读到 **2 本**；删除成功；再探针又读到 1 本（清理干净）。证据 338（选中范围时的红色平台限制提示）/339（点新建弹出「「系统日历全部待办」暂不可用」+ 实测数字）/340（回干净首页）/341 文本。设备终态：`bellnote_sync` 只剩 cached_conflicts=0、todo_ledger=[]、首页暂无待办。
+- **结论（如实）**：鸿蒙普通应用读不到其它应用/系统账号的日历，Android 的「系统日历全部待办」（可写日历今天起未结束、全天/重复/地点/备注、参会人只读单向、独立「同步日程」镜像）**在鸿蒙未实现**——不是省略代码，而是官方普通权限 API 拿不到数据源，不伪造结果。能做且已验证：`createCalendar` 建本应用第二本本地日历成功（将来可作「同步日程」镜像落点），探针用完已删。
+- **UI 如实标注**：`SyncPage` 选「系统日历全部待办」时显示红色提示「当前平台限制：…这一版还没适配——鸿蒙 Calendar Kit 只能读到本应用自己创建/默认的日历，读不到其它应用或系统账号的日历。点「新建同步空间」可查看本机实测到的日历数。」；此时点「新建同步空间」→ 跑探针 → 弹窗「「系统日历全部待办」暂不可用 / 这一版还没适配。…+实测（读到 N 本、试建同步日程成功/失败、探测后已删除）」；不再含糊 toast。解码到 all_calendar 的 v2 配对码加入仍报 `calendar-unsupported`（文案保留）。
+- **未实现（明确不宣称）**：CalendarScope 的 capture/reconcile（今天本地零点起未结束筛选、重复系列判断、只读/节假日排除、参会人只读单向、「同步日程」镜像日历、日历墓碑/冲突）、v2 快照日历字段采集/写回、v2 配对码编码（encode 仍只发 v1 Bellnote）。「仅 Bellnote」范围、离线包、ntfy 同步、冲突/自动同步等前轮功能不变。
