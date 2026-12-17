@@ -1,0 +1,26 @@
+跨设备同步 · 复核 3 残留返工真机验证（脱敏文本，2026-12-17 19:53–19:59，MatePad 11.5 / API26 / 2456×1600）
+
+【构建与安装】
+build_sync8.log: BUILD SUCCESSFUL；sign_sync7.log: verify-app success + hdc install -r success。
+signed entry-default-signed.hap 1,481,467 B SHA-256 E95C61D854BFC2CA72E5094BA1F1799E1A955F9B2E78BFB1CBD5671CAA3EB4FC
+unsigned entry-default-unsigned.hap 1,435,668 B SHA-256 A700351C05C79B111AF700D0497DEDC357D0B044CD1F9EC131568C8AB9AA1B3C
+
+【回归 happy path（evidence 323_residual_happy_redacted）】
+新建仅 Bellnote 空间（空间号 ed8b1c7f…）→ 回首页快速记「R4回归待办」并保存 → 同步页「同步版本：1 个」→「立即同步」→
+上次操作/上次成功刷新「12-17 19:56 新增 0 / 修改 0 / 删除 0 / 冲突 0 · 已发送」。
+
+【注入验证（备份 prefs→改 XML→force-stop→重启→验→恢复；备份含 key_b64，仅在 _tmp，已删）】
+a) 语义非法但形状合法的 versions_json（把版本 todoId 改成 "bad"）：进同步页 → 「读取同步状态失败，请稍后重试（本机待办没动）」（324）。
+   → loadVersions 现在做 validateVersions 语义校验，抛 SyncLocalException('version-read-failed')；syncNow 白名单只忽略包自身校验码，其余 error+advance=false+不 markSeen+ok=false。
+b) links_json=`{bad`：立即同步 → 「上次联网同步失败：本机同步映射/基线数据坏了，本轮没有改任何数据（12-17 19:57）」；上次操作仍是 19:56 成功那条。
+c) todo_pending_ops=`notjson`：立即同步 → 「上次联网同步失败：上次有修改还没收尾，先回首页/对账完成后再同步（12-17 19:57）」。
+d) 并发版本注入（同 todoId 再加 deviceId aaaa…/seq 1/标题改「R4回归待办·B分支」）：重启后首页 R4 在 → 长按→删除→确认 →
+   toast 文本「这条待办有同步冲突还没选，先用「跨设备同步 → 处理冲突」选一个版本」（由 uitest dumpLayout 文本确认；截 325_conflict_blocked_delete.jpeg 时 toast 已消失，图里是待办仍在、未被删）。
+   ReconcileEngine 的 applyRemoved/applyMissing 也各自对每条 ledgerId 先 syncBlockCodeForLedgerId，命中则跳过、RepairResult error='conflict-pending'（页面已有 toast；未真机造对账修复场景，仅走查+编译）。
+
+【恢复与清理（evidence 326_residual_final_clean_home）】
+恢复 sync 备份 → 重启 → 长按删除「R4回归待办」成功 → 首页「暂无待办」→ 同步页「同步版本：2 个（含墓碑）、冲突 0」→ 滑到底「停用同步」→确认 → 回到未开启页 → 首页干净。
+bellnote_sync 只剩 cached_conflicts=0；bellnote_harmony todo_ledger=[]、todo_pending_ops=[]；hilog getEvents count=0（19:58:17、19:58:58）。
+临时注入/备份文件（含 key_b64）已删，未进仓库/聊天。
+
+【未真机验】同步中 onBack/返回后立即编辑与 materialize 的并发竞争（现在 TodoOps/ReconcileEngine 4 个 apply 与 SyncEngine 共用 SYNC_GATE，按闸门串行；只编译+走查）；ReconcileEngine 冲突跳过场景；SyncGuard「同步状态读不出来→保守拒」场景（代码：enabled 且 versions/links 读不出 → 'sync-state-unreadable' → TodoOps/Index/AllEventsPage 给提示并拒）。

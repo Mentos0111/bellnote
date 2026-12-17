@@ -4,11 +4,15 @@
  *
  * 只读 bellnote_sync 偏好（enabled/versions_json/links_json）与 todo_ledger，不写任何文件；
  * 放在单独模块里，TodoOps 可以 import 它而不会和 SyncEngine 形成循环依赖。
+ *
+ * 返回码（syncBlockCodeForEvent / syncBlockCodeForLedgerId）：
+ *   ''                        = 允许（未开启同步，或这条不在冲突里）
+ *   'conflict-pending'        = 冲突未决 → 拒绝并提示先处理冲突
+ *   'sync-state-unreadable'   = 已开启同步但状态读不出来/坏了 → 保守拒绝（fail-closed），提示去同步页检查
  */
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { loadLedger } from '../data/TodoLedger';
-import { LedgerEntry } from '../model/ReconcileModel';
 import { SyncVersion, TodoContent, KIND_BELLNOTE } from './SyncModels';
 import { SyncLedger } from './SyncMath';
 
@@ -39,36 +43,47 @@ class GuardLink {
   ledgerId: number = 0;
 }
 
-/** 当前处于冲突未决的 todoId 集合；未开启同步、或状态读不出来时返回 null（不拦）。 */
-async function loadConflictIds(ctx: common.UIAbilityContext): Promise<Set<string> | null> {
+class GuardState {
+  enabled: boolean = false;
+  /** null = 已开启但版本状态读不出来（坏/类型不对）→ 保守拒绝 */
+  ids: Set<string> | null = null;
+}
+
+async function loadGuardState(ctx: common.UIAbilityContext): Promise<GuardState> {
+  const st = new GuardState();
   try {
     const p = await preferences.getPreferences(ctx, { name: 'bellnote_sync' });
     const enabled = await p.get('enabled', false);
     if (enabled !== true) {
-      return null;
+      st.enabled = false;
+      return st;
     }
+    st.enabled = true;
+    st.ids = null;
     const raw = await p.get('versions_json', '');
-    if (typeof raw !== 'string' || raw.length === 0) {
-      return new Set<string>();
+    if (typeof raw !== 'string') {
+      return st;
+    }
+    if (raw.length === 0) {
+      st.ids = new Set<string>();
+      return st;
     }
     const arr = JSON.parse(raw) as GuardVersion[];
     if (!Array.isArray(arr)) {
-      return null;
+      return st;
     }
     const ledger = new SyncLedger();
     for (let i = 0; i < arr.length; i++) {
       const s = arr[i];
-      if (s === null || s === undefined || typeof s !== 'object' || s.content === null || s.content === undefined) {
-        return null;
+      if (s === null || s === undefined || typeof s !== 'object' || s.content === null || s.content === undefined ||
+        !Array.isArray(s.vector)) {
+        return st;
       }
       const v = new SyncVersion();
       v.todoId = s.todoId;
       v.deviceId = s.deviceId;
       v.seq = s.seq;
       v.vector = new Map<string, number>();
-      if (!Array.isArray(s.vector)) {
-        return null;
-      }
       for (let j = 0; j < s.vector.length; j++) {
         v.vector.set(s.vector[j].d, s.vector[j].s);
       }
@@ -88,61 +103,94 @@ async function loadConflictIds(ctx: common.UIAbilityContext): Promise<Set<string
     for (let i = 0; i < conflicts.length; i++) {
       ids.add(conflicts[i].todoId);
     }
-    return ids;
+    st.ids = ids;
+    return st;
   } catch (e) {
-    return null;
+    // 读不出来时保守：当作「已开启但状态不可知」，调用方据此拒绝本地写并给提示
+    st.enabled = true;
+    st.ids = null;
+    return st;
   }
 }
 
-async function conflictByLedgerId(ctx: common.UIAbilityContext, ledgerId: number): Promise<boolean> {
+/** 已开启且需要判断时，读 links 并路由到具体 todoId 的冲突码。 */
+async function blockCodeByLedgerId(ctx: common.UIAbilityContext, ledgerId: number): Promise<string> {
   try {
-    const ids = await loadConflictIds(ctx);
-    if (ids === null || ids.size === 0) {
-      return false;
+    const st = await loadGuardState(ctx);
+    if (!st.enabled) {
+      return '';
+    }
+    if (st.ids === null) {
+      return 'sync-state-unreadable';
+    }
+    if (st.ids.size === 0) {
+      return '';
     }
     const p = await preferences.getPreferences(ctx, { name: 'bellnote_sync' });
     const raw = await p.get('links_json', '');
-    if (typeof raw !== 'string' || raw.length === 0) {
-      return false;
+    if (typeof raw !== 'string') {
+      return 'sync-state-unreadable';
+    }
+    if (raw.length === 0) {
+      // 有冲突版本却没有任何账本映射：无法判断这条属于谁 → 保守拒绝
+      return 'sync-state-unreadable';
     }
     const links = JSON.parse(raw) as GuardLink[];
     if (!Array.isArray(links)) {
-      return false;
+      return 'sync-state-unreadable';
     }
     for (let i = 0; i < links.length; i++) {
       if (links[i].ledgerId === ledgerId) {
-        return ids.has(links[i].todoId);
+        return st.ids.has(links[i].todoId) ? 'conflict-pending' : '';
       }
     }
-    return false;
+    return '';
   } catch (e) {
-    return false;
+    return 'sync-state-unreadable';
   }
 }
 
-/** 这条日历事件对应的账本行是不是同步冲突未决。 */
-export async function isSyncConflictForEvent(ctx: common.UIAbilityContext, eventId: string): Promise<boolean> {
+/** 按账本行 id 判断：'' 允许 / 'conflict-pending' / 'sync-state-unreadable'。 */
+export async function syncBlockCodeForLedgerId(ctx: common.UIAbilityContext, ledgerId: number): Promise<string> {
+  return await blockCodeByLedgerId(ctx, ledgerId);
+}
+
+/** 这条日历事件对应的账本行是不是同步冲突未决（或同步状态读不出来）。 */
+export async function syncBlockCodeForEvent(ctx: common.UIAbilityContext, eventId: string): Promise<string> {
   try {
     if (eventId.length === 0 || eventId === '0') {
-      return false;
+      return '';
+    }
+    const st = await loadGuardState(ctx);
+    if (!st.enabled) {
+      return '';
+    }
+    if (st.ids === null) {
+      return 'sync-state-unreadable';
+    }
+    if (st.ids.size === 0) {
+      return '';
     }
     const ledger = await loadLedger(ctx);
     if (ledger === null) {
-      return false;
+      return 'sync-state-unreadable';
     }
-    const list: LedgerEntry[] = ledger;
-    for (let i = 0; i < list.length; i++) {
-      if (list[i].eventId === eventId) {
-        return await conflictByLedgerId(ctx, list[i].id);
+    for (let i = 0; i < ledger.length; i++) {
+      if (ledger[i].eventId === eventId) {
+        return await blockCodeByLedgerId(ctx, ledger[i].id);
       }
     }
-    return false;
+    return '';
   } catch (e) {
-    return false;
+    return 'sync-state-unreadable';
   }
 }
 
-/** 按账本行 id 判断冲突未决。 */
+/** 兼容旧调用：是否冲突未决（读不出来时也返回 true = 保守拒绝）。 */
+export async function isSyncConflictForEvent(ctx: common.UIAbilityContext, eventId: string): Promise<boolean> {
+  return (await syncBlockCodeForEvent(ctx, eventId)).length > 0;
+}
+
 export async function isSyncConflictForLedgerId(ctx: common.UIAbilityContext, ledgerId: number): Promise<boolean> {
-  return await conflictByLedgerId(ctx, ledgerId);
+  return (await syncBlockCodeForLedgerId(ctx, ledgerId)).length > 0;
 }

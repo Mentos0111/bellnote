@@ -171,6 +171,10 @@ export struct AllEventsPage {
     const r = await deleteTodoWithLedger(ctx, info.id, true);
     if (r.ok) {
       this.toast('已删除');
+    } else if (r.error === 'conflict-pending') {
+      this.toast('这条待办有同步冲突还没选，先用「跨设备同步 → 处理冲突」选一个版本');
+    } else if (r.error === 'sync-state-unreadable') {
+      this.toast('同步状态读不出来，已拒绝这次删除；请到「跨设备同步」检查一下');
     } else if (r.calendarWritten) {
       this.toast('日历已删除，但本地清单没删掉，稍后再试');
     } else {

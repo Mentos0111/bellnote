@@ -23,7 +23,8 @@ import {
   ledgerAfterUpdate, ledgerAttachById, LEDGER_WRITE_FAILED, LEDGER_WRITE_OK, ledgerRemoveByEventId, recordLedgerNew
 } from './TodoLedger';
 import { TodoItem } from '../model/TodoModel';
-import { isSyncConflictForEvent } from '../sync/SyncGuard';
+import { syncBlockCodeForEvent } from '../sync/SyncGuard';
+import { SYNC_GATE } from '../sync/SyncGate';
 
 const LOG_DOMAIN = 0x0001;
 const LOG_TAG = 'BellnoteTodoOp';
@@ -308,7 +309,7 @@ async function settleDelete(ctx: common.UIAbilityContext, op: PendingTodoOp): Pr
  * 收尾所有 pending（幂等）。启动、进对账、再次保存/删除前调用。
  * 只要还有 remaining>0 或 ok=false，调用方就不能拿「比对了的旧账本」去启用修复。
  */
-export async function recoverPendingTodoOps(ctx: common.UIAbilityContext): Promise<PendingRecovery> {
+export async function recoverPendingTodoOpsCore(ctx: common.UIAbilityContext): Promise<PendingRecovery> {
   const res = new PendingRecovery();
   await settleCalendarPending(ctx);
   const ops = await loadPendingOps(ctx);
@@ -361,7 +362,7 @@ export async function recoverPendingTodoOps(ctx: common.UIAbilityContext): Promi
  * 新建：先 pending → 写日历（带稳定 identifier，重试按它认领不会重复建）→ 记账本 → 清 pending。
  * identifier 传 '' 时生成新的（普通新建）；旧 Preferences 迁移传固定 identifier。
  */
-export async function addTodoWithLedger(ctx: common.UIAbilityContext, item: TodoItem, identifier: string,
+export async function addTodoWithLedgerCore(ctx: common.UIAbilityContext, item: TodoItem, identifier: string,
   source: string, ledgerId: number): Promise<TodoOpResult> {
   const op = new PendingTodoOp();
   op.op = 'add';
@@ -401,18 +402,15 @@ export async function addTodoWithLedger(ctx: common.UIAbilityContext, item: Todo
 }
 
 /** 编辑：先 pending → updateCalendarTodo（可能重建新事件，带同一 identifier）→ 改账本 → 清 pending。 */
-export async function updateTodoWithLedger(ctx: common.UIAbilityContext, oldEventId: string, item: TodoItem,
+export async function updateTodoWithLedgerCore(ctx: common.UIAbilityContext, oldEventId: string, item: TodoItem,
   identifier: string, source: string, ledgerId: number): Promise<TodoOpResult> {
   if (oldEventId.length === 0 || oldEventId === '0') {
     return new TodoOpResult(false, false, false, '', 'calendar');
   }
-  // 同步冲突未决的待办不允许本地改写（对齐 Android LocalWritePolicy：先处理冲突，不能悄悄把本地改动丢掉）
-  try {
-    if (await isSyncConflictForEvent(ctx, oldEventId)) {
-      return new TodoOpResult(false, false, false, '', 'conflict-pending');
-    }
-  } catch (e) {
-    // 冲突状态读不出来不拦本地写入（不是同步入口）
+  // 同步冲突未决（或同步状态读不出来）的待办不允许本地改写（对齐 Android LocalWritePolicy；读不出时保守拒绝）
+  const blockUpd = await syncBlockCodeForEvent(ctx, oldEventId);
+  if (blockUpd.length > 0) {
+    return new TodoOpResult(false, false, false, '', blockUpd);
   }
   const op = new PendingTodoOp();
   op.op = 'update';
@@ -445,17 +443,14 @@ export async function updateTodoWithLedger(ctx: common.UIAbilityContext, oldEven
 }
 
 /** 删除：先 pending → 删日历 → 标 calendarDone → 去账本 → 清 pending。 */
-export async function deleteTodoWithLedger(ctx: common.UIAbilityContext, eventId: string,
+export async function deleteTodoWithLedgerCore(ctx: common.UIAbilityContext, eventId: string,
   accessible: boolean): Promise<TodoOpResult> {
   if (eventId.length === 0 || eventId === '0') {
     return new TodoOpResult(true, false, false, eventId, '');
   }
-  try {
-    if (await isSyncConflictForEvent(ctx, eventId)) {
-      return new TodoOpResult(false, false, false, eventId, 'conflict-pending');
-    }
-  } catch (e) {
-    // 冲突状态读不出来不拦本地删除（不是同步入口）
+  const blockDel = await syncBlockCodeForEvent(ctx, eventId);
+  if (blockDel.length > 0) {
+    return new TodoOpResult(false, false, false, eventId, blockDel);
   }
   const op = new PendingTodoOp();
   op.op = 'delete';
@@ -487,4 +482,45 @@ export async function deleteTodoWithLedger(ctx: common.UIAbilityContext, eventId
   }
   await removePendingOp(ctx, op);
   return new TodoOpResult(true, true, false, eventId, '');
+}
+
+// ---------------- 共用 SYNC_GATE 的公开入口（内部 *Core 不 acquire；持闸门的 SyncEngine/ReconcileEngine 调 Core） ----------------
+
+export async function recoverPendingTodoOps(ctx: common.UIAbilityContext): Promise<PendingRecovery> {
+  const release = await SYNC_GATE.acquire();
+  try {
+    return await recoverPendingTodoOpsCore(ctx);
+  } finally {
+    release();
+  }
+}
+
+export async function addTodoWithLedger(ctx: common.UIAbilityContext, item: TodoItem, identifier: string,
+  source: string, ledgerId: number): Promise<TodoOpResult> {
+  const release = await SYNC_GATE.acquire();
+  try {
+    return await addTodoWithLedgerCore(ctx, item, identifier, source, ledgerId);
+  } finally {
+    release();
+  }
+}
+
+export async function updateTodoWithLedger(ctx: common.UIAbilityContext, oldEventId: string, item: TodoItem,
+  identifier: string, source: string, ledgerId: number): Promise<TodoOpResult> {
+  const release = await SYNC_GATE.acquire();
+  try {
+    return await updateTodoWithLedgerCore(ctx, oldEventId, item, identifier, source, ledgerId);
+  } finally {
+    release();
+  }
+}
+
+export async function deleteTodoWithLedger(ctx: common.UIAbilityContext, eventId: string,
+  accessible: boolean): Promise<TodoOpResult> {
+  const release = await SYNC_GATE.acquire();
+  try {
+    return await deleteTodoWithLedgerCore(ctx, eventId, accessible);
+  } finally {
+    release();
+  }
 }

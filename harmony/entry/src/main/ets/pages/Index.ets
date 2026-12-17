@@ -710,6 +710,10 @@ struct Index {
           this.toast('这条待办有同步冲突还没选，先用「跨设备同步 → 处理冲突」选一个版本');
           return;
         }
+        if (updated.error === 'sync-state-unreadable') {
+          this.toast('同步状态读不出来，已拒绝这次修改；请到「跨设备同步」检查一下');
+          return;
+        }
         if (updated.calendarWritten) {
           // 日历已改成功但账本没记上：绝不能 toast 成功；pending 留着，占账本收尾 / 阻止危险修复
           this.toast('日历已更新，但本地清单没记上，稍后再试');
@@ -779,6 +783,10 @@ struct Index {
     if (!removed.ok) {
       if (removed.error === 'conflict-pending') {
         this.toast('这条待办有同步冲突还没选，先用「跨设备同步 → 处理冲突」选一个版本');
+        return;
+      }
+      if (removed.error === 'sync-state-unreadable') {
+        this.toast('同步状态读不出来，已拒绝这次删除；请到「跨设备同步」检查一下');
         return;
       }
       if (removed.calendarWritten) {

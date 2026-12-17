@@ -15,10 +15,13 @@ import { common } from '@kit.AbilityKit';
 import { loadLedger } from '../data/TodoLedger';
 import { LedgerEntry } from '../model/ReconcileModel';
 import { TodoItem, REPEAT_LABELS } from '../model/TodoModel';
-import { addTodoWithLedger, updateTodoWithLedger, deleteTodoWithLedger, recoverPendingTodoOps } from '../data/TodoOps';
+import {
+  addTodoWithLedgerCore, updateTodoWithLedgerCore, deleteTodoWithLedgerCore, recoverPendingTodoOpsCore
+} from '../data/TodoOps';
+import { SYNC_GATE } from './SyncGate';
 import {
   SyncFormatException, SyncVersion, TodoContent, KIND_BELLNOTE, KIND_CALENDAR, MAX_VERSIONS,
-  NTFY_DEFAULT, checkEndpoint, newSyncId, validateContent, SyncLocalException, isHexId, isNum
+  NTFY_DEFAULT, checkEndpoint, newSyncId, validateContent, validateVersions, SyncLocalException, isHexId, isNum
 } from './SyncModels';
 import {
   ImportPlan, SyncLedger, TodoOutcome, planImport, sha256Hex
@@ -38,28 +41,21 @@ export { describeNetError };
 const PREFS = 'bellnote_sync';
 
 /**
- * 进程内异步互斥闸门（FIFO）：syncNow/exportPackage/inspectImport/applyImport/recoverAll/create/join/disable
- * 全部串行；停用排在所有在途操作之后，停用后排队中的操作只会看到「未开启」而不会再写任何东西。
+ * syncNow 里唯一可以「当成坏包/旧包安全忽略（markSeen+ignored）」的码：全部来自解密/解压/快照/内容校验。
+ * 不在白名单里的 SyncFormatException（如 ledger-read-failed / version-read-failed / pending-unsynced /
+ * preview-stale 或未知码）一律按本机错误：error=code、advance=false、不 markSeen、ok=false。
  */
-class AsyncMutex {
-  private tail: Promise<void> = Promise.resolve();
+const IGNORABLE_PACKAGE_CODES: string[] = [
+  'bad-magic', 'bad-version', 'bad-header', 'bad-length', 'bad-key-or-tampered', 'decrypt-failed',
+  'truncated', 'too-large', 'too-many-versions', 'scope-mismatch', 'bad-kind', 'bad-owner', 'bad-location',
+  'bad-rrule', 'bad-duration-raw', 'bad-scope', 'corrupt-compressed', 'trailing-bytes', 'bad-order',
+  'bad-title', 'bad-start', 'bad-duration', 'bad-note', 'bad-repeat', 'bad-tombstone', 'bad-content',
+  'bad-string', 'bad-count', 'bad-boolean', 'bad-vector', 'bad-seq', 'bad-todo-id', 'bad-device-id',
+  'duplicate-version', 'version-collision', 'empty-snapshot', 'bad-key', 'bad-nonce', 'bad-space', 'too-large-network',
+  'chunk-too-large', 'bad-snapshot-id'
+];
 
-  async acquire(): Promise<() => void> {
-    let release: () => void = () => {
-    };
-    const next: Promise<void> = new Promise<void>((resolve: () => void) => {
-      release = resolve;
-    });
-    const prev = this.tail;
-    this.tail = prev.then(() => next);
-    await prev;
-    return () => {
-      release();
-    };
-  }
-}
-
-const SYNC_GATE: AsyncMutex = new AsyncMutex();
+// 互斥闸门 SYNC_GATE 已抽到 ./SyncGate，TodoOps / ReconcileEngine 共用同一把（本地写与同步/落账串行）。
 
 // ---- 序号映射：账本行 id（数字） ↔ 同步 todoId（32 hex） ----
 
@@ -314,6 +310,10 @@ export class SyncEngine {
         }
         out.push(versionFromStored(arr[i]));
       }
+      const semErr = validateVersions(out);
+      if (semErr.length > 0) {
+        throw new SyncLocalException('version-read-failed');
+      }
       return out;
     } catch (e) {
       if (e instanceof SyncLocalException) {
@@ -491,7 +491,7 @@ export class SyncEngine {
   private async bootstrapVersions(p: preferences.Preferences, deviceId: string): Promise<number> {
     const ledger = await loadLedger(this.ctx);
     if (ledger === null) {
-      throw new SyncFormatException('ledger-read-failed');
+      throw new SyncLocalException('ledger-read-failed');
     }
     const versions: SyncVersion[] = [];
     const links: SyncLink[] = [];
@@ -577,7 +577,7 @@ export class SyncEngine {
       if (e instanceof SyncFormatException) {
         throw e as SyncFormatException;
       }
-      throw new SyncFormatException('ledger-read-failed');
+      throw new SyncLocalException('ledger-read-failed');
     }
     await this.setLastResult(p, '已新建同步空间', Date.now());
     await p.flush();
@@ -621,7 +621,7 @@ export class SyncEngine {
       if (e instanceof SyncFormatException) {
         throw e as SyncFormatException;
       }
-      throw new SyncFormatException('ledger-read-failed');
+      throw new SyncLocalException('ledger-read-failed');
     }
     await this.setLastResult(p, '已加入同步空间', Date.now());
     await p.flush();
@@ -652,7 +652,7 @@ export class SyncEngine {
     let recOk = false;
     let remaining = -1;
     try {
-      const rec = await recoverPendingTodoOps(this.ctx);
+      const rec = await recoverPendingTodoOpsCore(this.ctx);
       recOk = rec.ok;
       remaining = rec.remaining;
     } catch (e) {
@@ -810,7 +810,7 @@ export class SyncEngine {
     const rep = new ApplyReport();
     const ledger = await loadLedger(this.ctx);
     if (ledger === null) {
-      throw new SyncFormatException('ledger-read-failed');
+      throw new SyncLocalException('ledger-read-failed');
     }
     const byId = new Map<number, LedgerEntry>();
     for (let i = 0; i < ledger.length; i++) {
@@ -838,7 +838,7 @@ export class SyncEngine {
       const entry = link === undefined ? undefined : byId.get(link.ledgerId);
       if (desired === null) {
         if (entry !== undefined) {
-          const r = await deleteTodoWithLedger(this.ctx, entry.eventId, false);
+          const r = await deleteTodoWithLedgerCore(this.ctx, entry.eventId, false);
           if (r.ok) {
             rep.deleted++;
             if (link !== undefined) {
@@ -868,7 +868,7 @@ export class SyncEngine {
           baseByTodo.set(o.todoId, row);
           continue;
         }
-        const r = await updateTodoWithLedger(this.ctx, entry.eventId, itemFromContent(desired), '', 'sync', entry.id);
+        const r = await updateTodoWithLedgerCore(this.ctx, entry.eventId, itemFromContent(desired), '', 'sync', entry.id);
         if (r.ok) {
           rep.changed++;
           const row = new BaselineRow();
@@ -879,7 +879,7 @@ export class SyncEngine {
           rep.calendarFailures++;
         }
       } else if (link === undefined) {
-        const r = await addTodoWithLedger(this.ctx, itemFromContent(desired), '', 'sync', 0);
+        const r = await addTodoWithLedgerCore(this.ctx, itemFromContent(desired), '', 'sync', 0);
         if (r.ok) {
           // 找到刚创建的账本行，建链接
           const list = await loadLedger(this.ctx);
@@ -959,7 +959,7 @@ export class SyncEngine {
     const rep = await this.materialize(p, sl.outcomes(), cap.links, cap.baseline);
     let pendingLeft = false;
     try {
-      const rec = await recoverPendingTodoOps(this.ctx);
+      const rec = await recoverPendingTodoOpsCore(this.ctx);
       pendingLeft = !rec.ok || rec.remaining > 0;
     } catch (e) {
       pendingLeft = true;
@@ -1121,7 +1121,7 @@ export class SyncEngine {
     const rep = await this.materialize(p, plan.outcomes, links, baseline);
     let pendingLeft = false;
     try {
-      const rec = await recoverPendingTodoOps(this.ctx);
+      const rec = await recoverPendingTodoOpsCore(this.ctx);
       pendingLeft = !rec.ok || rec.remaining > 0;
     } catch (e) {
       pendingLeft = true;
@@ -1254,7 +1254,8 @@ export class SyncEngine {
       try {
         snapshot = await decryptPackage(pkg, space.keyBytes());
       } catch (e) {
-        if (e instanceof SyncFormatException && !(e instanceof SyncLocalException)) {
+        if (e instanceof SyncFormatException && !(e instanceof SyncLocalException) &&
+          IGNORABLE_PACKAGE_CODES.indexOf((e as SyncFormatException).code) >= 0) {
           if (tracker.isNew(snapId)) {
             tracker.markSeen(snapId);
             ignored++;
@@ -1292,6 +1293,12 @@ export class SyncEngine {
           const code = (e as SyncFormatException).code;
           if (code === 'preview-stale') {
             error = 'sync-stale';
+            advance = false;
+            break;
+          }
+          if (IGNORABLE_PACKAGE_CODES.indexOf(code) < 0) {
+            // 白名单之外（本机/未知校验码）一律 fail-closed：不 markSeen、不前进游标、ok=false，下轮重试
+            error = code;
             advance = false;
             break;
           }

@@ -514,5 +514,20 @@ export function describeNetError(code: string): string {
   if (code === 'links-read-failed' || code === 'baseline-read-failed') {
     return '本机同步映射/基线数据坏了，本轮没有改任何数据';
   }
+  if (code === 'ledger-read-failed') {
+    return '读本机账本失败，本轮没有改任何数据，请稍后重试';
+  }
+  if (code === 'version-read-failed') {
+    return '本机同步版本数据坏了，本轮没有改任何数据；可到同步页停用后重新新建/加入同步空间';
+  }
+  if (code === 'sync-not-ready') {
+    return '同步还没准备好（缺设备号），请停用后重新新建 / 加入同步空间';
+  }
+  if (code === 'internal-error') {
+    return '同步时本机出了内部错误（本机数据没动），请稍后重试';
+  }
+  if (code === 'sync-state-unreadable') {
+    return '同步状态读不出来，已拒绝这次操作；请到「跨设备同步」检查一下';
+  }
   return '联网同步失败（' + code + '）';
 }

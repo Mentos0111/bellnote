@@ -18,8 +18,10 @@ import {
   baselineDone, LEDGER_BASELINE_KEY, loadLedger, saveLedger, saveLastReconcile, setBaselineDone
 } from './TodoLedger';
 import {
-  addTodoWithLedger, deleteTodoWithLedger, recoverPendingTodoOps, TodoOpResult, updateTodoWithLedger
+  addTodoWithLedgerCore, deleteTodoWithLedgerCore, recoverPendingTodoOps, TodoOpResult, updateTodoWithLedgerCore
 } from './TodoOps';
+import { SYNC_GATE } from '../sync/SyncGate';
+import { syncBlockCodeForLedgerId } from '../sync/SyncGuard';
 import {
   compare, DIFF_CHANGED, DIFF_EXTRA, DIFF_MISSING, DIFF_REMOVED, DiffItem, LedgerEntry,
   ledgerFromCalendar, ReconcileReport
@@ -152,7 +154,7 @@ function noteOpFailure(r: TodoOpResult, fallback: string): string {
  * 补齐缺失：把清单里有、日历里没有的（kind=MISSING）写回日历；写成功一条就把新 eventId 回写账本。
  * 走 TodoOps pending（账本写失败会留 pending 阻止下一轮对账启修复，不再只 hilog）。
  */
-export async function applyMissing(ctx: common.UIAbilityContext, diffs: DiffItem[]): Promise<RepairResult> {
+async function applyMissingCore(ctx: common.UIAbilityContext, diffs: DiffItem[]): Promise<RepairResult> {
   let done = 0;
   let failed = 0;
   let error = '';
@@ -162,7 +164,16 @@ export async function applyMissing(ctx: common.UIAbilityContext, diffs: DiffItem
       continue;
     }
     const local = diff.local;
-    const r = await addTodoWithLedger(ctx, local.toTodoItem(), '', 'reconcile', local.id);
+    const blockM = await syncBlockCodeForLedgerId(ctx, local.id);
+    if (blockM.length > 0) {
+      // 同步冲突未决：不补、不写日历/账本；整批返回 conflict-pending 给页面提示
+      failed++;
+      if (error.length === 0) {
+        error = 'conflict-pending';
+      }
+      continue;
+    }
+    const r = await addTodoWithLedgerCore(ctx, local.toTodoItem(), '', 'reconcile', local.id);
     if (r.ok) {
       done++;
     } else {
@@ -181,7 +192,7 @@ export async function applyMissing(ctx: common.UIAbilityContext, diffs: DiffItem
  * 清理多余：删掉日历里有、本地清单里没有的（kind=EXTRA，全部是本应用写进去的事件）。
  * 每条走 deleteTodoWithLedger（日历删成功、账本没删成功也留 pending 并计失败）。
  */
-export async function applyExtra(ctx: common.UIAbilityContext, diffs: DiffItem[]): Promise<RepairResult> {
+async function applyExtraCore(ctx: common.UIAbilityContext, diffs: DiffItem[]): Promise<RepairResult> {
   let done = 0;
   let failed = 0;
   let error = '';
@@ -190,7 +201,7 @@ export async function applyExtra(ctx: common.UIAbilityContext, diffs: DiffItem[]
     if (diff.kind !== DIFF_EXTRA || diff.calendar === null) {
       continue;
     }
-    const r = await deleteTodoWithLedger(ctx, diff.calendar.id, false);
+    const r = await deleteTodoWithLedgerCore(ctx, diff.calendar.id, false);
     if (r.ok) {
       done++;
     } else {
@@ -209,7 +220,7 @@ export async function applyExtra(ctx: common.UIAbilityContext, diffs: DiffItem[]
  * 修正不一致：以本地清单为准，把日历里对不上的那条改回账本内容（时间/时长/重复/标题），
  * 改成功一条就把（可能重建后的新）eventId 回写账本。走 TodoOps pending。
  */
-export async function applyChanged(ctx: common.UIAbilityContext, diffs: DiffItem[]): Promise<RepairResult> {
+async function applyChangedCore(ctx: common.UIAbilityContext, diffs: DiffItem[]): Promise<RepairResult> {
   let done = 0;
   let failed = 0;
   let error = '';
@@ -219,7 +230,7 @@ export async function applyChanged(ctx: common.UIAbilityContext, diffs: DiffItem
       continue;
     }
     const local = diff.local;
-    const r = await updateTodoWithLedger(ctx, diff.calendar.id, local.toTodoItem(), '', 'reconcile', local.id);
+    const r = await updateTodoWithLedgerCore(ctx, diff.calendar.id, local.toTodoItem(), '', 'reconcile', local.id);
     if (r.ok) {
       done++;
     } else {
@@ -238,16 +249,27 @@ export async function applyChanged(ctx: common.UIAbilityContext, diffs: DiffItem
  * 清掉已删：之前写进过日历、现在日历里已经被删的条目（kind=REMOVED）从本地清单移除。
  * 只改本地账本（日历里本来就没有了）；返回成功/失败条数。
  */
-export async function applyRemoved(ctx: common.UIAbilityContext, diffs: DiffItem[]): Promise<RepairResult> {
+async function applyRemovedCore(ctx: common.UIAbilityContext, diffs: DiffItem[]): Promise<RepairResult> {
   const removeIds: number[] = [];
+  let skipped = 0;
+  let error = '';
   for (let i = 0; i < diffs.length; i++) {
     const diff = diffs[i];
     if (diff.kind === DIFF_REMOVED && diff.local !== null) {
+      const blockR = await syncBlockCodeForLedgerId(ctx, diff.local.id);
+      if (blockR.length > 0) {
+        // 同步冲突未决：不从账本删这条（否则本地删了却进不了版本）
+        skipped++;
+        if (error.length === 0) {
+          error = 'conflict-pending';
+        }
+        continue;
+      }
       removeIds.push(diff.local.id);
     }
   }
   if (removeIds.length === 0) {
-    return new RepairResult(0, 0, '');
+    return new RepairResult(0, skipped, error);
   }
   const ledger = await loadLedger(ctx);
   if (ledger === null) {
@@ -266,6 +288,44 @@ export async function applyRemoved(ctx: common.UIAbilityContext, diffs: DiffItem
     return new RepairResult(0, removeIds.length, 'ledger');
   }
   hilog.info(LOG_DOMAIN, LOG_TAG, 'applyRemoved done=%{public}d failed=%{public}d', removed,
-    removeIds.length - removed);
-  return new RepairResult(removed, removeIds.length - removed, '');
+    removeIds.length - removed + skipped);
+  return new RepairResult(removed, removeIds.length - removed + skipped, error);
+}
+
+// ---------------- 对外的 4 个修复入口：整批持同一把 SYNC_GATE（内部调 *Core，不重入 acquire） ----------------
+
+export async function applyMissing(ctx: common.UIAbilityContext, diffs: DiffItem[]): Promise<RepairResult> {
+  const release = await SYNC_GATE.acquire();
+  try {
+    return await applyMissingCore(ctx, diffs);
+  } finally {
+    release();
+  }
+}
+
+export async function applyExtra(ctx: common.UIAbilityContext, diffs: DiffItem[]): Promise<RepairResult> {
+  const release = await SYNC_GATE.acquire();
+  try {
+    return await applyExtraCore(ctx, diffs);
+  } finally {
+    release();
+  }
+}
+
+export async function applyChanged(ctx: common.UIAbilityContext, diffs: DiffItem[]): Promise<RepairResult> {
+  const release = await SYNC_GATE.acquire();
+  try {
+    return await applyChangedCore(ctx, diffs);
+  } finally {
+    release();
+  }
+}
+
+export async function applyRemoved(ctx: common.UIAbilityContext, diffs: DiffItem[]): Promise<RepairResult> {
+  const release = await SYNC_GATE.acquire();
+  try {
+    return await applyRemovedCore(ctx, diffs);
+  } finally {
+    release();
+  }
 }
