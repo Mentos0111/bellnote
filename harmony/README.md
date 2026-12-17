@@ -1,9 +1,9 @@
 # Bellnote 鸿蒙原生版（1:1 复刻 Android 3.21.9 · 进行中）
 
-> **当前状态（2026-12-17 真机实测）**：占位页已删，源码是按 Android 3.21.9 原版 XML/Activity/strings/colors 复刻的
-> **首页 + 抽屉 + 编辑页 + 快速记一条解析**（`Index.ets`、`model/TodoModel.ets`、`parser/QuickParse.ets`），已用 Bellnote 独立 key 签名并装到 MatePad 11.5 真机。
+> **当前状态（2026-12-17 16:25 真机实测）**：占位页已删，源码是按 Android 3.21.9 原版 XML/Activity/strings/colors 复刻的
+> **首页 + 抽屉 + 编辑页 + 快速记一条解析 + 设置页首轮**（`Index.ets`、`SettingsPage.ets`、`model/TodoModel.ets`、`parser/QuickParse.ets`），已用 Bellnote 独立 key 签名并装到 MatePad 11.5 真机。
 > 真机已看到：竖屏首页/编辑页单屏（与 Android 原版同控件同文案）、横屏左右分列（左首页+右编辑表单、中间明显分界线、选中卡片描边）、抽屉、新建保存「模电实验」后列表出现并在重装后保留、快速记「明天下午三点交实验报告」→ 编辑页「交实验报告 / 2026-12-18 15:00 / 15 分」、横竖多轮旋转未保存标题草稿保持（临时方向驱动，已卸掉后重装干净包）。
-> **仍不是全量 1:1**：设置/全部日程/对账/同步/冲突/体检/引导/隐私/模型/ntfy 等页面未做；OCR/AI/ntfy/系统日历/提醒/同步未做；状态灯为原版静态默认文案；未做像素级并排量测；编辑已有保存与删除未真机点按验证。详见 `REPLICA_STATUS.md` 与 `evidence/`。
+> **设置页首轮（2026-12-17 真机对照）**：从抽屉「设置」进入；3.21.9 实际 8 组（识别方式/输入渠道/日历与同步/备份/跨设备同步/外观/版本信息/诊断与帮助）全部从收起开始，标题/展开收起+20dp 箭头 90°/150ms、展开后定位、页面滚动、底部「保存」、返回首页；4 个原版帮助弹窗（文案逐字，按钮「知道了」）已做，其中「其他入口」真机点开/关闭；所有未接能力的开关/选择器/只读输入/按钮保持原版外观与默认初始值，点按只提示「该功能暂未适配」，不写入任何配置（保存也不生效）；旋转时展开态/滚动保持（临时方向驱动验证后已删除并重装干净包）。**结构/文案已对照，细节未量测**；全部日程/对账/同步/冲突/体检/关于/隐私/引导/模型/ntfy 等页面和 OCR/AI/系统日历/提醒/同步仍未做；未做像素级并排量测；编辑已有保存与删除未真机点按验证。详见 `REPLICA_STATUS.md` 与 `evidence/`。
 > 用户可见界面/文案里不出现「鸿蒙/原生版/平板版」等字样；只在开发文档里写 HarmonyOS。
 
 ## 目录结构
@@ -18,7 +18,8 @@ harmony/
     build-profile.json5               apiType stageMode，target default
     src/main/module.json5             EntryAbility，deviceTypes tablet/phone/2in1，无网络权限
     src/main/ets/entryability/EntryAbility.ets   Stage UIAbility，loadContent pages/Index
-    src/main/ets/pages/Index.ets      首页（activity_main + item_header + item_todo + 抽屉）+ 编辑页（activity_edit）
+    src/main/ets/pages/Index.ets      首页（activity_main + item_header + item_todo + 抽屉）+ 编辑页（activity_edit）+ 设置页路由/返回
+    src/main/ets/pages/SettingsPage.ets 设置页首轮（activity_settings.xml + SettingsActivity.kt；8 组折叠、原版控件外观、4 个帮助弹窗；未适配只提示）
     src/main/ets/model/TodoModel.ets  待办数据、按天分组、今天进度、卡片进度、时间格式（对齐 DayGroups/TodoAdapter/TimeFormat）
     src/main/ets/model/UiState.ets    内存界面状态（当前页/抽屉/草稿/收展/滚动）——旋转重建时兜住
     src/main/ets/parser/QuickParse.ets  「记一条」本地中文时间解析（QuickParse.kt 移植）
@@ -61,11 +62,13 @@ cd harmony
   `powershell -NoProfile -ExecutionPolicy Bypass -File harmony\scripts\sign_install.ps1 -Install -Launch`
 - 签名输出在 `harmony\dist\entry-default-signed.hap`（gitignore，不入库）。
 - 设备：`hdc list targets -v` → `5HFUN26212G01023 USB Connected`（HUAWEI MatePad 11.5，API 26，HarmonyOS 7.0.0.130）。hdc 前设 TEMP/TMP 为可写目录。
-- 本轮实测（干净构建 `build_replica_final.log`，commit `d5e65c3`）：`BUILD SUCCESSFUL`、`verify-app success`、`install bundle successfully`、`aa start ... start ability successfully`；真机截图见 `evidence/31–35`、`41`、`42`、`50`、`51`。
+- 上一轮实测（干净构建 `build_replica_final.log`，commit `d5e65c3`）：`BUILD SUCCESSFUL`、`verify-app success`、`install bundle successfully`、`aa start ... start ability successfully`；真机截图见 `evidence/31–35`、`41`、`42`、`50`、`51`。
+- **设置页第一轮实测（2026-12-17）**：删除临时方向驱动后的干净构建 `build_settings_clean_final.log` → `BUILD SUCCESSFUL`；unsigned HAP 324606 字节 SHA-256 `C029E87D…49FE03`、signed HAP 365545 字节 SHA-256 `6A8A4D0E…FFD3E744`；`verify-app success`、`install bundle successfully`、`start ability successfully`。真机截图 `evidence/60–72b`（签到、8 组初态、引擎长组、收起、底保存、展开定位、AI 开关提示不变、帮助弹窗开关、保存提示仍留页、返回）+ `73–76`（临时驱动验证横竖旋转保持展开/滚动、进程存活）+ `77–79`（删驱动后的干净包：竖屏首页/设置初态/返回）。**结构/文案已对照，细节未量测，不是全量 1:1。**
 
 ## 已做 / 未做 / 已清除
 
 - 已写真机可操作：Android 原版浅色 Ink 主题的竖屏首页（菜单/品牌名+v3.21.9/快速记一条输入+发送+截图圆按钮/两颗状态灯/空状态/分组列表含「已过期」默认收起、「今天」进度条、卡片进度铺色、时间列/时长/备注/点击编辑/长按删除确认）、抽屉（286dp、分组与 8 个原版入口顺序/文案/图标）、编辑页（标题/时间卡/选日期/选时间/时长/重复/备注/保存到日历/删除这条待办/确认弹窗/校验 toast）、快速记一条本地解析、竖屏原版单屏、横屏左右分栏（右栏常驻原版编辑表单）。
 - 真机已验证：新建「模电实验」保存后首页出现，重装覆盖后仍在；快速记「明天下午三点交实验报告」→「交实验报告 / 2026-12-18 15:00 / 15 分」带入编辑页；横竖（1600×2456 ↔ 2456×1600）多轮旋转草稿「模电实验（草稿）」不丢、进程存活。未真机点按：编辑已有保存、删除确认、长按删除、空标题 toast。
-- 未做（不冒充）：设置、全部日程、对账、同步/冲突、体检/关于/隐私/引导/导入导出/配置码/模型/ntfy 等原版页面与功能；OCR/截图识别/AI/ntfy/系统日历/提醒/权限/同步；状态灯真实计算（现为原版默认静态文案）；未做与 Android 的像素级并排量测。
+- **设置页第一轮（2026-12-17 真机）已做**：抽屉「设置」进入/返回；8 组标题/顺序/初始全收起；展开收起+箭头 90°/150ms；展开后 `bringIntoView`（识别方式+日历与同步时标题滚到顶部附近，诊断长组尽可能向上滚到 clamp）；页面滚动到「保存」；「其他入口」帮助弹窗点开/「知道了」关闭；点已勾 AI 开关出现「该功能暂未适配」toast 且不变；点「保存」toast 且不保存、不退页；临时方向驱动下设置页横竖多轮保持展开态/滚动/进程，随后已删除驱动并重装 365545 字节干净包，12s 后仍竖屏。其余未适配控件未逐个真机点按（同 handler），其余 3 个帮助弹窗仅代码接线，不能算逐个通过。
+- 未做（不冒充）：设置页的保存/偏好写入与所有底层能力（AI/OCR/模型/系统日历/提醒/ntfy/同步/对账/备份导出/配置码/主题换肤/更新检查/权限跳转/关于/隐私/引导/体检/日志）；全部日程、对账、同步/冲突、体检/关于/隐私/引导/导入导出/配置码/模型/ntfy 等其余原版页面与功能；OCR/截图识别/AI/ntfy/系统日历/提醒/权限/同步；状态灯真实计算（现为原版默认静态文案）；未做与 Android 的像素级并排量测（设置页仅结构/文案对照，细节未量测）。
 - 已清除（此前被本人否决）：勾选完成、自创「横/竖」按钮、自创简化表单/卡片/副标题/配色、占位启动页与「鸿蒙原生版启动中」用户可见文案。`harmony/REPLICA_STATUS.md` 第二节列出反例与 grep 自查。

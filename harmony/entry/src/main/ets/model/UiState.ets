@@ -18,6 +18,9 @@ export class UiState {
   scrollOffset: number = 0;
   widthVp: number = 0;
   heightVp: number = 0;
+  // 设置页（SettingsActivity 每次 onCreate 都全收起；这里只在旋转重建时兜住，不写盘）
+  settingsExpanded: boolean[] = [false, false, false, false, false, false, false, false];
+  settingsScrollOffset: number = 0;
 }
 
 export const uiState: UiState = new UiState();

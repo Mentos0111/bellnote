@@ -1,0 +1,677 @@
+import { uiState } from '../model/UiState';
+
+// Android 3.21.9 values/colors.xml + themes.xml（默认 Ink 浅色主题）
+const WINDOW_BG = '#F7F7F6';
+const SURFACE = '#FFFFFF';
+const CARD_STROKE = '#E6EDEB';
+const ICON_BG = '#F1F5F4';
+const PRIMARY = '#1F2321';
+const PRIMARY_DARK = '#0E1110';
+const TEXT_PRIMARY = '#15181A';
+const TEXT_SECONDARY = '#6D7375';
+const ON_PRIMARY = '#FFFFFF';
+const ACCENT = '#9A7B2E';
+
+const SYNC_OFF_SUMMARY = '未开启（默认关闭）。只同步 Bellnote 自己的待办账本；开启时可选「仅 Bellnote」或「系统日历全部待办」（可写日历、今天起未结束；含参会人的只读副本不回写）。不同步日历账号、设置、AI Key、ntfy 收件设置和日志。';
+const VERSION_HINT = '当前版本 3.21.9。每次打开 App 会自动查一次；这里可以手动再查。';
+const VERBOSE_HINT_OFF = '默认关闭。打开后会记录消息标题、正文和请求 URL，只存本机应用私有目录，24 小时后自动清除；关掉开关立即删除。';
+
+/**
+ * Android 3.21.9「设置」页（activity_settings.xml + SettingsActivity.kt）。
+ * 8 个分组每次打开都从全收起开始（Kotlin setupSections 的运行时初值，覆盖 XML 里 groupEngine 可见、arrowInput rotation=90 的静态初值）。
+ * 本轮只接：标题展开/收起、箭头旋转、展开后滚动定位、页面滚动、返回、4 个原版帮助弹窗。
+ * 其它控件保留原版外观/顺序/文案，点击统一提示「该功能暂未适配」，不写入任何设置。
+ */
+@Component
+export struct SettingsPage {
+  @State expanded: boolean[] = [false, false, false, false, false, false, false, false];
+  @State viewportHeight: number = 0;
+  onBack: () => void = () => {
+  };
+  private scroller: Scroller = new Scroller();
+  private headTops: number[] = [0, 0, 0, 0, 0, 0, 0, 0];
+  private headHeights: number[] = [54, 54, 54, 54, 54, 54, 54, 54];
+  private groupHeights: number[] = [0, 0, 0, 0, 0, 0, 0, 0];
+
+  aboutToAppear(): void {
+    // 旋转/组件重建时恢复当前展开态与滚动位置；不写盘，下次从抽屉进入仍是全收起（与原版 onCreate 一致）。
+    if (uiState.settingsExpanded.length === 8) {
+      this.expanded = uiState.settingsExpanded.slice();
+    } else {
+      this.expanded = [false, false, false, false, false, false, false, false];
+    }
+    setTimeout(() => {
+      try {
+        this.scroller.scrollTo({ xOffset: 0, yOffset: uiState.settingsScrollOffset, animation: false });
+      } catch (e) {
+        // ignore
+      }
+    }, 100);
+  }
+
+  private notAvailable(): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: '该功能暂未适配', duration: 2000 });
+    } catch (e) {
+      // ignore
+    }
+  }
+
+  private toggleSection(index: number): void {
+    const next: boolean[] = this.expanded.slice();
+    next[index] = !next[index];
+    this.expanded = next;
+    uiState.settingsExpanded = next.slice();
+    if (next[index]) {
+      setTimeout(() => {
+        this.bringSectionIntoView(index);
+      }, 200);
+    }
+  }
+
+  /**
+   * SettingsActivity.bringSectionIntoView：展开 200ms 后（等高度动画结束），
+   * 若这一组的下半截还在屏幕外，就把标题滚到离顶部 8dp 附近。
+   */
+  private bringSectionIntoView(index: number): void {
+    const headTop = this.headTops[index] + 8;
+    const headHeight = this.headHeights[index];
+    const groupHeight = this.groupHeights[index];
+    let current = 0;
+    try {
+      current = this.scroller.currentOffset().yOffset;
+    } catch (e) {
+      current = uiState.settingsScrollOffset;
+    }
+    const visibleBelow = this.viewportHeight - (headTop - current) - headHeight;
+    if (groupHeight > visibleBelow) {
+      const target = Math.max(0, headTop - 8);
+      this.scroller.scrollTo({ xOffset: 0, yOffset: target, animation: true });
+    }
+  }
+
+  private showHelp(kind: string): void {
+    let title = '其他入口';
+    let message = '';
+    if (kind === 'entry') {
+      title = '其他入口';
+      message = '除了首页输入框，还有两条更快的路：\n\n' +
+        '· 侧边栏：系统侧边栏只能手动添加 App，而且只认「有桌面图标的应用」。点「加入侧边栏」会先显示出「Bellnote 截屏记」' +
+        '并打开侧边栏设置，在「全部」里把它拖进去；加好后回来点「隐藏桌面入口」，桌面就不多图标，侧边栏那个入口照常能用。\n' +
+        '· 通知栏：下拉通知栏点「记一条」，直接回首页并聚焦输入框。';
+    } else if (kind === 'a11y') {
+      title = '系统权限';
+      message = '· 截屏服务（无障碍）：只用来截当前屏幕，不读输入内容；不开就不能从侧边栏点一下截屏。\n' +
+        '· 通知：光有「允许通知」还不够，系统里还得开「横幅通知」（或把重要程度调高），截图提醒、待办回执才会弹窗。\n' +
+        '  这个开关 App 自己改不了，点上面的「通知权限」按钮会直接跳到系统通知页。\n' +
+        '· 推送不需要任何系统权限：Bellnote 自己定时去 ntfy 服务器拉。';
+    } else if (kind === 'reconcile') {
+      title = '对账';
+      message = '定时把本地的待办清单和系统日历对一遍，' +
+        '发现「清单有、日历没有」「日历被删了」「时间被改了」会提醒你。\n\n' +
+        '· 通知开关：控制对账发现问题时要不要弹提醒。\n' +
+        '· 立即对账：不看间隔，马上跑一次。';
+    } else {
+      title = '备份';
+      message = '· 导出 .ics：把 Bellnote 里记的待办导成日历文件，可以导进别的日历 App。\n' +
+        '· 备份账本：导出 JSON（待办 + 它们和系统日历事件的对应关系），换机或重装后拿来核对，不会自动还原。\n' +
+        '· 生成 / 导入配置码：把「配色主题 + ntfy 主题」编成一串字发给朋友，她粘贴后一次设好；\n' +
+        '  这串码不含 API Key，也不含任何待办。';
+    }
+    AlertDialog.show({
+      title: title,
+      message: message,
+      confirm: {
+        value: '知道了',
+        action: () => {
+        }
+      }
+    });
+  }
+
+  // ---------------- 原版基础样式（themes.xml / drawable） ----------------
+
+  @Builder
+  hint(text: string, marginTop: number, marginBottom: number) {
+    Text(text)
+      .width('100%')
+      .fontSize(12)
+      .lineHeight(18)
+      .fontColor(TEXT_SECONDARY)
+      .margin({ top: marginTop, bottom: marginBottom })
+  }
+
+  @Builder
+  formLabel(text: string, marginTop: number) {
+    Text(text)
+      .width('100%')
+      .fontSize(12)
+      .fontColor(TEXT_SECONDARY)
+      .letterSpacing(0.24)
+      .margin({ top: marginTop })
+  }
+
+  @Builder
+  sectionSubLabel(text: string, marginTop: number) {
+    Text(text)
+      .width('100%')
+      .fontSize(13)
+      .fontWeight(FontWeight.Bold)
+      .fontColor(TEXT_PRIMARY)
+      .margin({ top: marginTop, bottom: 2 })
+  }
+
+  @Builder
+  helpButton(kind: string) {
+    Stack() {
+      Image($r('app.media.ic_help_primary'))
+        .width(18)
+        .height(18)
+    }
+    .width(32)
+    .height(32)
+    .borderRadius(16)
+    .backgroundColor(ICON_BG)
+    .border({ width: 1, color: CARD_STROKE })
+    .onClick(() => {
+      this.showHelp(kind);
+    })
+  }
+
+  @Builder
+  subHeadWithHelp(title: string, kind: string) {
+    Row() {
+      Text(title)
+        .layoutWeight(1)
+        .fontSize(13)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(TEXT_PRIMARY)
+        .margin({ bottom: 2 })
+      this.helpButton(kind)
+    }
+    .width('100%')
+    .padding({ top: 14 })
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  groupHead(index: number, title: string, helpKind: string) {
+    Row() {
+      Row() {
+        Text(title)
+          .fontSize(13)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(TEXT_SECONDARY)
+      }
+      .layoutWeight(1)
+      .height(36)
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        this.toggleSection(index);
+      })
+
+      if (helpKind.length > 0) {
+        this.helpButton(helpKind)
+      }
+
+      Row() {
+        Image($r('app.media.ic_chevron_right'))
+          .width(20)
+          .height(20)
+          .rotate({ angle: this.expanded[index] ? 90 : 0 })
+          .animation({ duration: 150, curve: Curve.EaseOut })
+      }
+      .height(36)
+      .padding({ left: 6 })
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        this.toggleSection(index);
+      })
+    }
+    .width('100%')
+    .height(54)
+    .padding({ top: 12, bottom: 6 })
+    .alignItems(VerticalAlign.Center)
+    .onAreaChange((oldValue: Area, newValue: Area) => {
+      const h = parseFloat(newValue.height.toString());
+      if (!isNaN(h)) {
+        this.headHeights[index] = h;
+      }
+      if (newValue.position !== undefined && newValue.position.y !== undefined) {
+        const y = parseFloat(newValue.position.y.toString());
+        if (!isNaN(y)) {
+          this.headTops[index] = y;
+        }
+      }
+    })
+  }
+
+  @Builder
+  tonalButton(label: string, marginTop: number) {
+    Button(label, { type: ButtonType.Normal })
+      .width('100%')
+      .height(44)
+      .fontSize(15)
+      .fontWeight(FontWeight.Bold)
+      .fontColor(PRIMARY)
+      .backgroundColor(SURFACE)
+      .borderRadius(16)
+      .border({ width: 1, color: CARD_STROKE })
+      .margin({ top: marginTop })
+      .onClick(() => {
+        this.notAvailable();
+      })
+  }
+
+  @Builder
+  checkboxRow(label: string, checked: boolean, dim: boolean, marginTop: number) {
+    Row() {
+      Stack() {
+        if (checked) {
+          Row()
+            .width(20)
+            .height(20)
+            .borderRadius(3)
+            .backgroundColor(ACCENT)
+          Image($r('app.media.ic_check_white'))
+            .width(16)
+            .height(16)
+        } else {
+          Row()
+            .width(20)
+            .height(20)
+            .borderRadius(3)
+            .border({ width: 2, color: TEXT_SECONDARY })
+        }
+      }
+      .width(20)
+      .height(20)
+
+      Text(label)
+        .layoutWeight(1)
+        .fontSize(15)
+        .lineHeight(22)
+        .fontColor(TEXT_PRIMARY)
+        .margin({ left: 12 })
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 48 })
+    .padding({ top: 8, bottom: 8 })
+    .alignItems(VerticalAlign.Center)
+    .opacity(dim ? 0.45 : 1)
+    .margin({ top: marginTop })
+    .onClick(() => {
+      // 静态初值只还原原版默认外观；不允许现场切换，避免假开关。
+      this.notAvailable();
+    })
+  }
+
+  @Builder
+  spinnerRow(value: string, marginTop: number) {
+    Row() {
+      Text(value)
+        .layoutWeight(1)
+        .fontSize(16)
+        .fontColor(TEXT_PRIMARY)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .width('100%')
+    .height(48)
+    .padding({ left: 10, right: 10 })
+    .backgroundColor(SURFACE)
+    .borderRadius(14)
+    .border({ width: 1, color: CARD_STROKE })
+    .margin({ top: marginTop })
+    .alignItems(VerticalAlign.Center)
+    .onClick(() => {
+      this.notAvailable();
+    })
+  }
+
+  @Builder
+  inputBox(value: string, marginTop: number) {
+    Row() {
+      Text(value)
+        .width('100%')
+        .fontSize(16)
+        .fontColor(TEXT_PRIMARY)
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+    .backgroundColor(SURFACE)
+    .borderRadius(14)
+    .border({ width: 1, color: CARD_STROKE })
+    .margin({ top: marginTop })
+    .onClick(() => {
+      this.notAvailable();
+    })
+  }
+
+  @Builder
+  engineCard(title: string, state: string, lit: boolean) {
+    Column() {
+      Row() {
+        Text(title)
+          .layoutWeight(1)
+          .fontSize(14)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(lit ? ON_PRIMARY : TEXT_PRIMARY)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Image($r('app.media.ic_check_white'))
+          .width(16)
+          .height(16)
+          .visibility(lit ? Visibility.Visible : Visibility.Hidden)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      Text(state)
+        .width('100%')
+        .fontSize(12)
+        .fontColor(lit ? ON_PRIMARY : TEXT_SECONDARY)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .margin({ top: 6 })
+    }
+    .layoutWeight(1)
+    .height(92)
+    .padding({ left: 14, right: 12 })
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Start)
+    .backgroundColor(lit ? PRIMARY : SURFACE)
+    .borderRadius(15)
+    .border({ width: lit ? 0 : 1, color: CARD_STROKE })
+    .onClick(() => {
+      this.notAvailable();
+    })
+  }
+
+  // ---------------- 1. 识别方式（headEngine/groupEngine） ----------------
+
+  @Builder
+  sectionEngine() {
+    Column() {
+      this.hint('AI 是可选的增强：关着的时候只用本机规则，不联网、也不上传；开了才会把文字或图片发给模型。', 8, 4)
+      this.checkboxRow('允许用 AI 识别', true, false, 4)
+      this.checkboxRow('文字识别用 AI（编辑页的「让 AI 再认一次」）', false, false, 0)
+      this.checkboxRow('截图识别用 AI（下面两张卡里选云端 / 本地模型）', true, false, 0)
+      this.hint('看图识字一直开着（本地 OCR，不联网）。两张卡决定要不要再加模型，点卡片进设置。', 2, 8)
+
+      Row({ space: 12 }) {
+        this.engineCard('云端模型', '已开 · 缺 Key', true)
+        this.engineCard('本地模型', '未启用', false)
+      }
+      .width('100%')
+
+      this.hint('两张都亮时先试云端模型，不行再试本地模型，最后退到看图识字；两张都不亮就只用看图识字。', 8, 0)
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .onAreaChange((oldValue: Area, newValue: Area) => {
+      this.groupHeights[0] = parseFloat(newValue.height.toString());
+    })
+  }
+
+  // ---------------- 2. 输入渠道（headInput/groupInput） ----------------
+
+  @Builder
+  sectionInput() {
+    Column() {
+      this.checkboxRow('截完图提醒我识别', true, false, 12)
+      this.tonalButton('允许读取相册', 10)
+      this.subHeadWithHelp('其他入口', 'entry')
+      this.formLabel('侧边栏', 6)
+      this.tonalButton('显示桌面入口', 4)
+      this.tonalButton('加入侧边栏', 10)
+      this.formLabel('通知栏', 16)
+      this.tonalButton('添加通知栏磁贴', 4)
+      this.formLabel('高级', 16)
+      this.tonalButton('第三方通道', 4)
+      // tvNtfySummary：未启用时 GONE，原版不占地方
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .onAreaChange((oldValue: Area, newValue: Area) => {
+      this.groupHeights[1] = parseFloat(newValue.height.toString());
+    })
+  }
+
+  // ---------------- 3. 日历与同步（headCalendar/groupCalendar） ----------------
+
+  @Builder
+  sectionCalendar() {
+    Column() {
+      this.sectionSubLabel('目标日历', 4)
+      this.spinnerRow('（先授权日历权限）', 6)
+      this.hint('读不到日历列表：先点下面的「日历读写权限」', 0, 0)
+      this.tonalButton('创建本地日历', 10)
+      this.tonalButton('日历读写权限', 10)
+      this.sectionSubLabel('提醒（分钟，逗号分隔，最多 3 条）', 14)
+      this.inputBox('1440,60', 6)
+      this.subHeadWithHelp('日历对账', 'reconcile')
+      this.checkboxRow('定时对账（本地清单 vs 手机日历）', true, false, 4)
+      this.formLabel('对账间隔', 16)
+      this.spinnerRow('30 分钟', 0)
+      this.checkboxRow('有差异时发通知', true, false, 12)
+      this.tonalButton('立即对账', 10)
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .onAreaChange((oldValue: Area, newValue: Area) => {
+      this.groupHeights[2] = parseFloat(newValue.height.toString());
+    })
+  }
+
+  // ---------------- 4. 备份（headBackup/groupBackup） ----------------
+
+  @Builder
+  sectionBackup() {
+    Column() {
+      this.tonalButton('导出 .ics', 6)
+      this.tonalButton('备份账本', 10)
+      this.tonalButton('生成配置码', 10)
+      this.tonalButton('导入配置码', 10)
+      this.hint('配置码只带配色主题和 ntfy 主题，方便把手机借给家人朋友用；不含 API Key，也不含待办。', 8, 0)
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .onAreaChange((oldValue: Area, newValue: Area) => {
+      this.groupHeights[3] = parseFloat(newValue.height.toString());
+    })
+  }
+
+  // ---------------- 5. 跨设备同步（headSync/groupSync） ----------------
+
+  @Builder
+  sectionSync() {
+    Column() {
+      this.hint(SYNC_OFF_SUMMARY, 8, 0)
+      this.tonalButton('打开跨设备同步', 10)
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .onAreaChange((oldValue: Area, newValue: Area) => {
+      this.groupHeights[4] = parseFloat(newValue.height.toString());
+    })
+  }
+
+  // ---------------- 6. 外观（headAppearance/groupAppearance） ----------------
+
+  @Builder
+  sectionAppearance() {
+    Column() {
+      this.formLabel('配色主题', 4)
+      this.spinnerRow('墨黑（默认）', 0)
+      this.formLabel('明暗', 16)
+      this.spinnerRow('跟随系统', 0)
+      this.formLabel('进度条', 16)
+      this.spinnerRow('整卡铺色', 0)
+      this.checkboxRow('显示今天进度条', true, false, 12)
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .onAreaChange((oldValue: Area, newValue: Area) => {
+      this.groupHeights[5] = parseFloat(newValue.height.toString());
+    })
+  }
+
+  // ---------------- 7. 版本信息（headVersion/groupVersion） ----------------
+
+  @Builder
+  sectionVersion() {
+    Column() {
+      this.tonalButton('检查更新', 10)
+      this.hint(VERSION_HINT, 6, 0)
+      this.tonalButton('关于 Bellnote', 10)
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .onAreaChange((oldValue: Area, newValue: Area) => {
+      this.groupHeights[6] = parseFloat(newValue.height.toString());
+    })
+  }
+
+  // ---------------- 8. 诊断与帮助（headDiagnostics/groupDiagnostics） ----------------
+
+  @Builder
+  sectionDiagnostics() {
+    Column() {
+      this.tonalButton('诊断与反馈', 10)
+      this.hint('版本、机型、设置和运行信息，自动打成一个包', 6, 0)
+      this.checkboxRow('记录详细日志（24 小时）', false, false, 12)
+      this.hint(VERBOSE_HINT_OFF, 0, 0)
+      this.tonalButton('隐私政策', 10)
+      this.tonalButton('新手引导', 6)
+      this.tonalButton('运行体检', 6)
+      this.subHeadWithHelp('系统权限', 'a11y')
+      this.tonalButton('开启截屏服务', 10)
+      this.tonalButton('允许通知', 10)
+      this.tonalButton('电池白名单', 10)
+      this.tonalButton('自启动', 10)
+      this.tonalButton('崩溃日志', 10)
+      this.tonalButton('应用详情', 10)
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .onAreaChange((oldValue: Area, newValue: Area) => {
+      this.groupHeights[7] = parseFloat(newValue.height.toString());
+    })
+  }
+
+  // ---------------- ActionBar（Theme.NtfyCalendar 深色底 + 白返回箭头 + 标题「设置」） ----------------
+
+  @Builder
+  topBar() {
+    Row() {
+      Row() {
+        Text('←')
+          .fontSize(26)
+          .fontColor(ON_PRIMARY)
+      }
+      .width(44)
+      .height(44)
+      .justifyContent(FlexAlign.Center)
+      .onClick(() => {
+        this.onBack();
+      })
+
+      Text('设置')
+        .fontSize(20)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(ON_PRIMARY)
+        .margin({ left: 4 })
+      Blank()
+    }
+    .width('100%')
+    .height(56)
+    .backgroundColor(PRIMARY_DARK)
+    .alignItems(VerticalAlign.Center)
+  }
+
+  build() {
+    Column() {
+      this.topBar()
+      Scroll(this.scroller) {
+        Column() {
+          this.groupHead(0, '识别方式', '')
+          if (this.expanded[0]) {
+            this.sectionEngine()
+          }
+
+          this.groupHead(1, '输入渠道', '')
+          if (this.expanded[1]) {
+            this.sectionInput()
+          }
+
+          this.groupHead(2, '日历与同步', '')
+          if (this.expanded[2]) {
+            this.sectionCalendar()
+          }
+
+          this.groupHead(3, '备份', 'backup')
+          if (this.expanded[3]) {
+            this.sectionBackup()
+          }
+
+          this.groupHead(4, '跨设备同步', '')
+          if (this.expanded[4]) {
+            this.sectionSync()
+          }
+
+          this.groupHead(5, '外观', '')
+          if (this.expanded[5]) {
+            this.sectionAppearance()
+          }
+
+          this.groupHead(6, '版本信息', '')
+          if (this.expanded[6]) {
+            this.sectionVersion()
+          }
+
+          this.groupHead(7, '诊断与帮助', '')
+          if (this.expanded[7]) {
+            this.sectionDiagnostics()
+          }
+
+          Button('保存', { type: ButtonType.Normal })
+            .width('100%')
+            .height(44)
+            .fontSize(16)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(ON_PRIMARY)
+            .backgroundColor(PRIMARY)
+            .borderRadius(18)
+            .margin({ top: 26 })
+            .onClick(() => {
+              this.notAvailable();
+            })
+        }
+        .width('100%')
+        .padding({ left: 20, right: 20, top: 8, bottom: 28 })
+        .alignItems(HorizontalAlign.Start)
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .scrollBar(BarState.Auto)
+      .align(Alignment.Top)
+      .onAreaChange((oldValue: Area, newValue: Area) => {
+        const h = parseFloat(newValue.height.toString());
+        if (!isNaN(h)) {
+          this.viewportHeight = h;
+        }
+      })
+      .onDidScroll((xOffset: number, yOffset: number, scrollState: ScrollState) => {
+        try {
+          uiState.settingsScrollOffset = this.scroller.currentOffset().yOffset;
+        } catch (e) {
+          // ignore
+        }
+      })
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(WINDOW_BG)
+  }
+}

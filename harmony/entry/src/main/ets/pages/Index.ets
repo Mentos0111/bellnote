@@ -1,4 +1,4 @@
-﻿import { preferences } from '@kit.ArkData';
+import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import {
   alignedNextHour, clock, dayLabel, defaultEditStart, EXPIRED_LABEL, fullTime, groupByDay, GroupedTodos,
@@ -7,6 +7,7 @@ import {
 } from '../model/TodoModel';
 import { uiState } from '../model/UiState';
 import { quickParse } from '../parser/QuickParse';
+import { SettingsPage } from './SettingsPage';
 
 // Android 3.21.9 values/colors.xml（默认 Ink 浅色主题）
 const WINDOW_BG = '#F7F7F6';
@@ -423,7 +424,33 @@ struct Index {
       }, 120);
       return;
     }
+    if (key === 'settings') {
+      // SettingsActivity 每次新建都从 8 组全收起、滚动在顶部开始（setupSections，不记展开态）
+      uiState.settingsExpanded = [false, false, false, false, false, false, false, false];
+      uiState.settingsScrollOffset = 0;
+      this.screen = 'settings';
+      this.stashUi();
+      return;
+    }
     this.unimplemented(key);
+  }
+
+  private leaveSettings(): void {
+    this.screen = 'home';
+    this.stashUi();
+  }
+
+  onBackPress(): boolean {
+    if (this.drawerOpen) {
+      this.drawerOpen = false;
+      uiState.drawerOpen = false;
+      return true;
+    }
+    if (this.screen === 'settings') {
+      this.leaveSettings();
+      return true;
+    }
+    return false;
   }
 
   // ---------------- 首页 builders ----------------
@@ -1127,7 +1154,14 @@ struct Index {
 
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
-      if (this.isWide()) {
+      if (this.screen === 'settings') {
+        // 设置是独立原版页面：竖屏/宽屏都保持 activity_settings.xml 的单列顺序与 20dp 留白，不套用首页的左右分栏。
+        SettingsPage({
+          onBack: () => {
+            this.leaveSettings();
+          }
+        })
+      } else if (this.isWide()) {
         // 横屏/宽窗（vp ≥ 720）：左列 = 原版首页（顶栏/快速记/状态灯/分组列表），右列 = 原版编辑页表单常驻，
         // 同样控件/文案/颜色/尺寸，只做左右分列的响应式排布；竖屏仍是 Android 原版单屏顺序。
         Column() {

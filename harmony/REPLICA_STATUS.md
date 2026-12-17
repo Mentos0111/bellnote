@@ -1,8 +1,7 @@
 # 鸿蒙原生版 · 1:1 复刻 Android 3.21.9 · 对照表与现状（2026-12-17）
 
-> **先说实话**：目前只是「首页/抽屉/编辑页/快速记一条的代码按 Android 3.21.9 原版布局、文案、尺寸、颜色写了一版并在本机 hvigor 编译通过」；
-> **没有重装到平板、没有真机截图、没有和原版并排对照，所以现在不能写 1:1 已通过，更不是全量完成。**
-> 之前的简化版（勾选完成等）已撤下，代码里不再有那些自创控件；启动占位页和「鸿蒙原生版启动中」文案已从工程删除。平板上的骨架包已由总管卸载（本次没有向平板安装任何新包）。
+> **先说实话（2026-12-17 16:25 更新）**：首页/抽屉/编辑页/快速记一条以及本轮新增的**设置页首轮**已在 MatePad 11.5 真机运行并留截图。设置页的 8 组标题/顺序/控件/文案/默认全收起/展开收起/滚动/帮助弹窗/未适配 toast/返回，按 3.21.9 资源与真机截图为「**结构/文案已对照，细节未量测**」；全量 1:1 **仍未完成**，不能写 1:1 已通过。
+> 之前的简化版（勾选完成等）已撤下，代码里不再有那些自创控件；启动占位页和「鸿蒙原生版启动中」文案已从工程删除。设置页仅做外观与安全本地交互，所有底层设置写入/能力均未接，不冒充已实现。
 
 ## 一、从 Android 3.21.9 抄下来的基准（逐项）
 
@@ -40,12 +39,99 @@
 - 状态：**移植完成、仅本机编译通过，未真机验证解析结果**（可能因 JS/ArkTS 正则差异有边角未对齐）。
 
 ### 4) 其它 Android 页面（本轮**未做**，不冒充完成）
-- 设置 `activity_settings.xml`/`SettingsActivity.kt`：未做（抽屉入口保留，点击提示「该功能暂未适配」）。
+- 设置 `activity_settings.xml`/`SettingsActivity.kt`：**本轮第一轮已做**（详见上方第 5 小节对照表与下方实测；8 组外观/文案/展开收起/滚动/返回/帮助弹窗已接，设置保存与所有底层能力未接）。
 - 全部日程 `activity_all_events.xml`/`AllEventsActivity.kt`：未做。对账 `activity_reconcile.xml`/`ReconcileActivity.kt`：未做。
 - 同步页/同步范围/冲突页（`activity_sync.xml`、`SyncActivity.kt`、`activity_sync_conflict.xml`、`SyncConflictActivity.kt`）：未做。
 - 运行体检 `activity_health.xml`/`HealthActivity.kt`、设置里的引导/关于/隐私/反馈/导入导出/配置码/云模型/本地模型/ntfy 页：未做。
 - 引导页 OnboardingActivity、隐私政策同意页、首次截图引擎选择弹窗、开屏动效、版本更新检查、通知/权限/日历/系统日历/提醒、OCR/截图识别/AI/ntfy/同步网络：未做。原版能看见的这些入口/状态未逐屏实现；未自造替代页面。
 - 首页两颗状态灯目前是原版未配置时的静态文案（「1 项可优化」/「推送未开」）；没有原版 HealthInspector / StatusLines 真实逻辑（缺口）。
+
+### 5) 设置页 —— `activity_settings.xml` + `SettingsActivity.kt`（3.21.9，本轮）
+唯一蓝本：`app/src/main/res/layout/activity_settings.xml` 全 795 行、`SettingsActivity.kt`、`strings.xml` 被引用条目、`colors.xml`、`themes.xml` 的 Settings/Section/Hint/Form/Btn 样式、`bg_card*`/`bg_input`/`bg_button_tonal`/`bg_button_primary`/`bg_icon_circle`/`ic_chevron_right`/`ic_nav_check`/`ic_nav_help`。实现：`harmony/entry/src/main/ets/pages/SettingsPage.ets`（独立组件），`Index.ets` 只接抽屉/返回。**运行时基准优先于 XML 初值**：`SettingsActivity.onCreate → setupSections()` 把 8 组全部 `GONE`、箭头旋转 0（覆盖 XML 里 `groupEngine` 默认可见与 `arrowInput rotation=90` 的静态初值），每次打开都从全收起开始、不记展开态。默认勾选/选项值抄 `Prefs.kt` 首次安装默认值 + Kotlin 选中逻辑（只为还原原版默认外观；静态勾选不会随点按改变、不写盘）。
+
+| 原版控件（id） | 原版 3.21.9 样式/文案/默认态 | 本轮 Harmony 实现与状态 |
+|---|---|---|
+| 根 `settingsScroll` | ScrollView，背景 `bnWindowBg #F7F7F6`；内 LinearLayout 左右 20dp、上 8dp、下 28dp，单列竖排 | `SettingsPage.build()`：topBar 56 高 `#0E1110` + Scroll + Column padding L/R20 T8 B28；竖/横屏都保持原版单列（不套首页分栏） |
+| ActionBar | `Theme.NtfyCalendar` 深色底 `#0E1110`；白返回箭头、标题 `title_settings`「设置」20sp bold 白；返回 finish | 同规格 56 高顶栏、`←` + 「设置」20 bold 白；点箭头 `onBack` 回首页；系统返回键 `onIndex.onBackPress` 也回首页 |
+| 8 个 `head*` 分组标题 | `SettingsGroupHead`：宽 match、minHeight 54dp、padding T12 B6、gravity center_vertical；`SectionLabel` 13sp bold `bnTextSecondary #6D7375`；箭头 20dp `ic_chevron_right` tint secondary、初始 rotation 0；标题 + 可选问号 + 箭头 | `groupHead(index,title,helpKind)`：minHeight 54、padding T12 B6、13 bold `#6D7375`；箭头 20×20 `ic_chevron_right`，展开 `rotate 90°`，`.animation({duration:150,curve:Decelerate})`；标题区/箭头区整块可点，问号单独只开说明 |
+| 顺序 1 | 「识别方式」；无问号；默认收起 | 组 0 同文案/顺序/初始 `false`；标题与箭头可展开/收起 |
+| 顺序 2 | 「输入渠道」；无问号；默认收起 | 组 1 同 |
+| 顺序 3 | 「日历与同步」；无问号；默认收起 | 组 2 同 |
+| 顺序 4 | 「备份」；标题右有问号 `btnHelpBackup`（32dp 圆形 `#F1F5F4` 底、1dp `#E6EDEB` 边、内 18dp `ic_nav_help` 染 `bnPrimary #1F2321`），再箭头（marginStart 6dp）；默认收起 | 组 3 同；`helpButton('backup')` 打开原版「备份」说明 |
+| 顺序 5 | 「跨设备同步」；无问号；默认收起 | 组 4 同 |
+| 顺序 6 | 「外观」；无问号；默认收起 | 组 5 同 |
+| 顺序 7 | `version_group_title`「版本信息」；无问号；默认收起 | 组 6 同 |
+| 顺序 8 | 「诊断与帮助」；无问号（组内「系统权限」小节有问号 `btnHelpA11y`）；默认收起 | 组 7 同 |
+| 展开定位 `bringSectionIntoView` | 点开后 200ms 等高度动画完；`visibleBelow = scroll.height - (head.top - scrollY) - head.height`；若 `group.height > visibleBelow`，`smoothScrollTo(0, head.top - 8dp)`（不小于 0） | `toggleSection` 同步翻转数组；200ms 后 `bringSectionIntoView` 用 `headTops/headHeights/groupHeights`（`onAreaChange` 记录）与 `Scroller.currentOffset().yOffset` 按同一公式；必要时 `scrollTo(animation:true)`，目标 `max(0, headTop-8)`（内容坐标含顶部 8vp padding） |
+| 组 1 提示 1 | `HintText` 12sp secondary、行距额外 2dp、marginTop8 bottom4：「AI 是可选的增强：关着的时候只用本机规则，不联网、也不上传；开了才会把文字或图片发给模型。」 | `hint(...,8,4)`：12sp `#6D7375`、lineHeight 18、同样文案（逐字核对） |
+| 组 1 `cbAiMaster` | CheckBox「允许用 AI 识别」，marginTop4；默认 `Prefs.aiAllowed=true` 已勾 | `checkboxRow(...,checked:true,false,4)`：原版方形勾选框（20dp 圆角3、默认勾选填充 `bnAccent #9A7B2E` + 白勾）——**仅还原原版默认外观**，点按只提示不切换 |
+| 组 1 `cbAiText` | CheckBox「文字识别用 AI（编辑页的「让 AI 再认一次」）」，默认 false；master 开时 alpha1，关时 0.45 | `checkboxRow(...,false,false,0)` 未勾、正常透明度；点按提示不切换 |
+| 组 1 `cbAiImage` | CheckBox「截图识别用 AI（下面两张卡里选云端 / 本地模型）」，默认 `aiImageEnabled=cloudModelEnabled||localModelEnabled`=true；master 开时 alpha1 | `checkboxRow(...,true,false,0)` 仅还原默认勾选外观；点按提示不切换 |
+| 组 1 提示 2 | HintText marginTop2 bottom8：「看图识字一直开着（本地 OCR，不联网）。两张卡决定要不要再加模型，点卡片进设置。」 | `hint(...,2,8)` 同文案 |
+| 组 1 `cardCloud` | 两张卡横排、各 weight1、中间 12dp 占位；高 92dp、圆角15、padding L14 R12、gravity center_vertical。云端默认 `cloudOn=true`（无 Key）→ `bg_card_primary` 主色填满 `#1F2321`、无边框；`tvCardCloudTitle`「云端模型」14sp bold `onPrimary` 白；右上 `cardCloudCheck` 16dp `ic_nav_check` tint `onPrimary`（可见，占位常驻）；`tvCardCloudState` marginTop6 12sp 白「已开 · 缺 Key」 | `engineCard('云端模型','已开 · 缺 Key',true)`：layoutWeight1、h92、radius15、padding L14 R12、bg `#1F2321`、标题14 bold 白、16dp 白勾可见、状态12 白 marginTop6；点按提示 |
+| 组 1 `cardLocal` | 本地卡：默认 `localOn=false` → `bg_card` 白/圆角15/1dp `#E6EDEB`；标题「本地模型」14 bold `textPrimary #15181A`；`cardLocalCheck` INVISIBLE（占位保留，tint primary）；状态「未启用」12sp secondary marginTop6 | `engineCard('本地模型','未启用',false)`：白底/描边/半径15、标题14 bold `#15181A`、勾 `Visibility.Hidden` 占 16dp、状态12 `#6D7375` marginTop6；点按提示 |
+| 组 1 提示 3 | HintText marginTop8：「两张都亮时先试云端模型，不行再试本地模型，最后退到看图识字；两张都不亮就只用看图识字。」 | `hint(...,8,0)` 同文案 |
+| 组 2 `cbShotWatch` | CheckBox「截完图提醒我识别」marginTop12，默认 `shotWatchEnabled=true` 已勾 | `checkboxRow(...,true,false,12)` 仅默认外观；点按提示不切换 |
+| 组 2 `btnMediaPerm` | BtnTonal marginTop10「允许读取相册」 | `tonalButton('允许读取相册',10)`：h44、全宽、白底、1dp `#E6EDEB`、radius16、15 bold `#1F2321`；点按提示 |
+| 组 2 小节「其他入口」 | `SettingsSubHead` paddingTop14，左 `SectionSubLabel` 13 bold primary（marginTop0、bottom2），右 `SettingsHelpButton` 问号 btnHelpEntry | `subHeadWithHelp('其他入口','entry')` + 32dp 问号按钮；纯本地弹窗标题「其他入口」、正文/按钮逐字同 Kotlin、`知道了` |
+| 组 2 `FormLabel` 侧边栏 | FormLabel marginTop6「侧边栏」12sp secondary letterSpacing .02 | `formLabel('侧边栏',6)`：12sp `#6D7375` letterSpacing .24 |
+| 组 2 `btnSidebarEntry` | BtnTonal marginTop4；默认 alias disabled → `sidebar_entry_show`「显示桌面入口」 | `tonalButton('显示桌面入口',4)`；点按提示不切换为隐藏 |
+| 组 2 `btnSidebarGuide` | BtnTonal marginTop10「加入侧边栏」 | `tonalButton('加入侧边栏',10)`；点按提示 |
+| 组 2 `FormLabel` 通知栏 | 默认 marginTop16「通知栏」 | `formLabel('通知栏',16)` |
+| 组 2 `btnTileGuide` | BtnTonal marginTop4「添加通知栏磁贴」 | `tonalButton('添加通知栏磁贴',4)`；点按提示 |
+| 组 2 `FormLabel` 高级 | 默认 marginTop16「高级」 | `formLabel('高级',16)` |
+| 组 2 `btnNtfy` | BtnTonal marginTop4「第三方通道」 | `tonalButton('第三方通道',4)`；点按提示 |
+| 组 2 `tvNtfySummary` | 默认 `Prefs.ntfyEnabled=false` → GONE，不占位；文案「已启用」仅在启用时显示 | 不渲染（还原默认 GONE）；无自造替代文案 |
+| 组 3 `SectionSubLabel` 目标日历 | 13 bold primary marginTop4 bottom2「目标日历」 | `sectionSubLabel('目标日历',4)` |
+| 组 3 `spCalendar` | Spinner match、h48、marginTop6、`bg_input`（白/radius14/1dp cardStroke）、padding LR10；未授权默认项「（先授权日历权限）」 | `spinnerRow('（先授权日历权限）',6)`：同尺寸/圆角/描边/16sp primary；点按提示不弹系统选单（静态值） |
+| 组 3 `tvCalendarHint` | HintText（无 marginTop）默认「读不到日历列表：先点下面的「日历读写权限」」 | `hint(...,0,0)` 同文案 |
+| 组 3 `btnCreateCalendar` | BtnTonal marginTop10「创建本地日历」 | `tonalButton('创建本地日历',10)`；点按提示 |
+| 组 3 `btnCalendarPerm` | BtnTonal marginTop10 `perm_calendar`「日历读写权限」 | `tonalButton('日历读写权限',10)`；点按提示 |
+| 组 3 `SectionSubLabel` 提醒 | `label_remind`「提醒（分钟，逗号分隔，最多 3 条）」style marginTop14 bottom2 | `sectionSubLabel(...,14)` 同文案 |
+| 组 3 `etRemind` | FormInput：`bg_input`、padding L/R14 T/B12、marginTop6、16sp textPrimary；初值 `Prefs.remindMinutes.ifEmpty{listOf(1440,60)}.joinToString(",")` = 「1440,60」 | `inputBox('1440,60',6)` 同样式/文案；**静态只读**，点按提示，避免假编辑/假保存 |
+| 组 3 小节「日历对账」 | SubHead paddingTop14，左 13 bold primary `title_reconcile`「日历对账」，右问号 btnHelpReconcile | `subHeadWithHelp('日历对账','reconcile')`；弹窗标题「对账」、正文逐字同 Kotlin、`知道了` |
+| 组 3 `cbReconcile` | CheckBox marginTop4 `label_reconcile_enabled`「定时对账（本地清单 vs 手机日历）」默认 `reconcileEnabled=true` 已勾 | `checkboxRow(...,true,false,4)` 仅默认外观；点按提示不切换 |
+| 组 3 `FormLabel` 对账间隔 | 默认 marginTop16 `label_reconcile_interval`「对账间隔」 | `formLabel('对账间隔',16)` |
+| 组 3 `spReconcileInterval` | Spinner h48、bg_input、padding LR10；预设+当前排序，默认 current=30 → `intervalLabel(30)`「30 分钟」 | `spinnerRow('30 分钟',0)`；点按提示不弹选单 |
+| 组 3 `cbReconcileNotify` | CheckBox marginTop12 `label_reconcile_notify`「有差异时发通知」默认 `reconcileNotify=true` 已勾 | `checkboxRow(...,true,false,12)` 仅默认外观；点按提示不切换 |
+| 组 3 `btnReconcileNow` | BtnTonal marginTop10 `btn_reconcile_now`「立即对账」 | `tonalButton('立即对账',10)`；点按提示 |
+| 组 4 `btnExportIcs` | BtnTonal marginTop6 `btn_export_ics`「导出 .ics」 | `tonalButton('导出 .ics',6)`；点按提示，不做导出/文件操作 |
+| 组 4 `btnBackupLedger` | BtnTonal marginTop10 `btn_backup_ledger`「备份账本」 | `tonalButton('备份账本',10)`；点按提示，不做备份/文件操作 |
+| 组 4 `btnGenerateConfigCode` | BtnTonal marginTop10「生成配置码」 | 同文案/样式 marginTop10；点按提示 |
+| 组 4 `btnImportConfigCode` | BtnTonal marginTop10「导入配置码」 | 同；点按提示 |
+| 组 4 提示 | HintText marginTop8「配置码只带配色主题和 ntfy 主题，方便把手机借给家人朋友用；不含 API Key，也不含待办。」 | `hint(...,8,0)` 同文案 |
+| 组 5 `tvSyncSummary` | HintText marginTop8；Kotlin `renderSyncEntry` 用 `SyncEngine.summaryText` 默认 `space==null` 的真实文案（比 XML 静态 fallback 长）：「未开启（默认关闭）。只同步 Bellnote 自己的待办账本；开启时可选「仅 Bellnote」或「系统日历全部待办」（可写日历、今天起未结束；含参会人的只读副本不回写）。不同步日历账号、设置、AI Key、ntfy 收件设置和日志。」 | `hint(SYNC_OFF_SUMMARY,8,0)` 使用 Kotlin `SyncEngine.summaryText` 默认的逐字文案（未用旧 XML fallback） |
+| 组 5 `btnOpenSync` | BtnTonal marginTop10「打开跨设备同步」 | 同文案/样式；点按提示，不开同步页/不触网 |
+| 组 6 `FormLabel` 配色主题 | FormLabel marginTop4「配色主题」 | `formLabel('配色主题',4)` |
+| 组 6 `spTheme` | Spinner h48 bg_input；默认 `Prefs.theme="ink"` → `palettes[0].label`「墨黑（默认）」 | `spinnerRow('墨黑（默认）',0)`；点按提示，不换肤/不重建 |
+| 组 6 `FormLabel` 明暗 | 默认 marginTop16「明暗」 | `formLabel('明暗',16)` |
+| 组 6 `spThemeMode` | Spinner 默认 `themeMode="system"` → `nightModes[0].label`「跟随系统」 | `spinnerRow('跟随系统',0)`；点按提示，不切明暗 |
+| 组 6 `FormLabel` 进度条 | 默认 marginTop16「进度条」 | `formLabel('进度条',16)` |
+| 组 6 `spEndedStyle` | Spinner 默认 `endedStyle=wash` → 「整卡铺色」 | `spinnerRow('整卡铺色',0)`；点按提示 |
+| 组 6 `cbDayProgress` | CheckBox marginTop12「显示今天进度条」默认 `showDayProgress=true` 已勾 | `checkboxRow(...,true,false,12)` 仅默认外观；点按提示不切换，首页进度条逻辑未改 |
+| 组 7 `btnCheckUpdate` | BtnTonal marginTop10 `version_check_entry`「检查更新」 | 同；点按提示，不联网检查 |
+| 组 7 `tvVersionHint` | HintText marginTop6 `version_check_hint` 格式化 `UpdateChecker.currentVersionName`=3.21.9 →「当前版本 3.21.9。每次打开 App 会自动查一次；这里可以手动再查。」 | `hint(VERSION_HINT,6,0)` 同文案（版本号仍 3.21.9） |
+| 组 7 `btnAbout` | BtnTonal marginTop10 `about_entry`「关于 Bellnote」 | 同；点按提示，不跳关于页 |
+| 组 8 `btnFeedback` | BtnTonal marginTop10 `feedback_entry`「诊断与反馈」 | 同；点按提示，不打包/不写文件 |
+| 组 8 提示 | HintText marginTop6 `feedback_entry_hint`「版本、机型、设置和运行信息，自动打成一个包」 | 同文案 `hint(...,6,0)` |
+| 组 8 `cbVerboseLog` | CheckBox marginTop12「记录详细日志（24 小时）」默认 `VerboseLog.isEnabled=false` 未勾 | `checkboxRow(...,false,false,12)` 仅默认外观；点按提示不切换、不弹二次确认、不写日志 |
+| 组 8 `tvVerboseHint` | HintText（无 marginTop）默认关闭文案「默认关闭。打开后会记录消息标题、正文和请求 URL，只存本机应用私有目录，24 小时后自动清除；关掉开关立即删除。」 | `hint(VERBOSE_HINT_OFF,0,0)` 同文案 |
+| 组 8 `btnPrivacy` | BtnTonal marginTop10「隐私政策」 | 同；点按提示，不开隐私页 |
+| 组 8 `btnOnboarding` | BtnTonal marginTop6「新手引导」 | 同；点按提示 |
+| 组 8 `btnHealth` | BtnTonal marginTop6「运行体检」 | 同；点按提示 |
+| 组 8 小节「系统权限」 | SubHead paddingTop14，左 13 bold primary「系统权限」，右问号 btnHelpA11y | `subHeadWithHelp('系统权限','a11y')`；弹窗标题「系统权限」、正文逐字同 Kotlin、`知道了` |
+| 组 8 `btnOpenA11y` | BtnTonal marginTop10 `btn_open_a11y`「开启截屏服务」 | 同；点按提示，不跳无障碍设置 |
+| 组 8 `btnNotifPerm` | BtnTonal marginTop10 `btn_notif_perm`「允许通知」 | 同；点按提示，不申请权限 |
+| 组 8 `btnBatteryPerm` | BtnTonal marginTop10「电池白名单」 | 同；点按提示，不跳系统电池页 |
+| 组 8 `btnAutostartPerm` | BtnTonal marginTop10「自启动」 | 同；点按提示，不跳自启动页 |
+| 组 8 `btnCrashLog` | BtnTonal marginTop10 `btn_crash_log`「崩溃日志」 | 同；点按提示，不读/清日志 |
+| 组 8 `btnAppDetail` | BtnTonal marginTop10 `perm_app_detail`「应用详情」 | 同；点按提示，不跳应用详情 |
+| 底部 `btnSaveSettings` | BtnPrimary：marginTop26、宽 match、h44、radius18、bg `bnPrimary #1F2321`、白字16sp bold `btn_save_settings`「保存」；原版保存会写提醒/对账/日历/截图/进度等并 finish | `Button('保存')` 同尺寸/颜色/圆角/上方 26；**不保存任何配置、不退出**，点按只提示「该功能暂未适配」（无假保存） |
+| 所有未适配控件点击 | 原版各自跳页/请求权限/写偏好/改主题/换图标/保存等 | 统一 `notAvailable()` → 原版式 PromptAction toast「该功能暂未适配」2s；不改变任何开关、静态选项、文本或持久化数据；无网络、无新权限、无文件/日历/通知/剪贴板副作用 |
+| 4 个问号帮助 `btnHelpEntry/Reconcile/Backup/A11y` | `help(buttonId,title,message)` 用 AppCompat AlertDialog，单正按钮「知道了」；标题分别为「其他入口」「对账」「备份」「系统权限」，正文见 Kotlin 564–583 | `showHelp(kind)`：AlertDialog title/message 逐字、`confirm.value='知道了'`；纯本地，不依赖底层能力（已写代码，待真机点开/关闭） |
+| 纯本地已接 | 分组展开/收起、箭头 90° 150ms、展开后定位、页面滚动、返回、4 个帮助弹窗 | 代码已写；「已对照通过 / 只写代码未验 / 没做」见第五节实测结论（尚未真机对照时只写代码未验） |
+
+**设置页本轮明确没做/降级**：不读取也不写入任何 Android 偏好或 Harmony Preferences 配置；不申请权限；不读/写日历、文件、日志、网络、通知、侧边栏、磁贴、主题、更新、无障碍、电池/自启动、应用详情。所有 CheckBox/Spinner/EditText 只还原原版默认外观，不响应选择/输入；保存不生效。4 个帮助弹窗正文逐字但弹窗外观由 ArkUI AlertDialog 呈现（与原版 AppCompat 对话框有平台样式差异）。未做像素级并排量测；颜色/字号/尺寸按 XML/主题值写，文本控件行高与复选框/选择器平台控件细节未量测。
 
 ## 二、明确禁止、已清除的自创 UI
 - 「勾选完成」圆形勾选框 / 完成状态机：**已从代码删除**（本版 TodoItem 没有 done 字段，卡片无勾选控件；无删除「已完成」分组）。
@@ -63,7 +149,13 @@
 - **快速记一条**：真机在竖屏输入「明天下午三点交实验报告」点发送 → 打开编辑页，标题「交实验报告」，时间 `2026-12-18 15:00`，时长 15（`evidence/42_portrait_quick_edit.jpeg`，TextInput dump 验证）；截图 `41_quick_parsed.jpeg` 为旧点错按钮前状态，已由 42 取代（保留作过程）。
 - **新增/持久化**：通过编辑页输入「模电实验」保存 → 首页出现「今天」组 + 卡片（`31_portrait_home.jpeg` 等）；重装覆盖（install -r）后数据仍在；没有做「编辑已有待办保存」「删除确认/长按删除」「重启进程」的真机点按验证（编辑/删除按钮与弹窗代码已按原版实现，未实测，不计通过）。
 - **已复刻项（按代码+真机外观）**：竖屏首页（空态/有 1 条示例数据）、抽屉（`evidence/51_portrait_drawer_clean.jpeg` 及之前 `20` 旧图已删）、编辑页（外观+新建保存+快速解析带入）、快速记一条、宽屏左右分栏、竖屏单屏、旋转草稿保持（临时方向驱动）。
-- **仍是 0/大量未完成**：设置/全部日程/对账/同步/冲突/体检/关于/隐私/引导/导入导出/配置码/模型/ntfy 等页面未做；状态灯是原版静态默认文案；OCR/AI/ntfy/系统日历/提醒/同步/云更新未做；抽屉 6 个入口点击提示「该功能暂未适配」；未做与 Android 截图的像素并排量测；未对「编辑已有保存/删除/长按」真机验证。**不能称全量 1:1 完成，仅首页/抽屉/编辑/快速记/宽屏双栏达到可对照的首轮实现。**
+- **设置页首轮实测（2026-12-17 16:17–16:25，MatePad 11.5 / API26）**：
+  - **构建/签名/安装**：干净构建（`harmony/build_settings_clean_final.log`）`BUILD SUCCESSFUL`；unsigned HAP 324606 字节 SHA-256 `C029E87D…49FE03`；signed HAP 365545 字节 SHA-256 `6A8A4D0E…FFD3E744`；`verify-app success`、`hdc install -r` → `install bundle successfully`、`aa start` → `start ability successfully`。另一次同源构建 365544 字节由总管本机安装；最终设备装的是本卡删掉临时驱动后的 365545 字节干净包。
+  - **真机点按通过（结构/文案）**：抽屉点「设置」进入（`evidence/61_drawer_settings_entry.jpeg`）→ 8 组全部收起、顺序/标题/问号/底部「保存」正确（`78_final_clean_settings_initial.jpeg`、`62_settings_initial_collapsed.jpeg`）；点「识别方式」长组展开，眼睛/卡片/勾选/提示如原版默认（`63_settings_engine_expanded.jpeg`）→ 再点标题收起（`63b_settings_first_collapsed_again.jpeg`）；再展开「识别方式」+「输入渠道」（`68_settings_engine_input_expanded.jpeg`）；在展开状态多点滑动到页面底部，底部「保存」可见（`64_settings_bottom_save.jpeg`）；在「识别方式」展开后点「日历与同步」触发 `bringIntoView`，日历标题自动滚到顶部附近（`67_settings_calendar_bring_to_top.jpeg`，因内容到底被 clamp，标题距内容顶约 8vp+内容余量）；展开「诊断与帮助」长组（`65_settings_diagnostics_autoscroll.jpeg`，滚到尽量靠上/底部 clamp）；点已勾的「允许用 AI 识别」→ 出现「该功能暂未适配」toast（`69_settings_unavailable_toast.jpeg`），2.4s 后仍为原勾选、没有变化（`69b_settings_switch_unchanged_after_toast.jpeg`）；点「其他入口」问号 → 原版标题/正文/「知道了」弹窗（`70_settings_help_entry_dialog.jpeg`）→ 点「知道了」关闭（`71_settings_help_dialog_closed.jpeg`）；点底部「保存」→ 出现「该功能暂未适配」toast（`72_settings_save_unavailable_toast.jpeg`），等待后仍停留本页、滚动/展开不丢（`72b_settings_after_save_still_page.jpeg`）；点左返回箭头回首页（`66_settings_back_home.jpeg`、`79_final_clean_back_home.jpeg`）；再次进入设置恢复 8 组全收起（`62b_settings_reenter_all_collapsed.jpeg`、`78_final_clean_settings_initial.jpeg`）。
+  - **旋转**：用**未提交的临时方向驱动** `__tmpOrientationHarness`（`EntryAbility` 里 10s 定时 `setPreferredOrientation(LANDSCAPE/PORTRAIT)`，不是 UI 控件）验证：设置页「识别方式+输入渠道」已展开并滚到较下方时，1600x2456 ↔ 2456x1600 连续切换（`73_rotation_before_portrait.jpeg` 为临时包横屏时的设置页；`74_rotation_after1.jpeg` 竖屏；`75_rotation_after2.jpeg` 横屏；`76_rotation_after3.jpeg` 竖屏）；页面、两组展开态、滚动位置保持，进程 pid 42548 跨多次旋转存活、无崩溃、无重叠。**随后已删掉临时驱动源码（grep 0）、重建干净包、签名/安装/启动，等 12s 仍保持竖屏**（`77_final_clean_home_portrait.jpeg`），重新进设置（`78`）并返回首页（`79`）；最终设备停在干净包首页，无临时方向驱动。
+  - **只写代码未逐个真机点按**：另 3 个帮助弹窗（对账/备份/系统权限，走同一个 `showHelp` 的独立文案分支）、其余未适配按钮/选择器/只读输入框（走同一个 `notAvailable`）没有逐个点按，不能算逐控件真机通过；仅对上面列出的 AI 开关、保存按钮和「其他入口」帮助做了真机点击证据。
+  - **未做/差异**：未做 Android 3.21.9 同尺寸并排图像与像素量测，不能写像素 1:1 通过；帮助弹窗由 ArkUI `AlertDialog` 呈现（正文居中、按钮蓝色，原版 AppCompat 正文左对齐），样式未对齐；勾选框/选择器/只读输入框是 ArkUI 复刻的静态外观，行高/字体与平台原生控件细节未量测；所有底层能力未接、保存不生效。
+- **仍是大量未完成**：设置页仅首轮外观与安全本地交互；全部日程/对账/同步/冲突/体检/关于/隐私/引导/导入导出/配置码/模型/ntfy 等页面未做；状态灯是原版静态默认文案；OCR/AI/ntfy/系统日历/提醒/同步/云更新未做；抽屉其余 6 个入口仍提示「该功能暂未适配」；未做与 Android 截图逐像素并排量测；未对「编辑已有保存/删除/长按」真机验证。**不能称全量 1:1 完成；可对照的首轮实现为首页/抽屉/编辑/快速记/宽屏双栏 + 设置页（结构/文案已对照，细节未量测）。**
 
 ## 四、下一步
 1. 对照 `evidence/31`、`50`、`32`、`33` 与 Android 3.21.9 截图并排检查偏差（间距/字号/阴影/日期按钮圆角/Select 外观），做量测返工。
