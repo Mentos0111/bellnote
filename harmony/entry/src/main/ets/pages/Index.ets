@@ -1,4 +1,4 @@
-﻿import { preferences } from '@kit.ArkData';
+import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import {
   alignedNextHour, clock, dayLabel, defaultEditStart, EXPIRED_LABEL, fullTime, groupByDay, GroupedTodos,
@@ -97,6 +97,9 @@ struct Index {
     this.expandedGroups = uiState.expandedGroups.slice();
     this.widthVp = uiState.widthVp;
     this.heightVp = uiState.heightVp;
+    if (this.editStartMillis <= 0) {
+      this.editStartMillis = defaultEditStart(Date.now());
+    }
   }
 
   private async loadTodos(): Promise<void> {
@@ -150,7 +153,10 @@ struct Index {
   }
 
   private restoreScrollSoon(): void {
-    if (this.screen !== 'home' || this.todos.length === 0) {
+    if (this.todos.length === 0) {
+      return;
+    }
+    if (!this.isWide() && this.screen !== 'home') {
       return;
     }
     setTimeout(() => {
@@ -255,6 +261,18 @@ struct Index {
   }
 
   private backHome(): void {
+    if (this.isWide()) {
+      // 宽屏右栏始终是编辑区：返回等于把它重置为空白「新建待办」；左侧列表原样保留
+      this.editExistingId = '';
+      this.editTitle = '';
+      this.editNote = '';
+      this.editDurationText = '60';
+      this.editRepeatIndex = 0;
+      this.editStartMillis = defaultEditStart(Date.now());
+      this.screen = 'home';
+      this.stashUi();
+      return;
+    }
     this.screen = 'home';
     this.stashUi();
   }
@@ -649,71 +667,72 @@ struct Index {
 
   @Builder
   todoCard(it: TodoItem) {
-    Stack({ alignContent: Alignment.TopStart }) {
-      Row()
-        .width(this.progressPercent(it))
-        .height('100%')
-        .backgroundColor('#241F2321')
-
-      Row() {
-        Column() {
-          Text(clock(it.startMillis))
-            .fontSize(16)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(PRIMARY)
-            .letterSpacing(0.32)
-            .maxLines(1)
-          Text(this.durationLine(it))
-            .fontSize(11)
+    Row() {
+      Column() {
+        Text(clock(it.startMillis))
+          .fontSize(16)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(PRIMARY)
+          .letterSpacing(0.32)
+          .maxLines(1)
+        Text(this.durationLine(it))
+          .fontSize(11)
+          .fontColor(TEXT_SECONDARY)
+          .margin({ top: 2 })
+          .maxLines(1)
+        if (this.itemProgressLabel(it).length > 0) {
+          Text(this.itemProgressLabel(it))
+            .fontSize(10)
             .fontColor(TEXT_SECONDARY)
-            .margin({ top: 2 })
-            .maxLines(1)
-          if (this.itemProgressLabel(it).length > 0) {
-            Text(this.itemProgressLabel(it))
-              .fontSize(10)
-              .fontColor(TEXT_SECONDARY)
-              .margin({ top: 4 })
-              .maxLines(2)
-          }
+            .margin({ top: 4 })
+            .maxLines(2)
         }
-        .width(66)
-        .alignItems(HorizontalAlign.Start)
+      }
+      .width(66)
+      .alignItems(HorizontalAlign.Start)
 
-        Row()
-          .width(1)
-          .height('100%')
-          .backgroundColor(DIVIDER)
-          .margin({ left: 2, right: 14 })
+      Row()
+        .width(1)
+        .height(62)
+        .backgroundColor(DIVIDER)
+        .margin({ left: 2, right: 14 })
 
-        Column() {
-          Text(it.title)
-            .fontSize(15)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(TEXT_PRIMARY)
-            .letterSpacing(0.15)
-            .maxLines(1)
+      Column() {
+        Text(it.title)
+          .fontSize(15)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(TEXT_PRIMARY)
+          .letterSpacing(0.15)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+        if (it.note.trim().length > 0) {
+          Text(it.note)
+            .fontSize(12)
+            .fontColor(TEXT_SECONDARY)
+            .lineHeight(18)
+            .margin({ top: 3 })
+            .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
-          if (it.note.trim().length > 0) {
-            Text(it.note)
-              .fontSize(12)
-              .fontColor(TEXT_SECONDARY)
-              .lineHeight(18)
-              .margin({ top: 3 })
-              .maxLines(2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .width('100%')
-          }
         }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
       }
-      .width('100%')
-      .padding({ left: 15, right: 15, top: 13, bottom: 13 })
-      .alignItems(VerticalAlign.Center)
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
     }
     .width('100%')
+    .padding({ left: 15, right: 15, top: 13, bottom: 13 })
+    .alignItems(VerticalAlign.Center)
     .backgroundColor(SURFACE)
+    .linearGradient({
+      angle: 90,
+      colors: [
+        ['#241F2321', 0.0],
+        ['#241F2321', this.progressFractionValue(it)],
+        ['#001F2321', this.progressFractionValue(it)],
+        ['#001F2321', 1.0]
+      ]
+    })
     .borderRadius(15)
     .border({ width: 1, color: CARD_STROKE })
     .shadow({ radius: 10, color: '#331F2321', offsetX: 0, offsetY: 3 })
@@ -727,6 +746,10 @@ struct Index {
           this.confirmDelete(it);
         })
     )
+  }
+
+  private progressFractionValue(item: TodoItem): number {
+    return progressFraction(item.startMillis, item.durationMinutes, Date.now());
   }
 
   @Builder
@@ -764,22 +787,16 @@ struct Index {
   }
 
   @Builder
-  homeBody() {
+  homePane() {
     Column() {
-      Column() {
-        this.topBar()
-        this.quickRow()
-        this.chipsRow()
-        this.homeList()
-      }
-      .width('100%')
-      .height('100%')
-      .constraintSize({ maxWidth: this.isWide() ? 640 : 10000 })
-      .padding({ left: 20, right: 20 })
+      this.topBar()
+      this.quickRow()
+      this.chipsRow()
+      this.homeList()
     }
     .width('100%')
     .height('100%')
-    .alignItems(HorizontalAlign.Center)
+    .padding({ left: 20, right: 20 })
   }
 
   // ---------------- 抽屉（activity_main.xml drawerPanel） ----------------
@@ -1110,24 +1127,45 @@ struct Index {
 
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
-      if (this.screen === 'edit') {
+      if (this.isWide()) {
+        // 横屏/宽窗（vp ≥ 720）：左列 = 原版首页（顶栏/快速记/状态灯/分组列表），右列 = 原版编辑页表单常驻，
+        // 同样控件/文案/颜色/尺寸，只做左右分列的响应式排布；竖屏仍是 Android 原版单屏顺序。
         Column() {
-          Column() {
-            this.editBody()
+          Row() {
+            Column() {
+              this.homePane()
+            }
+            .width('46%')
+            .height('100%')
+
+            Column() {
+              this.editBody()
+            }
+            .layoutWeight(1)
+            .height('100%')
+            .margin({ left: 12 })
           }
           .width('100%')
           .height('100%')
-          .constraintSize({ maxWidth: this.isWide() ? 640 : 10000 })
+          .constraintSize({ maxWidth: 1180 })
+          .alignItems(VerticalAlign.Top)
         }
         .width('100%')
         .height('100%')
         .alignItems(HorizontalAlign.Center)
         .backgroundColor(WINDOW_BG)
+      } else if (this.screen === 'edit') {
+        Column() {
+          this.editBody()
+        }
+        .width('100%')
+        .height('100%')
+        .backgroundColor(WINDOW_BG)
       } else {
-        this.homeBody()
+        this.homePane()
       }
 
-      if (this.drawerOpen && this.screen === 'home') {
+      if (this.drawerOpen) {
         Column()
           .width('100%')
           .height('100%')
