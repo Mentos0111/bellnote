@@ -1,0 +1,28 @@
+跨设备同步第二轮 · 最终状态核对（脱敏文本，2026-12-17 19:35 左右，MatePad 11.5 / API26 / 2456×1600）
+
+【设备】hdc shell aa start -a EntryAbility -b com.azure.bellnote → 启动成功；首页「暂无待办 / 收到推送或手动添加后会出现在这里」（见 314_final_clean_home.jpeg）。
+
+【bellnote_sync 偏好（停用清配置后）】hdc shell cat /data/app/el2/100/base/com.azure.bellnote/haps/entry/preferences/bellnote_sync
+<?xml version="1.0" encoding="UTF-8"?>
+<preferences version="1.0"><double key="cached_conflicts" value="0.000000"/></preferences>
+说明：已无 enabled / server / space_id / topic / key_b64 / device_id / versions_json / links_json / baseline_json 等字段；仅剩 refresh 时写入的冲突数缓存 0（不含钥匙/配对码/主题）。
+
+【bellnote_harmony 偏好（账本，已脱敏摘录）】
+<string key="todo_ledger">[]</string>
+<string key="todo_pending_ops">[]</string>
+<bool key="privacy_accepted" value="true"/>
+<bool key="onboarded" value="true"/>
+
+【hilog（只摘状态行，不含标题/备注/钥匙/主题）】
+12-17 19:31:42.706  BellnoteSync: pair decode ok textLen=195
+12-17 19:34:40.415  BellnoteCal: getEvents count=0
+12-17 19:35:29.698  BellnoteCal: getEvents count=0
+（19:33:09 曾 getEvents count=1 = 导入恢复后的测试待办；19:34:40 长按删除后 count=0）
+
+【导出的离线包（测试用，已删）】
+路径 /storage/media/100/local/files/Docs/Download/bellnote-sync-20261217-1925.bnsync
+大小 220 字节；sha256 ab866d87a36a3fc6993dcb02790aacddfc31414aa51b232585a93ae0901f865f
+导出后已用 hdc shell rm 删除；ls | grep bellnote-sync | wc -l = 0。
+（包体是 AES-256-GCM 密文，本轮未把它放进仓库；配对码/钥匙/主题从未打印进聊天或写入仓库。）
+
+【测试临时数据】测试待办已删；同步空间已停用（配置/钥匙/版本/映射已清）；下载里的 .bnsync 已删；设备停在干净首页。

@@ -823,10 +823,21 @@ export struct SettingsPage {
 
   // ---------------- 5. 跨设备同步（headSync/groupSync） ----------------
 
+  /** 摘要随 @State 变化：在 builder 内直接读 state（按值传参的 @Builder 不会刷新）。 */
+  @Builder
+  syncSummaryHint() {
+    Text(this.syncSummary)
+      .width('100%')
+      .fontSize(12)
+      .lineHeight(18)
+      .fontColor(TEXT_SECONDARY)
+      .margin({ top: 8 })
+  }
+
   @Builder
   sectionSync() {
     Column() {
-      this.hint(this.syncSummary, 8, 0)
+      this.syncSummaryHint()
       this.tonalButtonOpen('打开跨设备同步', 10, 'sync')
     }
     .width('100%')

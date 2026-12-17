@@ -8,6 +8,7 @@ import {
   newSyncId, utf8Bytes, validateVersion, validateVersions
 } from './SyncModels';
 import { compareVersion, registerSnapshotEncoder } from './SyncMath';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 
 export const SNAP_MAGIC = 'BNSNAP01';
 export const SNAP_V1 = 1;
@@ -460,6 +461,7 @@ export function decodePairCode(raw: string): SyncSpace {
   try {
     bytes = base64UrlDecode(encoded);
   } catch (e) {
+    hilog.warn(0x0001, 'BellnoteSync', 'pair decode b64 failed, encLen=%{public}d', encoded.length);
     throw new SyncFormatException('bad-pair-code');
   }
   if (bytes.length < 4 + 1 + 4) {
@@ -470,14 +472,17 @@ export function decodePairCode(raw: string): SyncSpace {
     ((bytes[bytes.length - 2] & 0xff) << 8) + (bytes[bytes.length - 1] & 0xff);
   const actual = crc32(payload);
   if (expected !== actual) {
+    hilog.warn(0x0001, 'BellnoteSync', 'pair decode crc mismatch, bytes=%{public}d', bytes.length);
     throw new SyncFormatException('bad-pair-code');
   }
   const src = new PairReader(payload);
   if (decodeUtf8Strict(src.raw(4)) !== PAIR_MAGIC) {
+    hilog.warn(0x0001, 'BellnoteSync', 'pair decode bad magic');
     throw new SyncFormatException('bad-pair-code');
   }
   const version = src.u8();
   if (version !== 1 && version !== 2) {
+    hilog.warn(0x0001, 'BellnoteSync', 'pair decode bad version=%{public}d', version);
     throw new SyncFormatException('bad-version');
   }
   const space = new SyncSpace();
@@ -498,18 +503,22 @@ export function decodePairCode(raw: string): SyncSpace {
     }
   }
   if (src.remaining() !== 0) {
+    hilog.warn(0x0001, 'BellnoteSync', 'pair decode trailing remaining=%{public}d', src.remaining());
     throw new SyncFormatException('bad-pair-code');
   }
   const check = checkEndpoint(space.server);
   if (!check.ok || check.normalized !== space.server) {
+    hilog.warn(0x0001, 'BellnoteSync', 'pair decode bad server');
     throw new SyncFormatException('bad-server');
   }
   if (!/^[0-9a-f]{32}$/.test(space.spaceId)) {
+    hilog.warn(0x0001, 'BellnoteSync', 'pair decode bad spaceid len=%{public}d', space.spaceId.length);
     throw new SyncFormatException('bad-pair-code');
   }
   if (!isSyncTopic(space.topic)) {
     throw new SyncFormatException('bad-topic');
   }
   space.keyBase64 = base64UrlNoPad(key);
+  hilog.info(0x0001, 'BellnoteSync', 'pair decode ok textLen=%{public}d', text.length);
   return space;
 }

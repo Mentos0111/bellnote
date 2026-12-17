@@ -12,6 +12,7 @@
 - 新增 `entry/src/main/ets/sync/`（SyncModels/SyncMath/SyncCodec/SyncCrypto/SyncWire/SyncEngine）与 `pages/SyncPage.ets`；设置→跨设备同步显示真实摘要并「打开跨设备同步」真跳页。
 - 已实现：仅 Bellnote 账本范围的新建/加入同步空间、BNSYNC1. 配对码、BNSYNC 端到端加密同步（HKDF-SHA256 + AES-256-GCM，BNSYNC-N1 分片经 ntfy 专用随机主题）、离线 `.bnsync` 导出/导入预览确认、版本向量三态合并/冲突保留、停用只清同步配置。
 - 未做：系统日历全部待办范围（选项保留，选它只提示未适配）、处理冲突页（数据保留、按钮提示未适配）、分享配对码（提示未适配）、自动同步。详见 `REPLICA_STATUS.md` 的「跨设备同步首轮」节。
+- **2026-12-17 19:21–19:36 第二轮真机（evidence 296–315）**：新建仅 Bellnote 空间→快速记一条测试待办→同步版本 1 个→立即同步成功（toast「同步完成：新增 0 / 修改 0 / 删除 0 / 冲突 0」，「上次成功」刷新）→导出 .bnsync 到下载（220 B）→删待办后导旧包预览 0/0/0（墓碑不复活）→停用→用配对码重新加入同一空间→导入旧包预览「新增 1 条」→确认→重启首页出现待办→再导 0/0/0→删待办/停用→`todo_ledger=[]`、`getEvents count=0`、首页干净。修：@Builder 按值传参不刷新（SyncPage 动态文案/按钮、Settings 摘要）、回首页未重读日历（Index.leaveSettings→refreshTodosFromCalendar，未回归）；首试「加入」报配对码不对，加 hilog 重试成功（根因未复现）。
 
 ## 目录结构
 

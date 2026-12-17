@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 跨设备同步页（Android 3.22.0 SyncActivity.kt + activity_sync.xml 的 ArkUI 移植）。
  * 结构/文案/按钮顺序照原版；本轮只接「仅 Bellnote 账本」范围：新建/加入/立即同步/导出/导入/停用/复制配对码。
  * 「分享配对码」「处理冲突」「系统日历全部待办」未适配：保留原按钮/选项，点按如实提示，不假装成功。
@@ -6,6 +6,7 @@
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { picker, fileIo as fs } from '@kit.CoreFileKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   ApplyReport, ExportResult, ImportInspection, NetSyncResult, SyncEngine, SyncStatus, describeNetError,
   syncUserMessage
@@ -242,6 +243,8 @@ export struct SyncPage {
       this.reloadOnBackground();
     }).catch((e: Object) => {
       this.busy = false;
+      hilog.info(0x0001, 'BellnoteSync', 'join failed code=%{public}s joinLen=%{public}d',
+        this.codeOf(e), this.joinCode.trim().length);
       this.toast('加入失败：' + this.describeError(e));
     });
   }
@@ -599,6 +602,19 @@ export struct SyncPage {
       .margin({ top: marginTop })
   }
 
+  /** 随 @State 变化的说明文字：必须在 builder 内直接读 state（@Builder 按值传参不会刷新）。 */
+  @Builder
+  dynHint(kind: number, marginTop: number) {
+    Text(kind === 1 ? this.scopeText() : (kind === 2 ? this.stateText() :
+      (kind === 3 ? this.lastText() : (kind === 4 ? this.conflictText() :
+        (kind === 5 ? this.netStatusText() : this.warningText())))))
+      .width('100%')
+      .fontSize(12)
+      .lineHeight(18)
+      .fontColor(TEXT_SECONDARY)
+      .margin({ top: marginTop })
+  }
+
   @Builder
   sectionLabel(text: string, marginTop: number) {
     Text(text)
@@ -620,7 +636,7 @@ export struct SyncPage {
   }
 
   @Builder
-  primaryButton(label: string, marginTop: number, tap: number, disabled: boolean) {
+  primaryButton(label: string, marginTop: number, tap: number) {
     Button(label, { type: ButtonType.Normal })
       .width('100%')
       .height(44)
@@ -630,8 +646,8 @@ export struct SyncPage {
       .backgroundColor(PRIMARY)
       .borderRadius(18)
       .margin({ top: marginTop })
-      .opacity(disabled ? 0.45 : 1)
-      .enabled(!disabled)
+      .opacity(this.primaryDisabled(tap) ? 0.45 : 1)
+      .enabled(!this.primaryDisabled(tap))
       .onClick(() => {
         if (tap === 1) {
           this.onCreateSpace();
@@ -641,8 +657,41 @@ export struct SyncPage {
       })
   }
 
+  private primaryDisabled(tap: number): boolean {
+    return tap === 1 ? this.busy : (tap === 2 ? this.syncing : false);
+  }
+
+  private tonalDisabled(tap: number): boolean {
+    if (tap === 1 || tap === 4 || tap === 5) {
+      return this.busy;
+    }
+    if (tap === 6) {
+      return this.conflictCount === 0;
+    }
+    return false;
+  }
+
+  /** 「立即同步」按钮：文字/可用态在 builder 内直接读 this.syncing，避免按值传参不刷新。 */
   @Builder
-  tonalButton(label: string, marginTop: number, tap: number, disabled: boolean) {
+  syncNowButton() {
+    Button(this.syncing ? '正在同步…' : '立即同步', { type: ButtonType.Normal })
+      .width('100%')
+      .height(44)
+      .fontSize(16)
+      .fontWeight(FontWeight.Bold)
+      .fontColor(ON_PRIMARY)
+      .backgroundColor(PRIMARY)
+      .borderRadius(18)
+      .margin({ top: 10 })
+      .opacity(this.syncing ? 0.45 : 1)
+      .enabled(!this.syncing)
+      .onClick(() => {
+        this.startNetSync();
+      })
+  }
+
+  @Builder
+  tonalButton(label: string, marginTop: number, tap: number) {
     Button(label, { type: ButtonType.Normal })
       .width('100%')
       .height(44)
@@ -653,8 +702,8 @@ export struct SyncPage {
       .borderRadius(16)
       .border({ width: 1, color: CARD_STROKE })
       .margin({ top: marginTop })
-      .opacity(disabled ? 0.45 : 1)
-      .enabled(!disabled)
+      .opacity(this.tonalDisabled(tap) ? 0.45 : 1)
+      .enabled(!this.tonalDisabled(tap))
       .onClick(() => {
         if (tap === 1) {
           this.onJoinTap();
@@ -747,8 +796,8 @@ export struct SyncPage {
           this.serverText = value;
         })
 
-      this.primaryButton('新建同步空间', 14, 1, this.busy)
-      this.tonalButton('加入同步空间', 10, 1, this.busy)
+      this.primaryButton('新建同步空间', 14, 1)
+      this.tonalButton('加入同步空间', 10, 1)
 
       if (this.joinOpen) {
         Column() {
@@ -818,9 +867,9 @@ export struct SyncPage {
   enabledGroup() {
     Column() {
       this.sectionLabel('同步状态', 2)
-      this.hint(this.scopeText(), 4)
-      this.hint(this.stateText(), 0)
-      this.hint(this.lastText(), 6)
+      this.dynHint(1, 4)
+      this.dynHint(2, 0)
+      this.dynHint(3, 6)
       if (this.warningText().length > 0) {
         Text(this.warningText())
           .width('100%')
@@ -829,10 +878,10 @@ export struct SyncPage {
           .fontColor(DANGER)
           .margin({ top: 6 })
       }
-      this.hint(this.conflictText(), 6)
-      this.primaryButton(this.syncing ? '正在同步…' : '立即同步', 10, 2, this.syncing)
-      this.hint(this.netStatusText(), 6)
-      this.tonalButton('处理冲突', 10, 6, this.conflictCount === 0)
+      this.dynHint(4, 6)
+      this.syncNowButton()
+      this.dynHint(5, 6)
+      this.tonalButton('处理冲突', 10, 6)
 
       this.sectionLabel('配对码（就是钥匙）', 14)
       Text(this.pairCodeText())
@@ -848,12 +897,12 @@ export struct SyncPage {
         .margin({ top: 6 })
         .copyOption(CopyOptions.LocalDevice)
       this.hint(PAIR_HINT, 6)
-      this.tonalButton('复制配对码', 10, 2, false)
-      this.tonalButton('分享配对码', 10, 3, false)
+      this.tonalButton('复制配对码', 10, 2)
+      this.tonalButton('分享配对码', 10, 3)
 
       this.sectionLabel('离线同步包', 14)
-      this.tonalButton('导出同步包（.bnsync）', 6, 4, this.busy)
-      this.tonalButton('导入同步包（.bnsync）', 10, 5, this.busy)
+      this.tonalButton('导出同步包（.bnsync）', 6, 4)
+      this.tonalButton('导入同步包（.bnsync）', 10, 5)
       this.hint(OFFLINE_HINT, 8)
 
       this.sectionLabel('停用', 14)

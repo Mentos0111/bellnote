@@ -924,6 +924,8 @@ struct Index {
     this.screen = 'home';
     this.stashUi();
     this.reloadDisplayPrefs();
+    // 同步页/设置页里可能经同步导入改了日历，回首页重读一次（对齐 Android 回首页 onResume 重读；读失败保留旧列表）
+    this.refreshTodosFromCalendar();
   }
 
   /** 设置页保存后回首页：重新读和首页显示有关的偏好（day_progress_visible，默认 true）。 */
