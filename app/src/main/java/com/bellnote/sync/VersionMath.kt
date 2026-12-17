@@ -123,9 +123,15 @@ class SyncLedger(initial: Collection<SyncVersion> = emptyList()) {
     fun outcome(todoId: String): TodoOutcome {
         val heads = headsOf(todoId)
         if (heads.isEmpty()) return TodoOutcome(todoId, emptyList(), null, false, null)
-        val distinct = heads.map { it.content.normalized() }.distinct()
-        if (distinct.size == 1) {
-            val content = distinct[0]
+        val normalizedHeads = heads.map { it.content.normalized() }
+        val first = normalizedHeads[0]
+        // 系统日历记录：两个设备各自扫描到同一份共享账号原件时，只有「归属设备」不同 —— 不算冲突；
+        // 按版本 key 的固定顺序取一份（所有设备算出来一样），避免永远选不完。
+        val sameIgnoringOwner = normalizedHeads.all {
+            it == first || (it.isCalendar && first.isCalendar && it.sameSyncedFields(first))
+        }
+        if (sameIgnoringOwner) {
+            val content = heads.sortedWith(compareBy({ it.deviceId }, { it.seq })).first().content.normalized()
             return TodoOutcome(
                 todoId = todoId,
                 heads = heads,
@@ -333,9 +339,9 @@ data class ImportPlan(
  */
 object ImportPlanner {
 
-    /** 现有账本 / 日历的去重口径：标题去首尾空白、开始时间精确相等。 */
+    /** 现有账本 / 日历的去重口径：同一种记录，标题去首尾空白、开始时间精确相等。 */
     fun dedupeKey(content: TodoContent): String =
-        content.title.trim() + "\u0000" + content.startMillis
+        content.kind + "\u0000" + content.title.trim() + "\u0000" + content.startMillis
 
     /** 能参与首次认领的「单一状态」内容：未冲突、有 head、还带得出标题和开始时间。 */
     private fun matchableContent(ledger: SyncLedger, id: String, ownOnly: Boolean, deviceId: String): TodoContent? {

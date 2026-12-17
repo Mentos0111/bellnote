@@ -10,11 +10,24 @@ import java.security.SecureRandom
  * 带设备号 + 该设备单调递增的序号 + 因果版本向量。
  */
 
+/** 同步范围：默认只同步 Bellnote 自己的账本；另一种还会带上可写系统日历里今天起未结束的日程。 */
+enum class SyncScope(val wire: String, val label: String) {
+    BELLNOTE("bellnote", "仅 Bellnote"),
+    ALL_CALENDAR("all_calendar", "系统日历全部待办");
+
+    companion object {
+        fun fromWire(raw: String?): SyncScope? = entries.firstOrNull { it.wire == raw }
+    }
+}
+
 /** 限制值。超限一律拒绝，不截断，不部分导入。 */
 object SyncLimits {
     const val MAX_TITLE_CHARS = 200
     const val MAX_NOTE_CHARS = 4096
     const val MAX_STRING_BYTES = 16384
+    const val MAX_LOCATION_CHARS = 512
+    const val MAX_RRULE_CHARS = 4096
+    const val MAX_DURATION_RAW_CHARS = 64
 
     /** 2000-01-01T00:00:00Z ～ 2100-01-01T00:00:00Z，挡掉明显坏掉的时间。 */
     const val MIN_START_MILLIS = 946_684_800_000L
@@ -41,24 +54,60 @@ class SyncFormatException(val code: String, message: String = code) : Exception(
  */
 class SyncWriteRejectedException(val code: String) : Exception(code)
 
-/** 一条待办在某个版本里的全部可同步字段。来源、eventId、日历账号不在此列。 */
+/**
+ * 一条记录在某个版本里的全部可同步字段。来源、eventId、日历账号不在此列。
+ *
+ * 默认值就是 Bellnote 待办（kind=bellnote，其余扩展字段全空）——所以旧快照 v1 / 旧本地数据
+ * 解出来天然就是 Bellnote kind，老的合并、比较与真 ntfy 路径逐字节不变。
+ * 系统日历来的记录用 kind=calendar，多带全天/地点/原始 RRULE/原始 DURATION/只读/归属设备。
+ */
 data class TodoContent(
     val title: String,
     val startMillis: Long,
     val durationMinutes: Int,
     val note: String?,
     val repeat: String,
-    val present: Boolean = true
+    val present: Boolean = true,
+    val kind: String = KIND_BELLNOTE,
+    val allDay: Boolean = false,
+    val location: String? = null,
+    /** 原始 RRULE（可能多行）。日历记录的重复规则以此为准；repeat 枚举仍是 Bellnote 字段。 */
+    val rrule: String? = null,
+    /** 原始 DURATION（RFC5545），例如 P1D / PT1H30M；没有就 null。 */
+    val durationRaw: String? = null,
+    /** 含参会人 → 只读单向：镜像设备本地改删不回写原账号。 */
+    val readOnly: Boolean = false,
+    /** 归属设备（原件所在地）；空 = 旧数据/Bellnote 待办。 */
+    val ownerDevice: String = ""
 ) {
+    val isCalendar: Boolean get() = kind == KIND_CALENDAR
+
     /** 规范化：标题去首尾空白、空备注视为没有。 */
     fun normalized(): TodoContent =
-        copy(title = title.trim(), note = note?.takeIf { it.isNotEmpty() })
+        copy(
+            title = title.trim(),
+            note = note?.takeIf { it.isNotEmpty() },
+            location = location?.trim()?.takeIf { it.isNotEmpty() },
+            rrule = rrule?.trim()?.takeIf { it.isNotEmpty() },
+            durationRaw = durationRaw?.trim()?.takeIf { it.isNotEmpty() }
+        )
+
+    /**
+     * 同步语义上的同一内容：唯一忽略的是「归属设备」。两个设备各自扫描到同一份共享账号原事件时，
+     * 各自写自己的设备号；除此之外完全一致就不该判成冲突（否则永远选不完）。
+     */
+    fun sameSyncedFields(other: TodoContent): Boolean =
+        copy(ownerDevice = "").normalized() == other.copy(ownerDevice = "").normalized()
 
     /** 转成纯文本（崩溃日志/回执都不该用；只用于比较与界面展示）。 */
     override fun toString(): String =
-        if (!present) "TOMBSTONE" else "TodoContent(present=true)"
+        if (!present) "TOMBSTONE" else "TodoContent(present=true, kind=$kind)"
 
     companion object {
+        const val KIND_BELLNOTE = "bellnote"
+        const val KIND_CALENDAR = "calendar"
+        val KINDS = setOf(KIND_BELLNOTE, KIND_CALENDAR)
+
         val TOMBSTONE = TodoContent("", 0L, 0, null, "NONE", false)
 
         fun of(
@@ -86,7 +135,22 @@ object Tombstone {
         val start = if (t.startMillis in SyncLimits.MIN_START_MILLIS..SyncLimits.MAX_START_MILLIS) t.startMillis else 0L
         val duration = if (t.durationMinutes in 1..SyncLimits.MAX_DURATION_MINUTES) t.durationMinutes else 0
         val repeat = if (t.repeat in SyncValidate.REPEATS) t.repeat else "NONE"
-        return TodoContent(title, start, duration, null, repeat, false)
+        val kind = if (t.kind == TodoContent.KIND_CALENDAR) TodoContent.KIND_CALENDAR else TodoContent.KIND_BELLNOTE
+        // 日历墓碑保留匹配/显示要用的元数据（地点/重复规则等），但大备注丢弃；Bellnote 墓碑与旧版完全一致。
+        val location = if (kind == TodoContent.KIND_CALENDAR) t.location?.replace("\u0000", "")?.take(SyncLimits.MAX_LOCATION_CHARS) else null
+        val rrule = if (kind == TodoContent.KIND_CALENDAR) t.rrule?.replace("\u0000", "")?.take(SyncLimits.MAX_RRULE_CHARS) else null
+        val durationRaw = if (kind == TodoContent.KIND_CALENDAR) t.durationRaw?.replace("\u0000", "")?.take(SyncLimits.MAX_DURATION_RAW_CHARS) else null
+        val owner = if (kind == TodoContent.KIND_CALENDAR && SyncIds.isHexId(t.ownerDevice)) t.ownerDevice else ""
+        return TodoContent(
+            title, start, duration, null, repeat, false,
+            kind = kind,
+            allDay = kind == TodoContent.KIND_CALENDAR && t.allDay,
+            location = location,
+            rrule = rrule,
+            durationRaw = durationRaw,
+            readOnly = kind == TodoContent.KIND_CALENDAR && t.readOnly,
+            ownerDevice = owner
+        )
     }
 }
 
@@ -145,6 +209,23 @@ object SyncValidate {
             if (note.any { it == '\u0000' }) return "bad-note"
         }
         if (content.repeat !in REPEATS) return "bad-repeat"
+        if (content.kind !in TodoContent.KINDS) return "bad-kind"
+        if (content.kind != TodoContent.KIND_CALENDAR) {
+            // Bellnote 待办不带日历专属字段（保持旧内容的合法形态不变）
+            if (content.allDay || content.location != null || content.rrule != null ||
+                content.durationRaw != null || content.readOnly || content.ownerDevice.isNotEmpty()
+            ) return "bad-kind"
+        }
+        if (content.ownerDevice.isNotEmpty() && !SyncIds.isHexId(content.ownerDevice)) return "bad-owner"
+        content.location?.let {
+            if (it.length > SyncLimits.MAX_LOCATION_CHARS || it.any { c -> c == '\u0000' }) return "bad-location"
+        }
+        content.rrule?.let {
+            if (it.length > SyncLimits.MAX_RRULE_CHARS || it.any { c -> c == '\u0000' }) return "bad-rrule"
+        }
+        content.durationRaw?.let {
+            if (it.length > SyncLimits.MAX_DURATION_RAW_CHARS || it.any { c -> c == '\u0000' }) return "bad-duration-raw"
+        }
         if (content.present) {
             if (title.isBlank()) return "bad-title"
             if (content.startMillis !in SyncLimits.MIN_START_MILLIS..SyncLimits.MAX_START_MILLIS) return "bad-start"

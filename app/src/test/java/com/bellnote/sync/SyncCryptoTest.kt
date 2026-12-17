@@ -216,8 +216,9 @@ class SyncCryptoTest {
         // 改一个字符：要么 Base64 解出来 CRC 不对，要么编码本身不合法
         assertTrue(ex != null)
 
-        val withVersion2 = rewritePairCode(code) { it[4] = 2 }
-        expectCode("bad-version") { PairCode.decode(withVersion2) }
+        // 2 现在是带范围的合法格式；未知版本用 9
+        val withUnknownVersion = rewritePairCode(code) { it[4] = 9 }
+        expectCode("bad-version") { PairCode.decode(withUnknownVersion) }
     }
 
     private fun rewritePairCode(code: String, mutate: (ByteArray) -> Unit): String {

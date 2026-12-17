@@ -11,18 +11,25 @@ import java.nio.charset.CodingErrorAction
  * 头部：魔数 "BNSNAP01"（8 字节）+ 格式版本（1 字节）+ 版本数量（4 字节，大端）。
  * 之后按 (todoId, deviceId, seq) 严格升序排列的版本记录。
  * 乱序、重复、尾部多余字节、未知版本、缺字符串、超限 —— 一律 SyncFormatException。
+ *
+ * v1：只有 Bellnote 账本字段（标题/开始/时长/备注/重复/存在）。
+ * v2：在 v1 每条记录的末尾追加系统日历字段（kind/全天/地点/原始 RRULE/原始 DURATION/只读/归属设备）。
+ * 只要整份快照全是纯 Bellnote 内容就仍编 v1（老 App 也能读、Bellnote-only 行为逐字节不变）；
+ * 有任何日历记录才编 v2。解码同时接受 v1（全部按 Bellnote 默认值）与 v2。
  */
 object SyncSnapshot {
 
     private val MAGIC = "BNSNAP01".toByteArray(Charsets.US_ASCII)
     const val FORMAT_VERSION = 1
+    const val FORMAT_VERSION_V2 = 2
 
     fun encode(versions: List<SyncVersion>): ByteArray {
         val sorted = versions.sortedWith(compareBy({ it.todoId }, { it.deviceId }, { it.seq }))
         SyncValidate.versions(sorted)?.let { throw SyncFormatException(it, "invalid snapshot: $it") }
+        val format = if (sorted.all { isV1Content(it.content) }) FORMAT_VERSION else FORMAT_VERSION_V2
         val sink = Sink()
         sink.raw(MAGIC)
-        sink.u8(FORMAT_VERSION)
+        sink.u8(format)
         sink.i32(sorted.size)
         var prev: SyncVersion? = null
         for (v in sorted) {
@@ -30,7 +37,7 @@ object SyncSnapshot {
             if (p != null && compareVersion(p, v) >= 0) {
                 throw SyncFormatException("bad-order", "versions must be unique and sorted")
             }
-            writeVersion(sink, v)
+            writeVersion(sink, v, format)
             prev = v
         }
         val out = sink.toByteArray()
@@ -38,20 +45,24 @@ object SyncSnapshot {
         return out
     }
 
+    private fun isV1Content(c: TodoContent): Boolean =
+        c.kind == TodoContent.KIND_BELLNOTE && !c.allDay && c.location == null && c.rrule == null &&
+            c.durationRaw == null && !c.readOnly && c.ownerDevice.isEmpty()
+
     fun decode(bytes: ByteArray): List<SyncVersion> {
         if (bytes.size > SyncLimits.MAX_SNAPSHOT_BYTES) throw SyncFormatException("too-large")
         val src = Source(bytes)
         val magic = src.raw(MAGIC.size)
         if (!magic.contentEquals(MAGIC)) throw SyncFormatException("bad-magic")
         val version = src.u8()
-        if (version != FORMAT_VERSION) throw SyncFormatException("bad-version")
+        if (version != FORMAT_VERSION && version != FORMAT_VERSION_V2) throw SyncFormatException("bad-version")
         val count = src.i32()
         if (count < 0 || count > SyncLimits.MAX_VERSIONS) throw SyncFormatException("bad-count")
         val out = ArrayList<SyncVersion>(minOf(count, 4096))
         val keys = HashSet<String>()
         var prev: SyncVersion? = null
         for (i in 0 until count) {
-            val v = readVersion(src)
+            val v = readVersion(src, version)
             SyncValidate.version(v)?.let { throw SyncFormatException(it, "invalid version: $it") }
             val p = prev
             if (p != null && compareVersion(p, v) >= 0) throw SyncFormatException("bad-order")
@@ -63,6 +74,14 @@ object SyncSnapshot {
         return out
     }
 
+    /** 只读快照的格式版本（1 / 2），给兼容性测试用。 */
+    fun formatVersionOf(bytes: ByteArray): Int {
+        if (bytes.size < MAGIC.size + 1 || !bytes.copyOfRange(0, MAGIC.size).contentEquals(MAGIC)) {
+            throw SyncFormatException("bad-magic")
+        }
+        return bytes[MAGIC.size].toInt() and 0xFF
+    }
+
     private fun compareVersion(a: SyncVersion, b: SyncVersion): Int {
         val c1 = a.todoId.compareTo(b.todoId)
         if (c1 != 0) return c1
@@ -71,7 +90,7 @@ object SyncSnapshot {
         return a.seq.compareTo(b.seq)
     }
 
-    private fun writeVersion(sink: Sink, v: SyncVersion) {
+    private fun writeVersion(sink: Sink, v: SyncVersion, format: Int) {
         sink.str(v.todoId)
         sink.str(v.deviceId)
         sink.i64(v.seq)
@@ -80,17 +99,30 @@ object SyncSnapshot {
             sink.str(device)
             sink.i64(seq)
         }
-        sink.bool(v.content.present)
-        sink.str(v.content.title)
-        sink.i64(v.content.startMillis)
-        sink.i32(v.content.durationMinutes)
-        val note = v.content.note
+        val c = v.content
+        sink.bool(c.present)
+        sink.str(c.title)
+        sink.i64(c.startMillis)
+        sink.i32(c.durationMinutes)
+        val note = c.note
         sink.bool(note != null)
         if (note != null) sink.str(note)
-        sink.str(v.content.repeat)
+        sink.str(c.repeat)
+        if (format == FORMAT_VERSION_V2) {
+            sink.str(c.kind)
+            sink.bool(c.allDay)
+            sink.bool(c.location != null)
+            if (c.location != null) sink.str(c.location)
+            sink.bool(c.rrule != null)
+            if (c.rrule != null) sink.str(c.rrule)
+            sink.bool(c.durationRaw != null)
+            if (c.durationRaw != null) sink.str(c.durationRaw)
+            sink.bool(c.readOnly)
+            sink.str(c.ownerDevice)
+        }
     }
 
-    private fun readVersion(src: Source): SyncVersion {
+    private fun readVersion(src: Source, format: Int): SyncVersion {
         val todoId = src.str()
         val deviceId = src.str()
         val seq = src.i64()
@@ -110,7 +142,24 @@ object SyncSnapshot {
         val hasNote = src.bool()
         val note = if (hasNote) src.str() else null
         val repeat = src.str()
-        return SyncVersion(todoId, deviceId, seq, vector, TodoContent(title, start, duration, note, repeat, present))
+        if (format == FORMAT_VERSION) {
+            return SyncVersion(todoId, deviceId, seq, vector, TodoContent(title, start, duration, note, repeat, present))
+        }
+        val kind = src.str()
+        val allDay = src.bool()
+        val location = if (src.bool()) src.str() else null
+        val rrule = if (src.bool()) src.str() else null
+        val durationRaw = if (src.bool()) src.str() else null
+        val readOnly = src.bool()
+        val ownerDevice = src.str()
+        return SyncVersion(
+            todoId, deviceId, seq, vector,
+            TodoContent(
+                title, start, duration, note, repeat, present,
+                kind = kind, allDay = allDay, location = location, rrule = rrule,
+                durationRaw = durationRaw, readOnly = readOnly, ownerDevice = ownerDevice
+            )
+        )
     }
 
     private class Sink {

@@ -71,7 +71,8 @@ class SyncSnapshotTest {
     fun unknownVersionAndBadMagicAreRejected() {
         val bytes = SyncSnapshot.encode(listOf(version(todo1, "标题")))
         expectCode("bad-magic") { SyncSnapshot.decode(bytes.copyOf().also { it[0] = 'X'.code.toByte() }) }
-        expectCode("bad-version") { SyncSnapshot.decode(bytes.copyOf().also { it[8] = 2 }) }
+        // 2 现在是合法的日历扩展格式 v2；未知版本用 9
+        expectCode("bad-version") { SyncSnapshot.decode(bytes.copyOf().also { it[8] = 9 }) }
     }
 
     @Test

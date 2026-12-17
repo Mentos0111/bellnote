@@ -1,0 +1,484 @@
+package com.bellnote.sync
+
+import java.time.DayOfWeek
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.YearMonth
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.temporal.ChronoUnit
+import java.time.temporal.TemporalAdjusters
+
+/**
+ * 系统日历扫描的纯 JVM 口径（不依赖 android.*，可直接在电脑上跑单测）。
+ *
+ * 纳入范围：可写日历（调用方只传可写日历、排除 Bellnote 的「待办」与镜像「同步日程」）、
+ * **今天本地零点起仍未结束**的日程：
+ *  - 非重复普通/跨天事件：结束时间 > 今天本地零点；没有结束、也没有 DURATION 的事件按开始时刻当作
+ *    零长度：开始 >= 今天零点才算（昨天以前又没有结束的旧事件不搬）。
+ *  - 全天事件：Android 把全天日期存成 UTC 零点（结束是「不含」的那天）。按「本地日期」换算，
+ *    结束那天本地零点 > 今天零点才纳入 → 昨天结束的不纳入，今天/跨天/未来的纳入。
+ *  - 重复事件：整条系列一个记录（不展开实例），保留原始 RRULE。无 COUNT 无 UNTIL = 无限重复 → 纳入；
+ *    有 COUNT/UNTIL 的按规则算出最后一次发生是否还没结束；真解析不了的字段/规则 → 保守纳入（宁可多带，
+ *    不能漏掉未来日程）；多年以前就结束的有限重复（COUNT/UNTIL 已过）不纳入。
+ */
+data class ExternalCalendarEvent(
+    val eventId: Long,
+    val calendarId: Long,
+    val title: String,
+    val startMillis: Long,
+    /** null/0 = 没有 DTEND（重复事件按规范只有 DURATION）。 */
+    val endMillis: Long?,
+    val allDay: Boolean,
+    val location: String?,
+    val description: String?,
+    /** 原始 RRULE（无 "RRULE:" 前缀；可能多行，取第一条）。 */
+    val rrule: String?,
+    /** 原始 DURATION（RFC5545）。 */
+    val durationRaw: String?,
+    /** 有参会人（Attendees 非空）→ 只读单向。 */
+    val hasAttendees: Boolean
+)
+
+object CalendarScope {
+    const val DEFAULT_DURATION_MINUTES = 60
+    private const val DAY_MILLIS = 86_400_000L
+    private const val MAX_RECURRENCE_PERIODS = 8_000
+
+    /** 这条系统事件是否属于「今天起仍未结束」。 */
+    fun include(event: ExternalCalendarEvent, todayStartMillis: Long, zone: ZoneId = ZoneId.systemDefault()): Boolean {
+        val todayDate = Instant.ofEpochMilli(todayStartMillis).atZone(zone).toLocalDate()
+        val rrule = event.rrule?.trim()?.takeIf { it.isNotEmpty() }
+        if (rrule != null) {
+            val startLocal = recurrenceStartLocal(event, zone)
+            val duration = recurringDurationMillis(event)
+            return recurrenceStillRelevant(rrule, startLocal, duration, todayStartMillis, zone, todayDate)
+        }
+        val end: Long = when {
+            event.allDay -> allDayLocalEnd(event, zone)
+            else -> {
+                val e = event.endMillis ?: 0L
+                if (e > event.startMillis) e else event.startMillis + (parseRfcDurationMillis(event.durationRaw) ?: 0L)
+            }
+        }
+        return if (end > event.startMillis) end > todayStartMillis else event.startMillis >= todayStartMillis
+    }
+
+    /** 全天事件的本地日期（Android 全天存 UTC 零点；个别厂商存本地零点，两者都认）。 */
+    fun allDayLocalDate(utcMillis: Long, zone: ZoneId): LocalDate {
+        val utc = Instant.ofEpochMilli(utcMillis).atZone(ZoneOffset.UTC)
+        return if (utc.toLocalTime() == LocalTime.MIDNIGHT) utc.toLocalDate()
+        else Instant.ofEpochMilli(utcMillis).atZone(zone).toLocalDate()
+    }
+
+    private fun allDayLocalEnd(event: ExternalCalendarEvent, zone: ZoneId): Long {
+        val startDate = allDayLocalDate(event.startMillis, zone)
+        val endMillis = event.endMillis ?: 0L
+        if (endMillis > event.startMillis) {
+            val endDate = allDayLocalDate(endMillis, zone)
+            if (endDate.isAfter(startDate)) return endDate.atStartOfDay(zone).toInstant().toEpochMilli()
+        }
+        val days = parseRfcDurationMillis(event.durationRaw)?.let { maxOf(1L, it / DAY_MILLIS) } ?: 1L
+        return startDate.plusDays(days).atStartOfDay(zone).toInstant().toEpochMilli()
+    }
+
+    private fun recurrenceStartLocal(event: ExternalCalendarEvent, zone: ZoneId): LocalDateTime {
+        return if (event.allDay) allDayLocalDate(event.startMillis, zone).atStartOfDay()
+        else Instant.ofEpochMilli(event.startMillis).atZone(zone).toLocalDateTime()
+    }
+
+    private fun recurringDurationMillis(event: ExternalCalendarEvent): Long {
+        parseRfcDurationMillis(event.durationRaw)?.let { if (it > 0) return it }
+        val e = event.endMillis ?: 0L
+        if (!event.allDay && e > event.startMillis) return e - event.startMillis
+        return if (event.allDay) DAY_MILLIS else 60 * 60_000L
+    }
+
+    /** 解析 RFC5545 DURATION："P1D" / "PT1H30M" / "P1W" / "P1DT2H"。失败返回 null。 */
+    fun parseRfcDurationMillis(raw: String?): Long? {
+        val text = raw?.trim()?.uppercase() ?: return null
+        if (text.isEmpty() || text[0] != 'P') return null
+        val m = Regex("^P(?:(\\d+)W|(?:(\\d+)D)?(?:T(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+)S)?)?)$").matchEntire(text) ?: return null
+        val weeks = m.groupValues[1].toLongOrNull() ?: 0L
+        val days = m.groupValues[2].toLongOrNull() ?: 0L
+        val hours = m.groupValues[3].toLongOrNull() ?: 0L
+        val minutes = m.groupValues[4].toLongOrNull() ?: 0L
+        val seconds = m.groupValues[5].toLongOrNull() ?: 0L
+        val ms = ((((weeks * 7 + days) * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000L
+        return if (ms > 0) ms else null
+    }
+
+    private data class Rule(
+        val freq: String,
+        val interval: Int,
+        val byDay: List<Pair<Int?, DayOfWeek>>,
+        val byMonthDay: List<Int>,
+        val byMonth: List<Int>,
+        val bySetPos: List<Int>,
+        val wkst: DayOfWeek,
+        val count: Int?,
+        val until: LocalDateTime?,
+        val untilDateOnly: LocalDate?
+    )
+
+    private fun parseRule(rrule: String): Rule? {
+        val line = rrule.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: return null
+        val body = line.removePrefix("RRULE:")
+        val parts = HashMap<String, String>()
+        for (p in body.split(';')) {
+            val i = p.indexOf('=')
+            if (i <= 0) continue
+            parts[p.substring(0, i).trim().uppercase()] = p.substring(i + 1).trim()
+        }
+        val freq = parts["FREQ"]?.uppercase() ?: return null
+        if (freq !in setOf("DAILY", "WEEKLY", "MONTHLY", "YEARLY")) return null
+        val interval = parts["INTERVAL"]?.let { it.toIntOrNull() ?: return null }?.coerceAtLeast(1) ?: 1
+        if (interval > 1000) return null
+        val byDay = ArrayList<Pair<Int?, DayOfWeek>>()
+        parts["BYDAY"]?.let { raw ->
+            for (token in raw.split(',')) {
+                val m = Regex("^([+-]?\\d+)?(MO|TU|WE|TH|FR|SA|SU)$", RegexOption.IGNORE_CASE).matchEntire(token.trim())
+                    ?: return null
+                val ord = m.groupValues[1].toIntOrNull()
+                byDay.add(ord to dayOfWeek(m.groupValues[2]))
+            }
+        }
+        val byMonthDay = parseIntList(parts["BYMONTHDAY"], -31..31) ?: return null
+        if (byMonthDay.any { it == 0 }) return null
+        val byMonth = parseIntList(parts["BYMONTH"], 1..12) ?: return null
+        val bySetPos = parseIntList(parts["BYSETPOS"], -366..366) ?: return null
+        if (bySetPos.any { it == 0 }) return null
+        val wkst = parts["WKST"]?.let { dayOfWeek(it) } ?: DayOfWeek.MONDAY
+        val count = parts["COUNT"]?.let { it.toIntOrNull() ?: return null }
+        if (count != null && count <= 0) return null
+        var untilLocal: LocalDateTime? = null
+        var untilDate: LocalDate? = null
+        parts["UNTIL"]?.let { raw ->
+            val u = raw.uppercase().trim()
+            if (Regex("^\\d{8}$").matches(u)) {
+                val d = LocalDate.of(u.substring(0, 4).toInt(), u.substring(4, 6).toInt(), u.substring(6, 8).toInt())
+                untilDate = d
+                untilLocal = d.atTime(23, 59, 59)
+            } else if (Regex("^\\d{8}T\\d{6}Z$").matches(u)) {
+                val i = Instant.parse(
+                    u.substring(0, 4) + "-" + u.substring(4, 6) + "-" + u.substring(6, 8) + "T" +
+                        u.substring(9, 11) + ":" + u.substring(11, 13) + ":" + u.substring(13, 15) + "Z"
+                )
+                untilLocal = i.atZone(ZoneOffset.UTC).toLocalDateTime()
+                untilDate = i.atZone(ZoneOffset.UTC).toLocalDate()
+            } else if (Regex("^\\d{8}T\\d{6}$").matches(u)) {
+                val local = LocalDateTime.of(
+                    u.substring(0, 4).toInt(), u.substring(4, 6).toInt(), u.substring(6, 8).toInt(),
+                    u.substring(9, 11).toInt(), u.substring(11, 13).toInt(), u.substring(13, 15).toInt()
+                )
+                untilLocal = local
+                untilDate = local.toLocalDate()
+            } else {
+                return null
+            }
+        }
+        return Rule(freq, interval, byDay, byMonthDay, byMonth, bySetPos, wkst, count, untilLocal, untilDate)
+    }
+
+    private fun parseIntList(raw: String?, range: IntRange): List<Int>? {
+        if (raw == null) return emptyList()
+        val out = ArrayList<Int>()
+        for (t in raw.split(',')) {
+            val v = t.trim().toIntOrNull() ?: return null
+            if (v < range.first || v > range.last) return null
+            out.add(v)
+        }
+        return out
+    }
+
+    private fun dayOfWeek(s: String): DayOfWeek = when (s.trim().uppercase()) {
+        "MO" -> DayOfWeek.MONDAY
+        "TU" -> DayOfWeek.TUESDAY
+        "WE" -> DayOfWeek.WEDNESDAY
+        "TH" -> DayOfWeek.THURSDAY
+        "FR" -> DayOfWeek.FRIDAY
+        "SA" -> DayOfWeek.SATURDAY
+        else -> DayOfWeek.SUNDAY
+    }
+
+    /**
+     * 有 COUNT/UNTIL 的重复系列：算出最后一次发生是否还没结束。
+     * 解析不了 / 周期数超过上限 → 返回 true（保守纳入，不漏）。
+     */
+    fun recurrenceStillRelevant(
+        rrule: String,
+        startLocal: LocalDateTime,
+        durationMillis: Long,
+        todayStartMillis: Long,
+        zone: ZoneId = ZoneId.systemDefault(),
+        todayDate: LocalDate = Instant.ofEpochMilli(todayStartMillis).atZone(zone).toLocalDate()
+    ): Boolean {
+        val rule = parseRule(rrule) ?: return true
+        if (rule.count == null && rule.until == null) return true
+
+        // 快速路径：无 BY 过滤的简单日/周/月/年重复，直接用 COUNT 算最后一次。
+        val noByFilter = rule.byDay.isEmpty() && rule.byMonthDay.isEmpty() && rule.byMonth.isEmpty() && rule.bySetPos.isEmpty()
+        if (rule.count != null && noByFilter) {
+            val n = rule.count.toLong() - 1
+            val last: LocalDateTime = when (rule.freq) {
+                "DAILY" -> startLocal.plusDays(n * rule.interval)
+                "WEEKLY" -> startLocal.plusWeeks(n * rule.interval)
+                "MONTHLY" -> startLocal.plusMonths(n * rule.interval)
+                else -> startLocal.plusYears(n * rule.interval)
+            }
+            val lastEnd = last.atZone(zone).toInstant().toEpochMilli() + durationMillis
+            return lastEnd > todayStartMillis
+        }
+
+        val untilLocal = rule.until
+        var produced = 0
+        var lastEnd = Long.MIN_VALUE
+        for (period in 0 until MAX_RECURRENCE_PERIODS) {
+            val dates = candidates(rule, startLocal.toLocalDate(), period) ?: return true
+            if (dates.isEmpty()) continue
+            for (date in dates) {
+                if (date.isBefore(startLocal.toLocalDate())) continue
+                val occ = date.atTime(startLocal.toLocalTime())
+                if (untilLocal != null && occ.isAfter(untilLocal)) return lastEnd > todayStartMillis
+                produced++
+                val epoch = occ.atZone(zone).toInstant().toEpochMilli()
+                lastEnd = epoch + durationMillis
+                if (lastEnd > todayStartMillis) return true
+                if (rule.count != null && produced >= rule.count) return false
+            }
+        }
+        // 超出枚举上限：无法可靠判断是否已结束 → 保守纳入
+        return true
+    }
+
+    /** 第 period 个周期里的候选日期（升序、已按 BYSETPOS 选好）。 */
+    private fun candidates(rule: Rule, anchor: LocalDate, period: Int): List<LocalDate>? {
+        var list: List<LocalDate> = when (rule.freq) {
+            "DAILY" -> {
+                val d = anchor.plusDays(period.toLong() * rule.interval)
+                if (matchesByFilters(rule, d, allowOrdinal = false)) listOf(d) else emptyList()
+            }
+            "WEEKLY" -> {
+                val weekStart = anchor.with(TemporalAdjusters.previousOrSame(rule.wkst))
+                    .plusWeeks(period.toLong() * rule.interval)
+                val days = if (rule.byDay.isEmpty()) listOf(anchor.dayOfWeek)
+                else rule.byDay.map { it.second }.distinct()
+                days.map { weekStart.with(TemporalAdjusters.nextOrSame(it)) }
+                    .filter { !it.isBefore(anchor) }
+                    .filter { rule.byMonth.isEmpty() || it.monthValue in rule.byMonth }
+                    .sorted()
+            }
+            "MONTHLY" -> {
+                val ym = YearMonth.from(anchor).plusMonths(period.toLong() * rule.interval)
+                if (rule.byMonth.isNotEmpty() && ym.monthValue !in rule.byMonth) emptyList()
+                else datesInMonth(ym, anchor, rule, yearly = false)
+            }
+            "YEARLY" -> {
+                val year = (anchor.year + period * rule.interval.toLong()).toInt()
+                val months = if (rule.byMonth.isEmpty()) listOf(anchor.monthValue) else rule.byMonth.distinct().sorted()
+                val out = ArrayList<LocalDate>()
+                for (m in months) {
+                    val ym = YearMonth.of(year, m)
+                    if (rule.byDay.isEmpty() && rule.byMonthDay.isEmpty() && m == anchor.monthValue) {
+                        out.add(ym.atDay(minOf(anchor.dayOfMonth, ym.lengthOfMonth())))
+                    } else {
+                        out.addAll(datesInMonth(ym, anchor, rule, yearly = true))
+                    }
+                }
+                out.sorted()
+            }
+            else -> return null
+        }
+        if (rule.bySetPos.isNotEmpty() && list.isNotEmpty()) {
+            list = rule.bySetPos.mapNotNull { pos ->
+                val idx = if (pos > 0) pos - 1 else list.size + pos
+                list.getOrNull(idx)
+            }.distinct().sorted()
+        }
+        return list
+    }
+
+    private fun matchesByFilters(rule: Rule, d: LocalDate, allowOrdinal: Boolean): Boolean {
+        if (rule.byMonth.isNotEmpty() && d.monthValue !in rule.byMonth) return false
+        if (rule.byMonthDay.isNotEmpty() && !monthDayMatches(rule.byMonthDay, d)) return false
+        if (rule.byDay.isNotEmpty() && rule.byDay.none { it.first == null && it.second == d.dayOfWeek }) return false
+        return true
+    }
+
+    private fun monthDayMatches(days: List<Int>, d: LocalDate): Boolean {
+        val len = d.lengthOfMonth()
+        for (x in days) {
+            val day = if (x > 0) x else len + 1 + x
+            if (day == d.dayOfMonth) return true
+        }
+        return false
+    }
+
+    private fun datesInMonth(ym: YearMonth, anchor: LocalDate, rule: Rule, yearly: Boolean): List<LocalDate> {
+        val len = ym.lengthOfMonth()
+        val out = ArrayList<LocalDate>()
+        if (rule.byMonthDay.isNotEmpty()) {
+            for (x in rule.byMonthDay) {
+                val day = if (x > 0) x else len + 1 + x
+                if (day < 1 || day > len) continue
+                val d = ym.atDay(day)
+                if (rule.byDay.isNotEmpty()) {
+                    // 月度/年度里 BYDAY 与 BYMONTHDAY 同时出现：一般是「过滤」含义；带序号时按序号匹配该月
+                    if (rule.byDay.none { matchesDayToken(it, d, ym) }) continue
+                }
+                out.add(d)
+            }
+        } else if (rule.byDay.isNotEmpty()) {
+            for (token in rule.byDay) {
+                val (ord, dow) = token
+                val matching = (1..len).map { ym.atDay(it) }.filter { it.dayOfWeek == dow }
+                if (ord == null) {
+                    out.addAll(matching)
+                } else if (ord > 0) {
+                    matching.getOrNull(ord - 1)?.let { out.add(it) }
+                } else {
+                    matching.getOrNull(matching.size + ord)?.let { out.add(it) }
+                }
+            }
+        } else {
+            val day = if (yearly) minOf(anchor.dayOfMonth, len) else minOf(anchor.dayOfMonth, len)
+            out.add(ym.atDay(day))
+        }
+        return out.distinct().sorted()
+    }
+
+    private fun matchesDayToken(token: Pair<Int?, DayOfWeek>, d: LocalDate, ym: YearMonth): Boolean {
+        if (token.second != d.dayOfWeek) return false
+        val ord = token.first ?: return true
+        val matching = (1..ym.lengthOfMonth()).map { ym.atDay(it) }.filter { it.dayOfWeek == token.second }
+        val target = if (ord > 0) matching.getOrNull(ord - 1) else matching.getOrNull(matching.size + ord)
+        return target == d
+    }
+
+    /**
+     * 把一条纳入的系统日历事件转成可同步内容。字段不合法/超长 → 返回 null（调用方计「跳过」并提示），
+     * 绝不静默截断变形。
+     */
+    fun toContent(event: ExternalCalendarEvent, ownerDevice: String): TodoContent? {
+        val title = event.title.trim().ifEmpty { "（无标题）" }
+        val allDay = event.allDay
+        val start = event.startMillis
+        val rrule = event.rrule?.trim()?.takeIf { it.isNotEmpty() }
+        val rawDuration = event.durationRaw?.trim()?.takeIf { it.isNotEmpty() }
+        val durationMinutes: Int = when {
+            allDay -> {
+                val end = event.endMillis ?: 0L
+                val ms = if (end > start) end - start else (parseRfcDurationMillis(rawDuration) ?: DAY_MILLIS)
+                val mins = (ms / 60_000L).coerceAtLeast(1L)
+                mins.coerceAtMost(SyncLimits.MAX_DURATION_MINUTES.toLong()).toInt()
+            }
+            rrule != null -> {
+                val ms = parseRfcDurationMillis(rawDuration)
+                    ?: (event.endMillis?.takeIf { it > start }?.let { it - start } ?: DEFAULT_DURATION_MINUTES * 60_000L)
+                (ms / 60_000L).coerceAtLeast(1L).coerceAtMost(SyncLimits.MAX_DURATION_MINUTES.toLong()).toInt()
+            }
+            else -> {
+                val end = event.endMillis ?: 0L
+                val ms = if (end > start) end - start else (parseRfcDurationMillis(rawDuration) ?: 60_000L)
+                (ms / 60_000L).coerceAtLeast(1L).coerceAtMost(SyncLimits.MAX_DURATION_MINUTES.toLong()).toInt()
+            }
+        }
+        val content = TodoContent(
+            title = title,
+            startMillis = start,
+            durationMinutes = durationMinutes,
+            note = event.description?.trim()?.takeIf { it.isNotEmpty() },
+            repeat = "NONE",
+            present = true,
+            kind = TodoContent.KIND_CALENDAR,
+            allDay = allDay,
+            location = event.location?.takeIf { it.isNotEmpty() },
+            rrule = rrule,
+            durationRaw = if (rrule != null || rawDuration != null) rawDuration else null,
+            readOnly = event.hasAttendees,
+            ownerDevice = ownerDevice
+        ).normalized()
+        if (SyncValidate.content(content) != null) return null
+        return content
+    }
+
+    /** 两次扫描内容比较用：忽略归属设备（避免远程应用后本地扫描又回写回声版本）。 */
+    fun sameVisible(a: TodoContent, b: TodoContent): Boolean = a.sameSyncedFields(b) && a.present == b.present
+}
+
+/**
+ * 只读单向边界的纯决策：
+ *  - 镜像日历（「同步日程」，isLocalOriginal=false）永远不会产生本地版本 —— 在镜像上改/删被忽略，
+ *    下次同步按版本内容恢复；绝不回写原账号。
+ *  - 本机原件（isLocalOriginal=true）才产生本地版本；含参会人的原件只有归属设备才允许（本机原件
+ *    天然是归属设备，另一台没有它的原件）。
+ */
+object CalendarWritePolicy {
+    fun mayEmitLocalVersion(isLocalOriginal: Boolean, isReadOnly: Boolean, localDeviceIsOwner: Boolean): Boolean {
+        if (!isLocalOriginal) return false
+        return !isReadOnly || localDeviceIsOwner
+    }
+}
+
+/** 冲突页 / 列表里把 RRULE 说成人话（不展示原始 RRULE 天书）。 */
+object CalendarText {
+    private val WEEK = mapOf(
+        "MO" to "周一", "TU" to "周二", "WE" to "周三", "TH" to "周四", "FR" to "周五", "SA" to "周六", "SU" to "周日"
+    )
+
+    fun repeatLabel(rrule: String?): String {
+        val text = rrule?.trim().orEmpty()
+        if (text.isEmpty()) return "不重复"
+        val body = text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.removePrefix("RRULE:") ?: return "按原规则重复"
+        val parts = HashMap<String, String>()
+        for (p in body.split(';')) {
+            val i = p.indexOf('=')
+            if (i > 0) parts[p.substring(0, i).trim().uppercase()] = p.substring(i + 1).trim()
+        }
+        val freq = parts["FREQ"]?.uppercase() ?: return "按原规则重复"
+        val interval = parts["INTERVAL"]?.toIntOrNull() ?: 1
+        val unit = when (freq) {
+            "DAILY" -> "天"
+            "WEEKLY" -> "周"
+            "MONTHLY" -> "月"
+            "YEARLY" -> "年"
+            else -> return "按原规则重复"
+        }
+        val sb = StringBuilder()
+        sb.append(if (interval <= 1) "每$unit" else "每 $interval $unit")
+        parts["BYDAY"]?.let { raw ->
+            val days = raw.split(',').mapNotNull { token ->
+                val m = Regex("^([+-]?\\d+)?(MO|TU|WE|TH|FR|SA|SU)$").matchEntire(token.trim().uppercase()) ?: return@mapNotNull null
+                val name = WEEK[m.groupValues[2]] ?: return@mapNotNull null
+                val ord = m.groupValues[1].toIntOrNull()
+                if (ord == null) name else "第 ${if (ord > 0) "${ord} 个" else "${-ord} 个"}${name.removePrefix("周")}"
+            }
+            if (days.isNotEmpty()) sb.append("（").append(days.joinToString("、")).append("）")
+        }
+        parts["BYMONTHDAY"]?.let { raw ->
+            val days = raw.split(',').mapNotNull { it.trim().toIntOrNull() }
+            if (days.isNotEmpty()) {
+                sb.append("，每月 ").append(days.joinToString("、") { if (it > 0) "$it 日" else "倒数第 ${-it} 天" })
+            }
+        }
+        parts["BYMONTH"]?.let { raw ->
+            val months = raw.split(',').mapNotNull { it.trim().toIntOrNull() }
+            if (months.isNotEmpty()) sb.append("，").append(months.joinToString("、") { "$it 月" })
+        }
+        parts["COUNT"]?.toIntOrNull()?.let { sb.append("，共 $it 次") }
+        parts["UNTIL"]?.let { appendUntil(sb, it) }
+        return sb.toString()
+    }
+
+    private fun appendUntil(sb: StringBuilder, raw: String) {
+        val u = raw.trim().uppercase()
+        if (u.length >= 8 && u.substring(0, 8).all { it.isDigit() }) {
+            sb.append("，到 ").append(u.substring(0, 4)).append('-').append(u.substring(4, 6)).append('-')
+                .append(u.substring(6, 8)).append(" 为止")
+        } else {
+            sb.append("，有结束日期")
+        }
+    }
+}
