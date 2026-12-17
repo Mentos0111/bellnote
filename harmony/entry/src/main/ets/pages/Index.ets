@@ -57,6 +57,8 @@ struct Index {
 
   private prefs: preferences.Preferences | null = null;
   private scroller: Scroller = new Scroller();
+  private saving: boolean = false;
+  private deleting: boolean = false;
 
   aboutToAppear(): void {
     this.restoreUi();
@@ -122,7 +124,14 @@ struct Index {
       this.restoreScrollSoon();
       return;
     }
-    let list = await loadCalendarTodos(ctx);
+    const first = await loadCalendarTodos(ctx);
+    if (!first.ok) {
+      this.loaded = true;
+      this.toast('读取日历失败，请稍后重试');
+      this.restoreScrollSoon();
+      return;
+    }
+    let list = first.items;
     // 上一轮只存在本机 Preferences 的测试待办，一次性搬进系统日历（写成功的才清掉）
     try {
       if (this.prefs !== null) {
@@ -144,7 +153,10 @@ struct Index {
           }
           await this.prefs.put('todos', JSON.stringify(left));
           await this.prefs.flush();
-          list = await loadCalendarTodos(ctx);
+          const reloaded = await loadCalendarTodos(ctx);
+          if (reloaded.ok) {
+            list = reloaded.items;
+          }
         }
       }
     } catch (e) {
@@ -302,6 +314,18 @@ struct Index {
   }
 
   private async saveEdit(): Promise<void> {
+    if (this.saving) {
+      return;
+    }
+    this.saving = true;
+    try {
+      await this.saveEditInner();
+    } finally {
+      this.saving = false;
+    }
+  }
+
+  private async saveEditInner(): Promise<void> {
     const titleText = this.editTitle.trim();
     if (titleText.length === 0) {
       this.toast('标题不能为空');
@@ -322,8 +346,8 @@ struct Index {
     }
     if (this.editExistingId.length > 0) {
       const item = new TodoItem(this.editExistingId, titleText, this.editStartMillis, duration, note, repeat);
-      const ok = await updateCalendarTodo(ctx, this.editExistingId, item);
-      if (!ok) {
+      const updatedId = await updateCalendarTodo(ctx, this.editExistingId, item);
+      if (updatedId.length === 0) {
         this.toast('写入失败：换个目标日历再试');
         return;
       }
@@ -337,7 +361,10 @@ struct Index {
       }
       this.toast('已写入日历，双提醒已设置');
     }
-    this.todos = await loadCalendarTodos(ctx);
+    const refreshed = await loadCalendarTodos(ctx);
+    if (refreshed.ok) {
+      this.todos = refreshed.items;
+    }
     this.editTitle = '';
     this.editNote = '';
     this.editExistingId = '';
@@ -349,6 +376,18 @@ struct Index {
   }
 
   private async deleteTodo(id: string): Promise<void> {
+    if (this.deleting) {
+      return;
+    }
+    this.deleting = true;
+    try {
+      await this.deleteTodoInner(id);
+    } finally {
+      this.deleting = false;
+    }
+  }
+
+  private async deleteTodoInner(id: string): Promise<void> {
     const ctx = getContext(this) as common.UIAbilityContext;
     const ok = await deleteCalendarTodo(ctx, id);
     if (!ok) {
@@ -356,7 +395,10 @@ struct Index {
       return;
     }
     this.toast('已删除');
-    this.todos = await loadCalendarTodos(ctx);
+    const refreshed = await loadCalendarTodos(ctx);
+    if (refreshed.ok) {
+      this.todos = refreshed.items;
+    }
     if (this.screen === 'edit' && this.editExistingId === id) {
       this.editExistingId = '';
       this.editTitle = '';

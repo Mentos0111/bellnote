@@ -4,12 +4,10 @@
  * 不读写任何非本应用创建/默认的日历。
  */
 import { calendarManager } from '@kit.CalendarKit';
-import { reminderAgentManager } from '@kit.BackgroundTasksKit';
 import { abilityAccessCtrl, common, Permissions } from '@kit.AbilityKit';
-import { notificationManager } from '@kit.NotificationKit';
 import { preferences } from '@kit.ArkData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { fullTime, TodoItem } from '../model/TodoModel';
+import { TodoItem } from '../model/TodoModel';
 
 const LOG_DOMAIN = 0x0001;
 const LOG_TAG = 'BellnoteCal';
@@ -22,14 +20,19 @@ const CALENDAR_ACCOUNT_NAME = 'bellnote@local';
 const CALENDAR_DISPLAY_NAME = '待办';
 const DEFAULT_REMIND_TEXT = '1440,60';
 const PREFS_NAME = 'bellnote_harmony';
-const BINDINGS_KEY = 'reminderBindings';
-const NOTIFY_PREF_KEY = 'notifyAsked';
+const FAR_FUTURE_MILLIS = 4102444800000; // 2100-01-01
 
 let cachedCalendar: calendarManager.Calendar | null = null;
 
-class ReminderBinding {
-  eventId: string = '';
-  ids: number[] = [];
+/** 读日历的结果：ok=false 表示「读取失败」，不能把它当成「真没有待办」。 */
+export class CalendarLoadResult {
+  ok: boolean = false;
+  items: TodoItem[] = [];
+
+  constructor(ok: boolean, items: TodoItem[]) {
+    this.ok = ok;
+    this.items = items;
+  }
 }
 
 /** 申请日历读写权限（用户拒绝返回 false）。 */
@@ -53,20 +56,29 @@ async function getDefaultCalendar(ctx: common.UIAbilityContext): Promise<calenda
   }
   try {
     const mgr = calendarManager.getCalendarManager(ctx);
-    let cal: calendarManager.Calendar;
     try {
-      cal = await mgr.getCalendar();
+      const cal = await mgr.getCalendar();
+      cachedCalendar = cal;
+      return cal;
     } catch (e) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'getCalendar error=%{public}s', JSON.stringify(e));
+      // 取默认日历失败时先看已有日历；只有 getAllCalendars 明确成功且为空才新建，避免把瞬时读失败变成新建/切库
+      const all = await mgr.getAllCalendars();
+      if (all.length > 0) {
+        cachedCalendar = all[0];
+        return all[0];
+      }
       const account: calendarManager.CalendarAccount = {
         name: CALENDAR_ACCOUNT_NAME,
         type: calendarManager.CalendarType.LOCAL,
         displayName: CALENDAR_DISPLAY_NAME
       };
-      cal = await mgr.createCalendar(account);
+      const created = await mgr.createCalendar(account);
+      cachedCalendar = created;
+      return created;
     }
-    cachedCalendar = cal;
-    return cal;
-  } catch (e) {
+  } catch (e2) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'getDefaultCalendar error=%{public}s', JSON.stringify(e2));
     return null;
   }
 }
@@ -80,16 +92,21 @@ export function buildDescription(note: string): string {
   return t + '\n\n' + DESCRIPTION_PREFIX;
 }
 
-/** Android stripDescription：去掉本应用标记，恢复备注原文。 */
+/** Android stripDescription：只剥掉末尾的固定标记后缀，备注正文中出现的同名字样不改。 */
 export function stripDescription(description: string | undefined): string {
   if (description === undefined || description === null || description.length === 0) {
     return '';
   }
   let s = description;
-  s = s.replace(DESCRIPTION_PREFIX, '');
-  s = s.replace(LEGACY_DESCRIPTION_PREFIX, '');
-  s = s.replace(MARKER, '');
-  s = s.replace(LEGACY_MARKER, '');
+  if (s.endsWith(DESCRIPTION_PREFIX)) {
+    s = s.slice(0, s.length - DESCRIPTION_PREFIX.length);
+  } else if (s.endsWith(LEGACY_DESCRIPTION_PREFIX)) {
+    s = s.slice(0, s.length - LEGACY_DESCRIPTION_PREFIX.length);
+  } else if (s.endsWith(MARKER)) {
+    s = s.slice(0, s.length - MARKER.length);
+  } else if (s.endsWith(LEGACY_MARKER)) {
+    s = s.slice(0, s.length - LEGACY_MARKER.length);
+  }
   return s.trim();
 }
 
@@ -154,38 +171,51 @@ function toTodo(e: calendarManager.Event): TodoItem | null {
   const title = e.title === undefined || e.title === null ? '' : e.title;
   const start = e.startTime === undefined || e.startTime === null ? 0 : e.startTime;
   const rr: calendarManager.RecurrenceRule | undefined = e.recurrenceRule;
-  const repeat = rr === undefined || rr === null
-    ? '不重复' : repeatLabelFromFrequency(rr.recurrenceFrequency);
-  return new TodoItem(eid.toString(), title, start, durationOf(e), stripDescription(e.description), repeat);
+  const freq: calendarManager.RecurrenceFrequency | undefined = rr === undefined || rr === null
+    ? undefined : rr.recurrenceFrequency;
+  hilog.info(LOG_DOMAIN, LOG_TAG, 'event id=%{public}d freq=%{public}d', eid,
+    freq === undefined ? -1 : freq);
+  return new TodoItem(eid.toString(), title, start, durationOf(e), stripDescription(e.description),
+    repeatLabelFromFrequency(freq));
 }
 
-/** 读取本应用写进系统日历的全部待办。Calendar Kit 的 EventFilter 不能按 description 过滤，拉回后自己筛。 */
-export async function loadCalendarTodos(ctx: common.UIAbilityContext): Promise<TodoItem[]> {
+/**
+ * 读取本应用写进系统日历的全部待办（ok=false 表示读取失败）。
+ * getEvents() 默认字段不含 recurrenceRule，必须显式传 eventKey；
+ * 第一参不能用 undefined（实测报 401），所以传一个覆盖全部时间段的 EventFilter。
+ */
+export async function loadCalendarTodos(ctx: common.UIAbilityContext): Promise<CalendarLoadResult> {
   const cal = await getDefaultCalendar(ctx);
   if (cal === null) {
-    return [];
+    return new CalendarLoadResult(false, []);
   }
   try {
-    const events = await cal.getEvents();
+    const keys: (keyof calendarManager.Event)[] = [
+      'id', 'type', 'title', 'startTime', 'endTime', 'isAllDay', 'description', 'timeZone', 'reminderTime',
+      'recurrenceRule'
+    ];
+    let events: calendarManager.Event[];
+    try {
+      const filter = calendarManager.EventFilter.filterByTime(0, FAR_FUTURE_MILLIS);
+      events = await cal.getEvents(filter, keys);
+    } catch (eWithKeys) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'getEvents(filter, keys) error=%{public}s', JSON.stringify(eWithKeys));
+      events = await cal.getEvents();
+    }
     hilog.info(LOG_DOMAIN, LOG_TAG, 'getEvents count=%{public}d', events.length);
     const out: TodoItem[] = [];
     for (let i = 0; i < events.length; i++) {
-      const ev = events[i];
-      const eid: number | undefined = ev.id;
-      const idText: string = eid === undefined ? 'undef' : eid.toString();
-      const titleText: string = ev.title === undefined ? 'undef' : ev.title;
-      const descText: string = ev.description === undefined ? 'undef' : ev.description;
-      hilog.info(LOG_DOMAIN, LOG_TAG, 'event id=%{public}s title=%{public}s desc=%{public}s', idText, titleText, descText);
-      const t = toTodo(ev);
+      const t = toTodo(events[i]);
       if (t !== null) {
         out.push(t);
       }
     }
     out.sort((a: TodoItem, b: TodoItem) => a.startMillis - b.startMillis);
-    return out;
+    return new CalendarLoadResult(true, out);
   } catch (e) {
-    hilog.error(LOG_DOMAIN, LOG_TAG, 'getEvents error=%{public}s', JSON.stringify(e));
-    return [];
+    cachedCalendar = null;
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'loadCalendarTodos error=%{public}s', JSON.stringify(e));
+    return new CalendarLoadResult(false, []);
   }
 }
 
@@ -219,7 +249,6 @@ function buildEvent(item: TodoItem, reminders: number[], id?: number): calendarM
     description: buildDescription(item.note),
     startTime: item.startMillis,
     endTime: item.startMillis + item.durationMinutes * 60000,
-    timeZone: 'Asia/Shanghai',
     reminderTime: reminders
   };
   if (id !== undefined) {
@@ -232,169 +261,23 @@ function buildEvent(item: TodoItem, reminders: number[], id?: number): calendarM
   return ev;
 }
 
-// ---------------- 提醒（reminderAgentManager；事件里的 reminderTime 走系统日历通知，本机实测被系统拒绝通知，故改用应用自己的提醒代理） ----------------
-
-async function getPrefs(ctx: common.UIAbilityContext): Promise<preferences.Preferences | null> {
-  try {
-    return await preferences.getPreferences(ctx, { name: PREFS_NAME });
-  } catch (e) {
-    return null;
-  }
-}
-
-async function loadBindings(ctx: common.UIAbilityContext): Promise<ReminderBinding[]> {
-  const p = await getPrefs(ctx);
-  if (p === null) {
-    return [];
-  }
-  try {
-    const raw = await p.get(BINDINGS_KEY, '[]') as string;
-    const arr = JSON.parse(raw) as ReminderBinding[];
-    return arr === null || arr === undefined ? [] : arr;
-  } catch (e) {
-    return [];
-  }
-}
-
-async function saveBindings(ctx: common.UIAbilityContext, list: ReminderBinding[]): Promise<void> {
-  const p = await getPrefs(ctx);
-  if (p === null) {
-    return;
-  }
-  try {
-    await p.put(BINDINGS_KEY, JSON.stringify(list));
-    await p.flush();
-  } catch (e) {
-    hilog.error(LOG_DOMAIN, LOG_TAG, 'saveBindings error=%{public}s', JSON.stringify(e));
-  }
-}
-
-function nextFutureOccurrence(target: number, repeat: string, now: number): number {
-  const d = new Date(target);
-  for (let i = 0; i < 600 && d.getTime() <= now; i++) {
-    if (repeat === '每天') {
-      d.setDate(d.getDate() + 1);
-    } else if (repeat === '每周') {
-      d.setDate(d.getDate() + 7);
-    } else if (repeat === '每月') {
-      d.setMonth(d.getMonth() + 1);
-    } else if (repeat === '每年') {
-      d.setFullYear(d.getFullYear() + 1);
-    } else {
-      break;
-    }
-  }
-  return d.getTime();
-}
-
-/** 取消某条待办已发布的全部提醒（改期/删除时先做）。 */
-export async function cancelEventReminders(ctx: common.UIAbilityContext, eventId: string): Promise<void> {
-  const arr = await loadBindings(ctx);
-  const rest: ReminderBinding[] = [];
-  for (let i = 0; i < arr.length; i++) {
-    if (arr[i].eventId === eventId) {
-      for (let j = 0; j < arr[i].ids.length; j++) {
-        try {
-          await reminderAgentManager.cancelReminder(arr[i].ids[j]);
-          hilog.info(LOG_DOMAIN, LOG_TAG, 'cancelReminder id=%{public}d', arr[i].ids[j]);
-        } catch (e) {
-          hilog.error(LOG_DOMAIN, LOG_TAG, 'cancelReminder error=%{public}s', JSON.stringify(e));
-        }
-      }
-    } else {
-      rest.push(arr[i]);
-    }
-  }
-  await saveBindings(ctx, rest);
-}
-
-/** 按 Android Prefs.remindMinutes 的每个分钟数，给一条待办发布若干提醒；返回是否至少发布了一条。 */
-export async function scheduleEventReminders(ctx: common.UIAbilityContext, eventId: string,
-  item: TodoItem): Promise<boolean> {
-  await cancelEventReminders(ctx, eventId);
-  try {
-    const valid = await reminderAgentManager.getValidReminders();
-    hilog.info(LOG_DOMAIN, LOG_TAG, 'validReminders count=%{public}d', valid.length);
-  } catch (e) {
-    hilog.error(LOG_DOMAIN, LOG_TAG, 'getValidReminders error=%{public}s', JSON.stringify(e));
-  }
-  try {
-    if (!(await notificationManager.isNotificationEnabled())) {
-      const p = await getPrefs(ctx);
-      const asked = p === null ? 'no' : await p.get(NOTIFY_PREF_KEY, 'no') as string;
-      if (asked !== 'yes' && p !== null) {
-        await p.put(NOTIFY_PREF_KEY, 'yes');
-        await p.flush();
-        await notificationManager.requestEnableNotification(ctx);
-      }
-    }
-  } catch (e) {
-    hilog.error(LOG_DOMAIN, LOG_TAG, 'requestEnableNotification error=%{public}s', JSON.stringify(e));
-  }
-  const minutes = await readRemindMinutes(ctx);
-  const now = Date.now();
-  const ids: number[] = [];
-  for (let i = 0; i < minutes.length; i++) {
-    let target = item.startMillis - minutes[i] * 60000;
-    if (target <= now) {
-      if (item.repeat === '不重复') {
-        continue;
-      }
-      target = nextFutureOccurrence(target, item.repeat, now);
-    }
-    if (target <= now) {
-      continue;
-    }
-    const d = new Date(target);
-    const req: reminderAgentManager.ReminderRequestCalendar = {
-      reminderType: reminderAgentManager.ReminderType.REMINDER_TYPE_CALENDAR,
-      dateTime: {
-        year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate(),
-        hour: d.getHours(), minute: d.getMinutes(), second: 0
-      },
-      title: item.title,
-      content: item.note.length > 0 ? item.note : fullTime(item.startMillis),
-      notificationId: 11000 + i,
-      wantAgent: { pkgName: 'com.azure.bellnote', abilityName: 'EntryAbility' }
-    };
-    if (item.repeat === '每天') {
-      req.daysOfWeek = [1, 2, 3, 4, 5, 6, 7];
-    } else if (item.repeat === '每周') {
-      req.daysOfWeek = [((d.getDay() + 6) % 7) + 1];
-    } else if (item.repeat === '每月') {
-      req.repeatMonths = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-      req.repeatDays = [d.getDate()];
-    } else if (item.repeat === '每年') {
-      req.repeatMonths = [d.getMonth() + 1];
-      req.repeatDays = [d.getDate()];
-    }
-    try {
-      const rid = await reminderAgentManager.publishReminder(req);
-      ids.push(rid);
-      hilog.info(LOG_DOMAIN, LOG_TAG, 'publishReminder id=%{public}d event=%{public}s at=%{public}s',
-        rid, eventId, fullTime(target));
-    } catch (e) {
-      hilog.error(LOG_DOMAIN, LOG_TAG, 'publishReminder error=%{public}s', JSON.stringify(e));
-    }
-  }
-  if (ids.length > 0) {
-    const arr = await loadBindings(ctx);
-    const b = new ReminderBinding();
-    b.eventId = eventId;
-    b.ids = ids;
-    arr.push(b);
-    await saveBindings(ctx, arr);
-  }
-  return ids.length > 0;
-}
-
-/** 新建待办到系统日历；返回事件 id 字符串，失败返回 ''。 */
+/** 新建待办到系统日历；返回事件 id 字符串，失败返回 ''。同标题+同开始时间已存在时返回既有 id（对齐 Android insertEvent 防重）。 */
 export async function addCalendarTodo(ctx: common.UIAbilityContext, item: TodoItem): Promise<string> {
   const cal = await getDefaultCalendar(ctx);
   if (cal === null) {
     return '';
   }
   try {
+    const existing = await loadCalendarTodos(ctx);
+    if (!existing.ok) {
+      return '';
+    }
+    for (let i = 0; i < existing.items.length; i++) {
+      if (existing.items[i].title === item.title && existing.items[i].startMillis === item.startMillis) {
+        hilog.info(LOG_DOMAIN, LOG_TAG, 'dedupe todo -> event id=%{public}s', existing.items[i].id);
+        return existing.items[i].id;
+      }
+    }
     const reminders = await readRemindMinutes(ctx);
     const id = await cal.addEvent(buildEvent(item, reminders));
     hilog.info(LOG_DOMAIN, LOG_TAG, 'addEvent id=%{public}d', id);
@@ -405,24 +288,43 @@ export async function addCalendarTodo(ctx: common.UIAbilityContext, item: TodoIt
   }
 }
 
-/** 更新系统日历里的一条待办；失败返回 false。 */
-export async function updateCalendarTodo(ctx: common.UIAbilityContext, id: string, item: TodoItem): Promise<boolean> {
+/** 更新系统日历里的一条待办；成功返回事件 id（一般为原 id，必要时重建得到新 id），失败返回 ''。 */
+export async function updateCalendarTodo(ctx: common.UIAbilityContext, id: string, item: TodoItem): Promise<string> {
   const cal = await getDefaultCalendar(ctx);
   if (cal === null) {
-    return false;
+    return '';
   }
   const numId = parseInt(id, 10);
   if (isNaN(numId)) {
-    return false;
+    return '';
   }
   try {
     const reminders = await readRemindMinutes(ctx);
     await cal.updateEvent(buildEvent(item, reminders, numId));
     hilog.info(LOG_DOMAIN, LOG_TAG, 'updateEvent id=%{public}d', numId);
-    return true;
+    if (item.repeat === '不重复') {
+      // 实测 updateEvent 不带 recurrenceRule 不能清掉旧的重复规则；核对后仍重复就删掉重建（id 会变）
+      const check = await loadCalendarTodos(ctx);
+      let stillRepeating = false;
+      if (check.ok) {
+        for (let i = 0; i < check.items.length; i++) {
+          if (check.items[i].id === id && check.items[i].repeat !== '不重复') {
+            stillRepeating = true;
+            break;
+          }
+        }
+      }
+      if (stillRepeating) {
+        await cal.deleteEvent(numId);
+        const newId = await cal.addEvent(buildEvent(item, reminders));
+        hilog.info(LOG_DOMAIN, LOG_TAG, 'recreate to clear repeat old=%{public}d new=%{public}d', numId, newId);
+        return newId.toString();
+      }
+    }
+    return id;
   } catch (e) {
     hilog.error(LOG_DOMAIN, LOG_TAG, 'updateEvent error=%{public}s', JSON.stringify(e));
-    return false;
+    return '';
   }
 }
 

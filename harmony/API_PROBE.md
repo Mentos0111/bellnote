@@ -37,3 +37,9 @@
 - 没有尝试 root、系统签名、后台保活技巧；只调用公开 SDK API + 用户授权。
 - `getAllCalendars()` 以外其它账号的日历/参会人查询未找到公开可用接口（与 Android 的 CalendarContract 全表访问不等价）。
 - 未找到可监听其它 App 截屏的公开「截屏广播/无障碍」等价物（后续截屏提醒阶段再单独探测，届时按口径保留原入口并提示未适配）。
+
+## 7. 真机实测补充（2026-12-17 17:20–17:30）
+- `Calendar.getEvents()` 不传 eventKey 时**默认不含 recurrenceRule**；必须传 `(keyof Event)[]`（包含 recurrenceRule）。但同时第一参不能传 `undefined`（实测 `getEvents error={"code":401}`），要传 `EventFilter.filterByTime(0, 4102444800000)` 这样的真实 filter → 成功读回 `recurrenceRule.recurrenceFrequency`（日=3）。
+- `updateEvent` 去掉 recurrenceRule 后**并不会清掉**旧的重复规则（实测仍 `freq=3`）；需 deleteEvent + addEvent 重建才能变成不重复（新 id）。
+- 日历事件 `reminderTime` 到点：系统日志 `ANS_REMINDER: Not allow to notify[com.huawei.hmos.calendar]` → 测试机没弹通知（系统日历 App 的通知被关）。
+- `reminderAgentManager.publishReminder`：`getValidReminders()` 返回 0 仍报 `1700002 The number of reminders exceeds the limit`；华为文档：普通应用须在 AGC 申请「代理提醒」开放能力权益，否则上限按 0 算。最终本轮未采用，移除试验代码与 PUBLISH_AGENT_REMINDER 声明。
