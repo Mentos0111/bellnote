@@ -1,0 +1,111 @@
+# Round 25 · 「截完图提醒我识别」能力探针（2026-12-17 21:34–21:42）
+# 设备：MatePad 11.5（HarmonyOS 7.0.0.130 / API 26），hdc 5HFUN26212G01023
+# 探针代码只在构建期临时加入（EntryAbility.ets + module.json5 + string.json），验完已还原；
+# 构建/签名日志：harmony/build_shot_probe1..3.log、harmony/sign_shot_probe1..3.log（gitignore）。
+# 设备上临时安装的探针 HAP 随后已被干净构建覆盖。
+
+## 1. Android 3.22.0 蓝本事实（非猜测）
+app/src/main/java/com/bellnote/service/ScreenshotWatcher.kt：
+- 机制 = 媒体库监听，不是通知监听、不是无障碍监听。
+- 开启：Prefs.shotWatchEnabled（KEY_SHOT_WATCH = "shot_watch_enabled"，默认 true）+
+  Permissions.hasMediaImages（Android 13+ READ_MEDIA_IMAGES / 之前 READ_EXTERNAL_STORAGE，user_grant）。
+- registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, observer)
+  → onChange 后 scheduleChecks（延迟 0/800/2000/4000/7000ms 重查，防媒体入库延迟）。
+- latestScreenshot：query 最近 30 张图（id DESC），用 ScreenshotRules.looksLikeScreenshot(name, path)
+  匹配 screenshot / screen shot / screen_shot / 截屏 / 截图 → 组成 uri → 发通知。
+- 防重：Prefs last_shot_id / last_shot_at / last_shot_notify_id；新鲜窗口 4 小时。
+- 通知（IMPORTANCE_HIGH 通道 screenshot_watch_v2，名「截图建待办」）：标题「识别这张截图？」，
+  正文「点一下，把截图里的安排变成日历待办」，Action「识别这张」→ PendingIntent 打开
+  ImportActivity.intentForScreenshot(context, shot.uri, auto=true)（截图自动开始识别）。
+- 兜底：ScreenCaptureService（无障碍）连上时 ensureStarted 让进程常驻；App.onCreate / MainActivity.onResume 补查。
+- 设置：SettingsActivity.kt 728–733 保存时写 shot_watch_enabled，开启且已有权限 → ensureStarted，
+  否则 requestMediaPermission()；817–827 允许相册按钮；授权成功 toast「设置已保存」/ 失败
+  「需要「读取相册」权限：没有权限时只保留分享和手动选图。」（strings.xml shot_watch_hint）。
+- Manifest 权限：READ_MEDIA_IMAGES、READ_EXTERNAL_STORAGE(maxSdk 32)、POST_NOTIFICATIONS。
+  （无障碍服务只用于侧边栏「Bellnote 截屏记」截当前屏，与截屏提醒无关。）
+
+## 2. 本机 SDK（S:\command-line-tools\sdk\default\openharmony\ets\api，API 26）候选
+- @ohos.file.photoAccessHelper.d.ts：
+  - PhotoAccessHelper.on('photoChange', cb)（@since 20）注释 @permission ohos.permission.READ_IMAGEVIDEO；
+  - PhotoAccessHelper.registerChange(uri, forChildUris, cb)（@since 10）注释 throws 13900012 Permission denied；
+    DefaultChangeUri 枚举要求 forChildUris=true；
+  - getAssets / getAlbums 同样 @permission ohos.permission.READ_IMAGEVIDEO。
+- @ohos.window.d.ts：Window.on('screenshot', cb)（@since 9，无权限标注）、
+  Window.on('screenshotAppEvent', cb)（@since 20，ScreenshotEventType）；
+  文档/华为 FAQ：监听「当前窗口被截屏」，需在回调里 isFocused() 判断当前窗口是否在最上层；
+  只覆盖自己窗口的截屏，不覆盖在别的 App 里截屏。
+- @ohos.application.AccessibilityExtensionAbility.d.ts 存在（@since 10）；
+  但 Android 蓝本这条链路没用无障碍，鸿蒙侧也没有「第三方 App 截屏后收系统截屏广播」的公开能力。
+- @ohos.resourceschedule.backgroundTaskManager.d.ts：startBackgroundRunning 需
+  ohos.permission.KEEP_BACKGROUND_RUNNING，且必须声明合法业务类型并常驻通知；本功能没有对得上的
+  合法后台任务类型，本轮未采用。
+- PermissionDefinitions.json（S:\command-line-tools\sdk\default\openharmony\toolchains\lib\）：
+  - ohos.permission.READ_IMAGEVIDEO：grantMode=user_grant，availableLevel=system_basic，
+    availableType=NORMAL，since 9，provisionEnable=true，deprecated=""。
+  - ohos.permission.READ_MEDIA：grantMode=user_grant，availableLevel=normal，since 7，
+    deprecated="since 22"。
+- 调试 Profile（D:\deepseek-harness\_tmp\ohos-sign\bellnote\debug.p7b）明文段：
+  "permissions":{}，"acls":{"allowed-acls":[]}，"app-privilege-capabilities":[]，
+  "type":"debug"，"bundle-name":"com.azure.bellnote"。
+
+## 3. 真机探针 A：正式权限 READ_IMAGEVIDEO（声明即装不上）
+临时在 module.json5 加 ohos.permission.READ_IMAGEVIDEO（带 reason/usedScene），
+  hvigorw assembleHap → BUILD SUCCESSFUL (build_shot_probe1.log)
+  sign_install.ps1 → verify-app success
+  hdc install -r → 失败：
+[Info]App install path:D:\deepseek-harness\bellnote\harmony\dist\entry-default-signed.hap msg:error: failed to install bundle. code:9568289 error: install failed due to grant request permissions failed. PermissionName: ohos.permission.READ_IMAGEVIDEO
+结论：普通调试 Profile 没有该 system_basic 受限权限的 ACL，装都装不上，更谈不上授权。
+
+## 4. 真机探针 B：降级权限 READ_MEDIA（已废弃但本机仍可授）+ registerChange
+把声明改成 ohos.permission.READ_MEDIA（availableLevel=normal，本机仍安装成功）：
+  hvigorw assembleHap → BUILD SUCCESSFUL (build_shot_probe2.log)
+  sign_install.ps1 → install bundle successfully
+  启动 → 系统权限弹窗（截图 489）：「允许“Bellnote”访问你的文件？」（reason 文案是临时的探针文字）
+  点「允许」后 hilog（BellnoteShotProbe）：
+12-17 21:37:06.101  3934  3934 I A00001/com.azure.bellnote/BellnoteShotProbe: request READ_MEDIA authResults=[0]
+12-17 21:37:06.109  3934  3934 I A00001/com.azure.bellnote/BellnoteShotProbe: check READ_MEDIA=0 READ_IMAGEVIDEO=-1
+12-17 21:37:06.163  3934  3934 E A00001/com.azure.bellnote/BellnoteShotProbe: getAssets threw: {"code":"201"}
+12-17 21:37:06.164  3934  3934 E A00001/com.azure.bellnote/BellnoteShotProbe: photoChange threw: {"code":"201"}
+12-17 21:37:06.165  3934  3934 I A00001/com.azure.bellnote/BellnoteShotProbe: registerChange registered
+（checkAccessToken：READ_MEDIA=0 GRANTED，READ_IMAGEVIDEO=-1 DENIED；
+  MediaLibrary 日志：RegisterObserverExecute: failed to register observer, ret: -13, uri: photoChange）
+→ 新版 on('photoChange')、getAssets 都 201；只有旧版 registerChange(DefaultChangeUri.DEFAULT_PHOTO_URI,true,cb)
+  能注册成功。
+
+## 5. 真机探针 C：App 在前台时 registerChange 能收到截图
+在 Bellnote 前台（停在「新建待办」页）用 uinput 模拟 电源+音量下：
+  hdc shell "uinput -K -d 18 -d 17 -i 120 -u 17 -u 18"
+hilog：
+12-17 21:37:18.487  3934  3934 I A00001/com.azure.bellnote/BellnoteShotProbe: registerChange fired: {"uris":["file://media/Photo/19/IMG_1797514738_018/screenshot_20261217_213718_com.azure.bellnote.jpg"],"sharedPhotoAssets":[],"type":0}
+12-17 21:37:18.903  3934  3934 I A00001/com.azure.bellnote/BellnoteShotProbe: registerChange fired: {"uris":["file://media/Photo/19/IMG_1797514738_018/screenshot_20261217_213718_com.azure.bellnote.jpg"],"sharedPhotoAssets":[],"type":6}
+再截一张：
+12-17 21:37:59.227  3934  3934 I ... registerChange fired: {"uris":["file://media/Photo/20/IMG_1797514779_019/screenshot_20261217_213758_com.azure.bellnote.jpg"],...type:0}
+12-17 21:37:59.648  3934  3934 I ... registerChange fired: {...same uri...type:6}
+→ URI 最后一段文件名含 screenshot_ 前缀，理论上可像 Android ScreenshotRules 那样按名字识别。
+
+## 6. 真机探针 D：App 退到后台后，截图回调收不到（核心场景失败）
+按 HOME（uinput -K -d 1 -u 1）回桌面（截图 _probe_bg.jpeg 证实），当时 ps 里 Bellnote 进程还在（pid 3934）。
+在桌面连截两次（每张系统都有截屏预览，截图 490/_probe_bg2.jpeg 证实 + 系统 Screenshot saveImage end 日志）：
+  hilog 没有新的 BellnoteShotProbe: registerChange fired（最后一条仍为 21:37:59.648）。
+→ 进程虽在，后台被冻结，registerChange 回调不派发。
+Android 的兜底（常驻无障碍服务 + 回到 App 时按最近 30 张补查）在鸿蒙都做不了：
+  - 后台常驻服务：没有合法连续后台任务类型可为「相册变化监听」保活；
+  - 回前台补查：photoAccessHelper.getAssets 需要 READ_IMAGEVIDEO，201 拒绝（探针 B），读不到最近截图。
+
+## 7. 结论（本轮据此不改功能代码）
+Android 截屏提醒能在任意 App 截屏后弹通知，靠的是「相册权限 + MediaStore ContentObserver + 后台常驻/回前台补查」。
+鸿蒙上：
+  - 当前官方要求的新权限 READ_IMAGEVIDEO（photoChange/getAssets）是 system_basic 受限权限，调试 Profile 无 ACL，
+    声明后真机直接安装失败（9568289）；
+  - 已废弃的 READ_MEDIA 在本机还能授，旧 registerChange 也真的能收到新截图 URI，但只在 App 前台/未被冻结时；
+    退后台即无回调，且查不了相册（getAssets 201）→ 无法覆盖「在别的 App 里截完图，回来提醒」这个用途；
+  - window.on('screenshot') 只监听自己窗口被截屏，不是系统级截屏广播。
+→ 判定为平台限制：本轮不实现截屏提醒；设置入口「截完图提醒我识别」保留原中文案、默认勾选外观，
+  点按仍 toast「该功能暂未适配」，不改任何设置值；「允许读取相册」按钮同理未接。
+（如果将来 AGC 给到 READ_IMAGEVIDEO 的 ACL，可再评估 photoChange/getAssets + 快应用回前台补查的实现路径。）
+
+## 8. 环境清理
+- 探针代码已从 module.json5 / string.json / EntryAbility.ets 还原（git diff 为空）。
+- 重新干净构建、签名、安装覆盖探针 HAP；未改版本号、未改 Android、未 push。
+- 探针期间在设备相册产生的 4 张截图（screenshot_20261217_213718/213758/…）与 READ_MEDIA 授权状态未清理
+  （授权随最终包不声明该权限而不再被使用）。
