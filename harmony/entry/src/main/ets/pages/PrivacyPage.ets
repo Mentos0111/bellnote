@@ -9,13 +9,18 @@ const TEXT_SECONDARY = '#6D7375';
 const ON_PRIMARY = '#FFFFFF';
 
 /**
- * 「隐私政策」全文页。从 设置 → 诊断与帮助 → 隐私政策 进入（非首次同意弹窗那条路，按钮固定「我知道了」）。
+ * 「隐私政策」全文页。两个入口（对齐 Android PrivacyActivity）：
+ * ① 首次启动隐私弹窗里的「查看全文」：gate=true，底部按钮是「同意并继续」，点了记已同意并返回；
+ * ② 设置 → 诊断与帮助 → 隐私政策：按钮固定「我知道了」，只返回。
  * 正文逐字取自 Android PrivacyText.BODY；标题下「最后更新」沿用 activity_privacy.xml 的静态文字。
  * 顶部 ActionBar：PrivacyActivity 没有另设 title，沿用主题的 app 名称「Bellnote + ←（返回）」。
  */
 @Component
 export struct PrivacyPage {
+  gate: boolean = false;
   onBack: () => void = () => {
+  };
+  onAccept: () => void = () => {
   };
 
   @Builder
@@ -75,7 +80,7 @@ export struct PrivacyPage {
         .align(Alignment.Top)
         .scrollBar(BarState.Auto)
 
-        Button('我知道了', { type: ButtonType.Normal })
+        Button(this.gate ? '同意并继续' : '我知道了', { type: ButtonType.Normal })
           .width('100%')
           .height(44)
           .fontSize(16)
@@ -85,7 +90,11 @@ export struct PrivacyPage {
           .borderRadius(18)
           .margin({ top: 12 })
           .onClick(() => {
-            this.onBack();
+            if (this.gate) {
+              this.onAccept();
+            } else {
+              this.onBack();
+            }
           })
       }
       .width('100%')

@@ -14,6 +14,7 @@ import { quickParse } from '../parser/QuickParse';
 import { SettingsPage } from './SettingsPage';
 import { AboutPage } from './AboutPage';
 import { PrivacyPage } from './PrivacyPage';
+import { OnboardingPage } from './OnboardingPage';
 import { AllEventsPage } from './AllEventsPage';
 import { HealthPage } from './HealthPage';
 import { ReconcilePage } from './ReconcilePage';
@@ -40,6 +41,12 @@ const APP_VERSION_LABEL = 'v3.22.0';
 const WIDE_BREAKPOINT = 720;
 const UPDATE_VERSION_JSON_URL = 'https://gitee.com/Mentos0111/bellnote/releases/download/latest/version.json';
 const CURRENT_VERSION_CODE = 32200;
+// Android 3.22.0 PrivacyGate.kt 的 SUMMARY 原文（逐字照抄）。
+const PRIVACY_GATE_SUMMARY =
+  'Bellnote 是本地待办工具。待办、设置、API Key 都只存在这台手机里；' +
+    '只有你主动点「识别这张图」时，截图会发给你自己配置的 DeepSeek 接口解析；' +
+    '可选填 ntfy 主题时，App 每 15 分钟向该服务器拉一次消息。不收集位置、通讯录、设备标识，没有广告和统计 SDK。\n\n' +
+    '点「同意」开始使用，点「查看全文」可看完整隐私政策。';
 
 class AutoUpdateInfo {
   versionName: string = '';
@@ -96,6 +103,14 @@ struct Index {
   @State endedStyle: string = 'wash';
   private healthFromSettings: boolean = false;
   private reconcileFromSettings: boolean = false;
+  // 首次启动的隐私同意（Android PrivacyGate）：gateReady=false 时还没读完偏好，不显示首页可操作态。
+  @State privacyAccepted: boolean = true;
+  @State gateReady: boolean = false;
+  @State onboarded: boolean = false;
+  private privacyGateMode: boolean = false;
+  private privacyReturnScreen: string = 'settings';
+  private onboardingFromSettings: boolean = false;
+  private mainStarted: boolean = false;
 
   private prefs: preferences.Preferences | null = null;
   private scroller: Scroller = new Scroller();
@@ -105,8 +120,148 @@ struct Index {
 
   aboutToAppear(): void {
     this.restoreUi();
+    this.bootstrap();
+  }
+
+  /**
+   * 启动顺序（对齐 Android MainActivity.onCreate → PrivacyGate.ensure → 需要时 OnboardingActivity）：
+   * 先读 privacy_accepted；没同意就只显示隐私弹窗（不读日历、不申请权限、不查更新）。
+   * 同意后：没看过引导（onboarded=false）→ 自动进新手引导；看过 → 正常加载首页。
+   * 两个键都是 Android 同名键（privacy_accepted / onboarded），存 Preferences bellnote_harmony。
+   */
+  private async bootstrap(): Promise<void> {
+    let accepted = false;
+    let done = false;
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const p = await preferences.getPreferences(ctx, { name: 'bellnote_harmony' });
+      this.prefs = p;
+      accepted = await p.get('privacy_accepted', false) as boolean;
+      done = await p.get('onboarded', false) as boolean;
+      hilog.info(0x0001, 'BellnoteGate', 'bootstrap privacy_accepted=%{public}s onboarded=%{public}s',
+        accepted ? 'true' : 'false', done ? 'true' : 'false');
+    } catch (e) {
+      hilog.error(0x0001, 'BellnoteGate', 'bootstrap read prefs failed');
+    }
+    this.privacyAccepted = accepted;
+    this.onboarded = done;
+    this.gateReady = true;
+    if (!accepted) {
+      // 弹窗挡着，等用户点「同意」/「查看全文」→「同意并继续」/「不同意」退出
+      return;
+    }
+    this.afterGateAccepted();
+  }
+
+  /** 已同意隐私后的去向：引导没做完就先引导，否则正常启动首页的数据与更新检查。 */
+  private afterGateAccepted(): void {
+    if (!this.onboarded) {
+      if (this.screen !== 'onboarding') {
+        this.openOnboarding(false);
+      }
+      return;
+    }
+    this.startMain();
+  }
+
+  private startMain(): void {
+    if (this.mainStarted) {
+      return;
+    }
+    this.mainStarted = true;
     this.loadTodos();
     this.autoCheckUpdate();
+  }
+
+  /** 「同意」/「同意并继续」：写 privacy_accepted=true（Android 同键），之后不再弹。 */
+  private async acceptPrivacy(): Promise<void> {
+    if (this.privacyAccepted) {
+      return;
+    }
+    this.privacyAccepted = true;
+    await this.writePrivacyAccepted();
+    this.afterGateAccepted();
+  }
+
+  private async writePrivacyAccepted(): Promise<void> {
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const p = await preferences.getPreferences(ctx, { name: 'bellnote_harmony' });
+      this.prefs = p;
+      await p.put('privacy_accepted', true);
+      await p.flush();
+      hilog.info(0x0001, 'BellnoteGate', 'privacy accepted');
+    } catch (e) {
+      hilog.error(0x0001, 'BellnoteGate', 'privacy accepted write failed');
+    }
+  }
+
+  /** 「不同意」：Android 是 activity.finishAffinity() 退出；鸿蒙用 UIAbilityContext.terminateSelf() 真退出。 */
+  private declinePrivacy(): void {
+    hilog.info(0x0001, 'BellnoteGate', 'privacy declined terminateSelf');
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      ctx.terminateSelf().catch(() => {
+        // 退出失败也不放行首页：弹窗还在，用户可再点或自行返回桌面
+      });
+    } catch (e) {
+      hilog.error(0x0001, 'BellnoteGate', 'privacy declined terminateSelf failed');
+    }
+  }
+
+  /** 弹窗里的「查看全文」：进 PrivacyPage 的 gate 模式（按钮「同意并继续」）。 */
+  private openPrivacyFromGate(): void {
+    this.privacyGateMode = true;
+    this.privacyReturnScreen = this.screen;
+    this.screen = 'privacy';
+    this.stashUi();
+  }
+
+  /** PrivacyPage（gate 模式）底部「同意并继续」：记已同意 → 回原页面 → 继续启动流程。 */
+  private async acceptPrivacyFromFullText(): Promise<void> {
+    this.privacyGateMode = false;
+    this.screen = this.privacyReturnScreen;
+    this.stashUi();
+    if (this.privacyAccepted) {
+      return;
+    }
+    this.privacyAccepted = true;
+    await this.writePrivacyAccepted();
+    this.afterGateAccepted();
+  }
+
+  /** PrivacyPage 返回（顶部 ← / 系统返回）：gate 模式不记同意，回到原页面后弹窗还在（对齐 Android）。 */
+  private leavePrivacy(): void {
+    const back = this.privacyReturnScreen;
+    this.privacyGateMode = false;
+    if (back === 'onboarding' || back === 'home' || back === 'settings') {
+      this.screen = back;
+    } else {
+      this.screen = 'settings';
+    }
+    this.stashUi();
+  }
+
+  private openOnboarding(fromSettings: boolean): void {
+    this.onboardingFromSettings = fromSettings;
+    this.screen = 'onboarding';
+    this.stashUi();
+  }
+
+  /** 引导结束（开始使用）→ 回首页并记 onboarded；返回/系统返回 → 回进入它的地方（设置或首页）。 */
+  private leaveOnboarding(finished: boolean): void {
+    const back = this.onboardingFromSettings ? 'settings' : 'home';
+    this.onboardingFromSettings = false;
+    if (finished) {
+      this.onboarded = true;
+      this.screen = 'home';
+    } else {
+      this.screen = back;
+    }
+    this.stashUi();
+    if (!(back === 'settings' && !finished)) {
+      this.startMain();
+    }
   }
 
   /**
@@ -785,6 +940,19 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (this.screen === 'privacy' && this.privacyGateMode) {
+      // 从首次同意弹窗「查看全文」进来的：返回不算同意；回到原页面后弹窗仍会挡着
+      this.leavePrivacy();
+      return true;
+    }
+    if (this.gateReady && !this.privacyAccepted) {
+      // 隐私弹窗 setCancelable(false)：系统返回键不能绕过去
+      return true;
+    }
+    if (this.screen === 'onboarding') {
+      this.leaveOnboarding(false);
+      return true;
+    }
     if (this.drawerOpen) {
       this.drawerOpen = false;
       uiState.drawerOpen = false;
@@ -800,8 +968,7 @@ struct Index {
       return true;
     }
     if (this.screen === 'privacy') {
-      this.screen = 'settings';
-      this.stashUi();
+      this.leavePrivacy();
       return true;
     }
     if (this.screen === 'allEvents') {
@@ -1586,6 +1753,93 @@ struct Index {
     .backgroundColor(WINDOW_BG)
   }
 
+  /**
+   * 首次启动的隐私同意弹窗（Android PrivacyGate.ensure 的 AlertDialog，标题/正文/三个按钮逐字照抄）：
+   * 「同意」= 记 privacy_accepted 并继续；「查看全文」= 进 PrivacyPage gate 模式（底部「同意并继续」）；
+   * 「不同意」= 退出 App（Android finishAffinity → 这里 terminateSelf）。setCancelable(false)：返回键/点外面都不关。
+   */
+  @Builder
+  privacyGateOverlay() {
+    Stack({ alignContent: Alignment.Center }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#99000000')
+        .onClick(() => {
+        })
+
+      Column() {
+        Text('隐私与数据')
+          .width('100%')
+          .fontSize(20)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(TEXT_PRIMARY)
+
+        Scroll() {
+          Text(PRIVACY_GATE_SUMMARY)
+            .width('100%')
+            .fontSize(15)
+            .fontColor(TEXT_PRIMARY)
+            .lineHeight(24)
+        }
+        .width('100%')
+        .constraintSize({ maxHeight: 340 })
+        .margin({ top: 12 })
+        .scrollBar(BarState.Off)
+        .align(Alignment.Top)
+
+        Row() {
+          Button('查看全文', { type: ButtonType.Normal })
+            .height(40)
+            .padding({ left: 12, right: 12, top: 0, bottom: 0 })
+            .fontSize(16)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(PRIMARY)
+            .backgroundColor(Color.Transparent)
+            .onClick(() => {
+              this.openPrivacyFromGate();
+            })
+          Button('不同意', { type: ButtonType.Normal })
+            .height(40)
+            .padding({ left: 12, right: 12, top: 0, bottom: 0 })
+            .fontSize(16)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(PRIMARY)
+            .backgroundColor(Color.Transparent)
+            .margin({ left: 4 })
+            .onClick(() => {
+              this.declinePrivacy();
+            })
+          Button('同意', { type: ButtonType.Normal })
+            .height(40)
+            .padding({ left: 12, right: 12, top: 0, bottom: 0 })
+            .fontSize(16)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(PRIMARY)
+            .backgroundColor(Color.Transparent)
+            .margin({ left: 4 })
+            .onClick(() => {
+              this.acceptPrivacy();
+            })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.End)
+        .alignItems(VerticalAlign.Center)
+        .margin({ top: 10 })
+      }
+      .width('88%')
+      .constraintSize({ maxWidth: 480 })
+      .backgroundColor(SURFACE)
+      .borderRadius(20)
+      .padding({ left: 24, right: 24, top: 24, bottom: 14 })
+      .alignItems(HorizontalAlign.Start)
+      .onClick(() => {
+      })
+    }
+    .width('100%')
+    .height('100%')
+  }
+
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
       if (this.screen === 'settings') {
@@ -1599,6 +1853,8 @@ struct Index {
             this.stashUi();
           },
           onOpenPrivacy: () => {
+            this.privacyGateMode = false;
+            this.privacyReturnScreen = 'settings';
             this.screen = 'privacy';
             this.stashUi();
           },
@@ -1607,6 +1863,9 @@ struct Index {
           },
           onOpenReconcile: () => {
             this.openReconcileFromSettings();
+          },
+          onOpenOnboarding: () => {
+            this.openOnboarding(true);
           }
         })
       } else if (this.screen === 'reconcile') {
@@ -1637,9 +1896,21 @@ struct Index {
         })
       } else if (this.screen === 'privacy') {
         PrivacyPage({
+          gate: this.privacyGateMode,
           onBack: () => {
-            this.screen = 'settings';
-            this.stashUi();
+            this.leavePrivacy();
+          },
+          onAccept: () => {
+            this.acceptPrivacyFromFullText();
+          }
+        })
+      } else if (this.screen === 'onboarding') {
+        OnboardingPage({
+          onBack: () => {
+            this.leaveOnboarding(false);
+          },
+          onFinish: () => {
+            this.leaveOnboarding(true);
           }
         })
       } else if (this.screen === 'allEvents') {
@@ -1707,6 +1978,11 @@ struct Index {
             uiState.drawerOpen = false;
           })
         this.drawerPanel()
+      }
+
+      if (this.gateReady && !this.privacyAccepted && !(this.screen === 'privacy' && this.privacyGateMode)) {
+        // 「查看全文」进政策页时先让弹窗让位；从政策页返回若还没同意，下面这个条件会再次把弹窗挡回来。
+        this.privacyGateOverlay()
       }
     }
     .width('100%')

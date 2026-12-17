@@ -74,6 +74,8 @@ export struct SettingsPage {
   };
   onOpenReconcile: () => void = () => {
   };
+  onOpenOnboarding: () => void = () => {
+  };
   private scroller: Scroller = new Scroller();
   private savingSettings: boolean = false;
   private checkingUpdate: boolean = false;
@@ -502,6 +504,8 @@ export struct SettingsPage {
           this.onOpenHealth();
         } else if (target === 'reconcile') {
           this.onOpenReconcile();
+        } else if (target === 'onboarding') {
+          this.onOpenOnboarding();
         }
       })
   }
@@ -871,7 +875,7 @@ export struct SettingsPage {
       this.checkboxRow('记录详细日志（24 小时）', false, false, 12)
       this.hint(VERBOSE_HINT_OFF, 0, 0)
       this.tonalButtonOpen('隐私政策', 10, 'privacy')
-      this.tonalButton('新手引导', 6)
+      this.tonalButtonOpen('新手引导', 6, 'onboarding')
       this.tonalButtonOpen('运行体检', 6, 'health')
       this.subHeadWithHelp('系统权限', 'a11y')
       this.tonalButton('开启截屏服务', 10)
