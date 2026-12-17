@@ -15,10 +15,10 @@ import { common } from '@kit.AbilityKit';
 import { loadLedger } from '../data/TodoLedger';
 import { LedgerEntry } from '../model/ReconcileModel';
 import { TodoItem, REPEAT_LABELS } from '../model/TodoModel';
-import { addTodoWithLedger, updateTodoWithLedger, deleteTodoWithLedger } from '../data/TodoOps';
+import { addTodoWithLedger, updateTodoWithLedger, deleteTodoWithLedger, recoverPendingTodoOps } from '../data/TodoOps';
 import {
   SyncFormatException, SyncVersion, TodoContent, KIND_BELLNOTE, KIND_CALENDAR, MAX_VERSIONS,
-  NTFY_DEFAULT, checkEndpoint, newSyncId, validateContent
+  NTFY_DEFAULT, checkEndpoint, newSyncId, validateContent, SyncLocalException, isHexId, isNum
 } from './SyncModels';
 import {
   ImportPlan, SyncLedger, TodoOutcome, planImport, sha256Hex
@@ -36,6 +36,30 @@ import {
 export { describeNetError };
 
 const PREFS = 'bellnote_sync';
+
+/**
+ * 进程内异步互斥闸门（FIFO）：syncNow/exportPackage/inspectImport/applyImport/recoverAll/create/join/disable
+ * 全部串行；停用排在所有在途操作之后，停用后排队中的操作只会看到「未开启」而不会再写任何东西。
+ */
+class AsyncMutex {
+  private tail: Promise<void> = Promise.resolve();
+
+  async acquire(): Promise<() => void> {
+    let release: () => void = () => {
+    };
+    const next: Promise<void> = new Promise<void>((resolve: () => void) => {
+      release = resolve;
+    });
+    const prev = this.tail;
+    this.tail = prev.then(() => next);
+    await prev;
+    return () => {
+      release();
+    };
+  }
+}
+
+const SYNC_GATE: AsyncMutex = new AsyncMutex();
 
 // ---- 序号映射：账本行 id（数字） ↔ 同步 todoId（32 hex） ----
 
@@ -112,6 +136,22 @@ function contentFromStored(s: StoredContent): TodoContent {
   c.readOnly = s.readOnly === true;
   c.ownerDevice = typeof s.ownerDevice === 'string' ? s.ownerDevice : '';
   return c;
+}
+
+/** 基线里保存的内容必须是完整的 StoredContent 形状；缺字段/类型不对 = 坏基线（fail-closed）。 */
+function checkStoredContent(s: StoredContent): boolean {
+  if (s === null || s === undefined || typeof s !== 'object') {
+    return false;
+  }
+  if (typeof s.title !== 'string' || !isNum(s.startMillis) || !isNum(s.durationMinutes) ||
+    (s.note !== null && typeof s.note !== 'string') || typeof s.repeat !== 'string' ||
+    typeof s.present !== 'boolean' || typeof s.kind !== 'string' || typeof s.allDay !== 'boolean' ||
+    (s.location !== null && typeof s.location !== 'string') || (s.rrule !== null && typeof s.rrule !== 'string') ||
+    (s.durationRaw !== null && typeof s.durationRaw !== 'string') || typeof s.readOnly !== 'boolean' ||
+    typeof s.ownerDevice !== 'string') {
+    return false;
+  }
+  return true;
 }
 
 function versionToStored(v: SyncVersion): StoredVersion {
@@ -192,6 +232,8 @@ export class NetSyncResult {
   received: number = 0;
   sent: number = 0;
   error: string = '';
+  /** 已合并但没落进日历/账本的条数（>0 → ok=false、error=apply-partial，会重试）。 */
+  calendarFailures: number = 0;
 }
 
 export class ExportResult {
@@ -205,11 +247,17 @@ export class ImportInspection {
 }
 
 export class ApplyReport {
+  /** 真实落账成功数（materialize 实际写进日历+账本的条数；失败/未写的不计）。 */
   added: number = 0;
   changed: number = 0;
   deleted: number = 0;
   conflicts: number = 0;
   calendarFailures: number = 0;
+  /** 合并计划算出来的差异数（仅作展示对照，不能当成功数）。 */
+  plannedAdded: number = 0;
+  plannedChanged: number = 0;
+  plannedDeleted: number = 0;
+  plannedConflicts: number = 0;
 }
 
 class CapturedLocal {
@@ -254,15 +302,24 @@ export class SyncEngine {
     try {
       const arr = JSON.parse(raw) as StoredVersion[];
       if (!Array.isArray(arr)) {
-        throw new SyncFormatException('version-read-failed');
+        throw new SyncLocalException('version-read-failed');
       }
       const out: SyncVersion[] = [];
       for (let i = 0; i < arr.length; i++) {
+        const s = arr[i];
+        if (s === null || s === undefined || typeof s !== 'object' || typeof s.todoId !== 'string' ||
+          typeof s.deviceId !== 'string' || !isNum(s.seq) || !Array.isArray(s.vector) || s.content === null ||
+          s.content === undefined || typeof s.content !== 'object') {
+          throw new SyncLocalException('version-read-failed');
+        }
         out.push(versionFromStored(arr[i]));
       }
       return out;
     } catch (e) {
-      throw new SyncFormatException('version-read-failed');
+      if (e instanceof SyncLocalException) {
+        throw e as SyncLocalException;
+      }
+      throw new SyncLocalException('version-read-failed');
     }
   }
 
@@ -281,9 +338,27 @@ export class SyncEngine {
     }
     try {
       const arr = JSON.parse(raw) as SyncLink[];
-      return Array.isArray(arr) ? arr : [];
+      if (!Array.isArray(arr)) {
+        throw new SyncLocalException('links-read-failed');
+      }
+      const out: SyncLink[] = [];
+      for (let i = 0; i < arr.length; i++) {
+        const x = arr[i];
+        if (x === null || x === undefined || typeof x !== 'object' || typeof x.todoId !== 'string' ||
+          !isHexId(x.todoId) || !isNum(x.ledgerId)) {
+          throw new SyncLocalException('links-read-failed');
+        }
+        const link = new SyncLink();
+        link.todoId = x.todoId;
+        link.ledgerId = x.ledgerId;
+        out.push(link);
+      }
+      return out;
     } catch (e) {
-      return [];
+      if (e instanceof SyncLocalException) {
+        throw e as SyncLocalException;
+      }
+      throw new SyncLocalException('links-read-failed');
     }
   }
 
@@ -299,18 +374,29 @@ export class SyncEngine {
     try {
       const arr = JSON.parse(raw) as BaselineRow[];
       if (!Array.isArray(arr)) {
-        return [];
+        throw new SyncLocalException('baseline-read-failed');
       }
       const out: BaselineRow[] = [];
       for (let i = 0; i < arr.length; i++) {
+        const src = arr[i];
+        if (src === null || src === undefined || typeof src !== 'object' || typeof src.todoId !== 'string' ||
+          !isHexId(src.todoId)) {
+          throw new SyncLocalException('baseline-read-failed');
+        }
+        if (src.content !== null && !checkStoredContent(src.content)) {
+          throw new SyncLocalException('baseline-read-failed');
+        }
         const r = new BaselineRow();
-        r.todoId = arr[i].todoId;
-        r.content = arr[i].content === null || arr[i].content === undefined ? null : arr[i].content;
+        r.todoId = src.todoId;
+        r.content = src.content === null ? null : src.content;
         out.push(r);
       }
       return out;
     } catch (e) {
-      return [];
+      if (e instanceof SyncLocalException) {
+        throw e as SyncLocalException;
+      }
+      throw new SyncLocalException('baseline-read-failed');
     }
   }
 
@@ -449,10 +535,20 @@ export class SyncEngine {
   }
 
   async createSpace(serverInput: string, scope: string): Promise<void> {
+    const release = await SYNC_GATE.acquire();
+    try {
+      await this.createSpaceLocked(serverInput, scope);
+    } finally {
+      release();
+    }
+  }
+
+  private async createSpaceLocked(serverInput: string, scope: string): Promise<void> {
     const p = await this.prefs();
     if (await this.getBool(p, 'enabled', false)) {
       throw new SyncFormatException('already-enabled');
     }
+    await this.recoverPending();
     if (scope === SCOPE_ALL_CALENDAR) {
       throw new SyncFormatException('calendar-unsupported');
     }
@@ -488,10 +584,20 @@ export class SyncEngine {
   }
 
   async joinSpace(rawCode: string): Promise<void> {
+    const release = await SYNC_GATE.acquire();
+    try {
+      await this.joinSpaceLocked(rawCode);
+    } finally {
+      release();
+    }
+  }
+
+  private async joinSpaceLocked(rawCode: string): Promise<void> {
     const p = await this.prefs();
     if (await this.getBool(p, 'enabled', false)) {
       throw new SyncFormatException('already-enabled');
     }
+    await this.recoverPending();
     const space = decodePairCode(rawCode);
     if (space.scope === SCOPE_ALL_CALENDAR) {
       throw new SyncFormatException('calendar-unsupported');
@@ -523,9 +629,39 @@ export class SyncEngine {
 
   /** 停用：只清同步配置/钥匙/版本/映射暂存，账本与系统日历不动。 */
   async disable(): Promise<void> {
+    const release = await SYNC_GATE.acquire();
+    try {
+      await this.disableLocked();
+    } finally {
+      release();
+    }
+  }
+
+  /** 在闸门内执行：此时所有在途同步/导入/导出都已结束（FIFO 互斥），停用后不会再有在途写盘。 */
+  private async disableLocked(): Promise<void> {
     const p = await this.prefs();
     await p.clear();
     await p.flush();
+  }
+
+  /**
+   * 同步入口统一前置：先把 TodoOps 里上一轮没收尾的 pending 收掉；收不完/读不出 → 整轮拒绝（pending-unsynced）。
+   * 否则旧 pending 的收尾会把已应用的远端改动盖回去。
+   */
+  private async recoverPending(): Promise<void> {
+    let recOk = false;
+    let remaining = -1;
+    try {
+      const rec = await recoverPendingTodoOps(this.ctx);
+      recOk = rec.ok;
+      remaining = rec.remaining;
+    } catch (e) {
+      recOk = false;
+      remaining = -1;
+    }
+    if (!recOk || remaining > 0) {
+      throw new SyncLocalException('pending-unsynced');
+    }
   }
 
   /**
@@ -535,16 +671,17 @@ export class SyncEngine {
    */
   private async captureLocal(p: preferences.Preferences): Promise<CapturedLocal> {
     const out = new CapturedLocal();
+    await this.recoverPending();
     const versions = await this.loadVersions(p);
     const links = await this.loadLinks(p);
     const baseline = await this.loadBaseline(p);
     const ledger = await loadLedger(this.ctx);
     if (ledger === null) {
-      throw new SyncFormatException('ledger-read-failed');
+      throw new SyncLocalException('ledger-read-failed');
     }
     const deviceId = await this.getStr(p, 'device_id', '');
     if (!/^[0-9a-f]{32}$/.test(deviceId)) {
-      throw new SyncFormatException('sync-not-ready');
+      throw new SyncLocalException('sync-not-ready');
     }
     let nextSeq = Math.floor(await this.getNum(p, 'next_seq', 0));
     const sl = new SyncLedger(versions);
@@ -797,6 +934,15 @@ export class SyncEngine {
 
   /** 打开同步页时的幂等补齐：先捕捉本地改动，再把当前结论落账（含上次失败的写日历重试）。 */
   async recoverAll(): Promise<void> {
+    const release = await SYNC_GATE.acquire();
+    try {
+      await this.recoverAllLocked();
+    } finally {
+      release();
+    }
+  }
+
+  private async recoverAllLocked(): Promise<void> {
     const p = await this.prefs();
     const space = await this.loadSpace(p);
     if (space === null) {
@@ -809,18 +955,38 @@ export class SyncEngine {
     await this.saveBaseline(p, cap.baseline);
     await p.put('next_seq', cap.nextSeq);
     const sl = new SyncLedger(cap.versions);
+    await this.recoverPending();
     const rep = await this.materialize(p, sl.outcomes(), cap.links, cap.baseline);
+    let pendingLeft = false;
+    try {
+      const rec = await recoverPendingTodoOps(this.ctx);
+      pendingLeft = !rec.ok || rec.remaining > 0;
+    } catch (e) {
+      pendingLeft = true;
+    }
+    if (pendingLeft) {
+      rep.calendarFailures += 1;
+    }
     await p.put('cached_conflicts', sl.conflicts().length);
     if (rep.added + rep.changed + rep.deleted > 0 || rep.calendarFailures > 0) {
       await p.put('last_result', '同步落账：新增 ' + rep.added + ' / 修改 ' + rep.changed +
         ' / 删除 ' + rep.deleted + ' / 冲突 ' + sl.conflicts().length +
-        (rep.calendarFailures > 0 ? '（' + rep.calendarFailures + ' 条没写进日历，会重试）' : ''));
+        (rep.calendarFailures > 0 ? '；' + rep.calendarFailures + ' 条没写进日历/账本，会重试' : ''));
       await p.put('last_result_at', now);
     }
     await p.flush();
   }
 
   async exportPackage(): Promise<ExportResult> {
+    const release = await SYNC_GATE.acquire();
+    try {
+      return await this.exportPackageLocked();
+    } finally {
+      release();
+    }
+  }
+
+  private async exportPackageLocked(): Promise<ExportResult> {
     const p = await this.prefs();
     const space = await this.loadSpace(p);
     if (space === null) {
@@ -844,6 +1010,15 @@ export class SyncEngine {
 
   /** 只读预览：解密 → 解快照 → 合并计划 →（不落任何数据）。确认时重算并比对指纹。 */
   async inspectImport(packageBytes: Uint8Array): Promise<ImportInspection> {
+    const release = await SYNC_GATE.acquire();
+    try {
+      return await this.inspectImportLocked(packageBytes);
+    } finally {
+      release();
+    }
+  }
+
+  private async inspectImportLocked(packageBytes: Uint8Array): Promise<ImportInspection> {
     const p = await this.prefs();
     const space = await this.loadSpace(p);
     if (space === null) {
@@ -861,7 +1036,7 @@ export class SyncEngine {
     const deviceId = await this.getStr(p, 'device_id', '');
     const ledger = await loadLedger(this.ctx);
     if (ledger === null) {
-      throw new SyncFormatException('ledger-read-failed');
+      throw new SyncLocalException('ledger-read-failed');
     }
     const linkByTodo = new Map<string, SyncLink>();
     for (let i = 0; i < cap.links.length; i++) {
@@ -895,12 +1070,21 @@ export class SyncEngine {
 
   /** 确认导入：重读本机 → 重算 → 指纹不同拒绝 preview-stale；相同才写版本/链接/账本。 */
   async applyImport(inspection: ImportInspection): Promise<ApplyReport> {
+    const release = await SYNC_GATE.acquire();
+    try {
+      return await this.applyImportLocked(inspection);
+    } finally {
+      release();
+    }
+  }
+
+  private async applyImportLocked(inspection: ImportInspection): Promise<ApplyReport> {
     const p = await this.prefs();
     const space = await this.loadSpace(p);
     if (space === null) {
       throw new SyncFormatException('not-enabled');
     }
-    const fresh = await this.inspectImport(inspection.bytes);
+    const fresh = await this.inspectImportLocked(inspection.bytes);
     if (fresh.plan.fingerprint !== inspection.plan.fingerprint) {
       throw new SyncFormatException('preview-stale');
     }
@@ -933,15 +1117,31 @@ export class SyncEngine {
     await p.put('next_seq', cap.nextSeq);
     await p.flush();
     const merged = new SyncLedger(plan.mergedVersions);
+    await this.recoverPending();
     const rep = await this.materialize(p, plan.outcomes, links, baseline);
+    let pendingLeft = false;
+    try {
+      const rec = await recoverPendingTodoOps(this.ctx);
+      pendingLeft = !rec.ok || rec.remaining > 0;
+    } catch (e) {
+      pendingLeft = true;
+    }
+    if (pendingLeft) {
+      rep.calendarFailures += 1;
+    }
     const d = plan.diff;
-    rep.added = d.added;
-    rep.changed = d.changed;
-    rep.deleted = d.deleted;
+    rep.plannedAdded = d.added;
+    rep.plannedChanged = d.changed;
+    rep.plannedDeleted = d.deleted;
+    rep.plannedConflicts = d.conflicts;
     rep.conflicts = d.conflicts;
     await p.put('cached_conflicts', merged.conflicts().length);
-    await this.setLastResult(p, '导入：新增 ' + d.added + ' / 修改 ' + d.changed + ' / 删除 ' + d.deleted +
-      ' / 冲突 ' + d.conflicts, Date.now());
+    let resultText = '导入：新增 ' + rep.added + ' / 修改 ' + rep.changed + ' / 删除 ' + rep.deleted +
+      ' / 冲突 ' + d.conflicts;
+    if (rep.calendarFailures > 0) {
+      resultText += '；' + rep.calendarFailures + ' 条没写进日历/账本，会重试';
+    }
+    await this.setLastResult(p, resultText, Date.now());
     await p.flush();
     return rep;
   }
@@ -952,6 +1152,22 @@ export class SyncEngine {
    * 任何失败如实返回 error 机器码，不写成功摘要。
    */
   async syncNow(): Promise<NetSyncResult> {
+    const release = await SYNC_GATE.acquire();
+    try {
+      return await this.syncNowLocked();
+    } finally {
+      release();
+    }
+  }
+
+  /**
+   * 一次联网同步（对齐 Android SyncEngine.syncNow 的主流程，持互斥闸门）：
+   * 捕捉本机改动 → GET 专用主题缓存 → 组包 → 逐个新快照 inspect/apply → 需要时发布整包 → 落游标/摘要。
+   * 错误分类：只有「同步包坏/解密/快照校验/内容校验」类 SyncFormatException 才 markSeen+ignored 继续；
+   * 本机错误（SyncLocalException：ledger-read-failed/version-read-failed/links-read-failed/baseline-read-failed/
+   * sync-not-ready/pending-unsynced…）与内部异常一律 error=code、游标不前进（advance=false）、ok=false、不 markSeen，下轮重试。
+   */
+  private async syncNowLocked(): Promise<NetSyncResult> {
     const res = new NetSyncResult();
     const p = await this.prefs();
     const space = await this.loadSpace(p);
@@ -964,7 +1180,8 @@ export class SyncEngine {
       const cap = await this.captureLocal(p);
       await this.commitCapture(p, cap, Date.now());
     } catch (e) {
-      const code = e instanceof SyncFormatException ? (e as SyncFormatException).code : 'capture-failed';
+      const code = e instanceof SyncLocalException ? (e as SyncLocalException).code :
+        (e instanceof SyncFormatException ? (e as SyncFormatException).code : 'capture-failed');
       await p.put('net_last_error', code);
       await p.put('net_last_error_at', Date.now());
       await p.flush();
@@ -978,6 +1195,19 @@ export class SyncEngine {
     trackerState.lastPublishedAt = await this.getNum(p, 'last_published_at', 0);
     const tracker = new RemoteSyncTracker(trackerState);
     const wire = new NtfySyncWire(space.server, space.topic);
+    // 快照拉取/解密之前：先把本机状态读成版本，避免把本机状态错误拖到收到包之后才发现（也确保 pending 已收尾）。
+    try {
+      await this.loadVersions(p);
+      await this.loadLinks(p);
+      await this.loadBaseline(p);
+    } catch (e) {
+      const code = e instanceof SyncLocalException ? (e as SyncLocalException).code : 'internal-error';
+      await p.put('net_last_error', code);
+      await p.put('net_last_error_at', Date.now());
+      await p.flush();
+      res.error = code;
+      return res;
+    }
     const previousCursor = Math.floor(await this.getNum(p, 'last_fetch_seconds', 0));
     let fetched: RemoteMessage[] = [];
     try {
@@ -995,6 +1225,7 @@ export class SyncEngine {
     let advance = true;
     let received = 0;
     let ignored = 0;
+    let applyFailures = 0;
     let publishLines: string[] | null = null;
     let publishDigest = '';
     let publishSnapshotId = '';
@@ -1018,42 +1249,74 @@ export class SyncEngine {
       if (pkg === null) {
         continue;
       }
+      // 第一段：只可能是「包坏/解密/解压/快照校验」类失败 → 可安全忽略；本机异常（如 crypto 内部错误）则整轮失败。
+      let snapshot: Uint8Array;
       try {
-        const snapshot = await decryptPackage(pkg, space.keyBytes());
-        if (!tracker.isNew(snapId)) {
-          continue;
-        }
-        const snapDigest = sha256Hex(snapshot);
-        try {
-          const insp = await this.inspectImport(pkg);
-          const rep = await this.applyImport(insp);
-          res.added += rep.added;
-          res.changed += rep.changed;
-          res.deleted += rep.deleted;
-          received++;
-          tracker.markSeen(snapId);
-          const cur = await this.loadVersions(p);
-          tracker.onIncomingApplied(snapDigest, sha256Hex(encodeSnapshot(cur)));
-        } catch (e) {
-          if (e instanceof SyncFormatException && (e as SyncFormatException).code === 'preview-stale') {
-            error = 'sync-stale';
-            advance = false;
-          } else {
+        snapshot = await decryptPackage(pkg, space.keyBytes());
+      } catch (e) {
+        if (e instanceof SyncFormatException && !(e instanceof SyncLocalException)) {
+          if (tracker.isNew(snapId)) {
             tracker.markSeen(snapId);
             ignored++;
           }
+          continue;
         }
+        error = e instanceof SyncFormatException ? (e as SyncFormatException).code : 'internal-error';
+        advance = false;
+        break;
+      }
+      if (!tracker.isNew(snapId)) {
+        continue;
+      }
+      const snapDigest = sha256Hex(snapshot);
+      // 第二段：inspect/apply。SyncFormatException（非 SyncLocalException）= 包内容校验不过 → 记 seen+忽略；
+      // SyncLocalException / 其它异常 = 本机错误 → 不 markSeen、不前进游标、整轮失败。
+      try {
+        const insp = await this.inspectImportLocked(pkg);
+        const rep = await this.applyImportLocked(insp);
+        res.added += rep.added;
+        res.changed += rep.changed;
+        res.deleted += rep.deleted;
+        applyFailures += rep.calendarFailures;
+        received++;
+        tracker.markSeen(snapId);
+        const cur = await this.loadVersions(p);
+        tracker.onIncomingApplied(snapDigest, sha256Hex(encodeSnapshot(cur)));
       } catch (e) {
-        if (tracker.isNew(snapId)) {
+        if (e instanceof SyncLocalException) {
+          error = (e as SyncLocalException).code;
+          advance = false;
+          break;
+        }
+        if (e instanceof SyncFormatException) {
+          const code = (e as SyncFormatException).code;
+          if (code === 'preview-stale') {
+            error = 'sync-stale';
+            advance = false;
+            break;
+          }
           tracker.markSeen(snapId);
           ignored++;
+          continue;
         }
+        error = 'internal-error';
+        advance = false;
+        break;
       }
     }
     const pendingChunkTime = grouper.pendingMinTimeSeconds();
-    const localVersions = await this.loadVersions(p);
-    const localDigest = sha256Hex(encodeSnapshot(localVersions));
-    if (tracker.shouldPublish(localDigest, Date.now())) {
+    let localVersions: SyncVersion[] = [];
+    let localDigest = '';
+    if (error.length === 0) {
+      try {
+        localVersions = await this.loadVersions(p);
+        localDigest = sha256Hex(encodeSnapshot(localVersions));
+      } catch (e) {
+        error = e instanceof SyncLocalException ? (e as SyncLocalException).code : 'internal-error';
+        advance = false;
+      }
+    }
+    if (error.length === 0 && tracker.shouldPublish(localDigest, Date.now())) {
       try {
         const snapshot = encodeSnapshot(localVersions);
         const encrypted = await encryptPackage(snapshot, space.keyBytes());
@@ -1086,7 +1349,7 @@ export class SyncEngine {
       res.error = error;
       return res;
     }
-    if (publishLines !== null) {
+    if (error.length === 0 && publishLines !== null) {
       let allOk = true;
       for (let i = 0; i < publishLines.length; i++) {
         const okOne = await wire.publish(publishLines[i]);
@@ -1104,10 +1367,22 @@ export class SyncEngine {
         error = 'publish-failed';
       }
     }
-    const finalVersions = await this.loadVersions(p);
-    const conflicts = new SyncLedger(finalVersions).conflicts().length;
+    let conflicts = 0;
+    try {
+      const finalVersions = await this.loadVersions(p);
+      conflicts = new SyncLedger(finalVersions).conflicts().length;
+    } catch (e) {
+      if (error.length === 0) {
+        error = e instanceof SyncLocalException ? (e as SyncLocalException).code : 'internal-error';
+      }
+    }
     res.conflicts = conflicts;
     res.received = received;
+    res.calendarFailures = applyFailures;
+    if (error.length === 0 && applyFailures > 0) {
+      // 落账部分失败：不能报成功；游标照常由本批完成度决定，下一轮 recoverAll/syncNow 会重试失败的条目。
+      error = 'apply-partial';
+    }
     if (error.length === 0) {
       await p.put('net_last_success_at', Date.now());
       await p.put('net_last_error', '');
@@ -1128,7 +1403,16 @@ export class SyncEngine {
     } else {
       await p.put('net_last_error', error);
       await p.put('net_last_error_at', Date.now());
+      await p.put('cached_conflicts', conflicts);
+      if (error === 'apply-partial') {
+        // 已应用的部分照实记摘要，但要写明还有 N 条没写进日历/账本、会重试；不算「上次成功」。
+        await p.put('net_last_summary', '新增 ' + res.added + ' / 修改 ' + res.changed + ' / 删除 ' + res.deleted +
+          ' / 冲突 ' + conflicts + '；' + applyFailures + ' 条没写进日历/账本，会重试');
+        await this.setLastResult(p, '新增 ' + res.added + ' / 修改 ' + res.changed + ' / 删除 ' + res.deleted +
+          ' / 冲突 ' + conflicts + '；' + applyFailures + ' 条没写进日历/账本，会重试', Date.now());
+      }
       res.error = error;
+      res.ok = false;
     }
     await p.flush();
     return res;
@@ -1181,7 +1465,7 @@ export async function syncSummaryText(ctx: common.UIAbilityContext): Promise<str
     }
     return lines;
   } catch (e) {
-    return SYNC_OFF_SUMMARY;
+    return '读取同步状态失败，请稍后重试';
   }
 }
 
@@ -1265,6 +1549,18 @@ export function syncUserMessage(code: string): string {
   }
   if (code === 'ledger-read-failed') {
     return '读本机账本失败，没有改动任何数据，请稍后重试';
+  }
+  if (code === 'links-read-failed' || code === 'baseline-read-failed') {
+    return '本机同步映射/基线数据坏了，本轮没有改任何数据；可停用同步后重新新建/加入同步空间';
+  }
+  if (code === 'pending-unsynced') {
+    return '上次有修改还没收尾，先回首页/对账把那一步完成，再来同步';
+  }
+  if (code === 'apply-partial') {
+    return '同步没完全落账：有内容没写进日历/账本，会重试';
+  }
+  if (code === 'internal-error') {
+    return '同步时本机出了内部错误（本机数据没动），请稍后重试';
   }
   if (code === 'capture-failed') {
     return '整理本机改动失败，没有联网，本机数据没动';

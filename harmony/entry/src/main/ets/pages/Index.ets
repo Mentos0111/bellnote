@@ -706,6 +706,10 @@ struct Index {
       const item = new TodoItem(this.editExistingId, titleText, this.editStartMillis, duration, note, repeat);
       const updated = await updateTodoWithLedger(ctx, this.editExistingId, item, '', 'manual', 0);
       if (!updated.ok) {
+        if (updated.error === 'conflict-pending') {
+          this.toast('这条待办有同步冲突还没选，先用「跨设备同步 → 处理冲突」选一个版本');
+          return;
+        }
         if (updated.calendarWritten) {
           // 日历已改成功但账本没记上：绝不能 toast 成功；pending 留着，占账本收尾 / 阻止危险修复
           this.toast('日历已更新，但本地清单没记上，稍后再试');
@@ -773,6 +777,10 @@ struct Index {
     }
     const removed = await deleteTodoWithLedger(ctx, id, false);
     if (!removed.ok) {
+      if (removed.error === 'conflict-pending') {
+        this.toast('这条待办有同步冲突还没选，先用「跨设备同步 → 处理冲突」选一个版本');
+        return;
+      }
       if (removed.calendarWritten) {
         this.toast('日历已删除，但本地清单没删掉，稍后再试');
       } else {

@@ -198,6 +198,9 @@ export struct ReconcilePage {
     }
     if (threw || result === null) {
       this.toast(label + ' 失败：没有改完，稍后再点一次');
+    } else if (result.error === 'conflict-pending') {
+      this.toast('有同步冲突待处理，先到「跨设备同步 → 处理冲突」选版本再修复（本次 ' +
+        result.done.toString() + ' 条成功 / ' + result.failed.toString() + ' 条被拒）');
     } else if (result.failed > 0 || result.error.length > 0) {
       this.toast(label + ' ' + result.done.toString() + ' 条，失败 ' + result.failed.toString() + ' 条');
     } else {

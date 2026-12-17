@@ -505,5 +505,14 @@ export function describeNetError(code: string): string {
   if (code === 'sync-stale') {
     return '同步时本机状态又变了，下一轮会重试';
   }
+  if (code === 'apply-partial') {
+    return '有内容没写进日历/账本，会重试';
+  }
+  if (code === 'pending-unsynced') {
+    return '上次有修改还没收尾，先回首页/对账完成后再同步';
+  }
+  if (code === 'links-read-failed' || code === 'baseline-read-failed') {
+    return '本机同步映射/基线数据坏了，本轮没有改任何数据';
+  }
   return '联网同步失败（' + code + '）';
 }

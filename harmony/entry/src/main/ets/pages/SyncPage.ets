@@ -78,6 +78,7 @@ export struct SyncPage {
   @State joinCode: string = '';
   @State busy: boolean = false;
   @State syncing: boolean = false;
+  @State loadFailed: boolean = false;
   private engine: SyncEngine | null = null;
   private reloading: boolean = false;
 
@@ -108,6 +109,7 @@ export struct SyncPage {
     }
     try {
       const st: SyncStatus = await this.engine.status();
+      this.loadFailed = false;
       this.syncEnabled = st.enabled;
       this.spaceId = st.spaceId;
       this.server = st.server;
@@ -128,7 +130,8 @@ export struct SyncPage {
         this.pairCode = '';
       }
     } catch (e) {
-      // 状态读失败保持上次渲染（不伪造成功）
+      // 状态读失败：明确显示「读取失败」，不能显示成「未开启」的假象
+      this.loadFailed = true;
       this.loaded = true;
     }
   }
@@ -154,7 +157,7 @@ export struct SyncPage {
   // ---------------- 新建 / 加入 ----------------
 
   private onCreateSpace(): void {
-    if (this.busy || this.engine === null) {
+    if (this.busy || this.syncing || this.engine === null) {
       return;
     }
     if (this.scopeIndex === 1) {
@@ -223,6 +226,9 @@ export struct SyncPage {
   }
 
   private onJoinTap(): void {
+    if (this.busy || this.syncing) {
+      return;
+    }
     if (this.joinOpen) {
       this.doJoin();
     } else {
@@ -231,7 +237,7 @@ export struct SyncPage {
   }
 
   private doJoin(): void {
-    if (this.busy || this.engine === null) {
+    if (this.busy || this.syncing || this.engine === null) {
       return;
     }
     this.busy = true;
@@ -268,7 +274,7 @@ export struct SyncPage {
   // ---------------- 立即同步（联网中转） ----------------
 
   private startNetSync(): void {
-    if (this.syncing || this.engine === null) {
+    if (this.syncing || this.busy || this.engine === null) {
       return;
     }
     if (!this.syncEnabled) {
@@ -282,6 +288,9 @@ export struct SyncPage {
       if (result.ok) {
         this.toast('同步完成：新增 ' + result.added + ' / 修改 ' + result.changed + ' / 删除 ' + result.deleted +
           ' / 冲突 ' + result.conflicts);
+      } else if (result.error === 'apply-partial') {
+        this.toast('同步未完成：新增 ' + result.added + ' / 修改 ' + result.changed + ' / 删除 ' + result.deleted +
+          ' / 冲突 ' + result.conflicts + '；' + result.calendarFailures + ' 条没写进日历/账本，会重试');
       } else {
         this.toast('同步失败：' + describeNetError(result.error));
       }
@@ -296,7 +305,7 @@ export struct SyncPage {
   // ---------------- 导出 ----------------
 
   private onExportTap(): void {
-    if (this.busy || this.engine === null) {
+    if (this.busy || this.syncing || this.engine === null) {
       return;
     }
     this.doExport();
@@ -328,7 +337,7 @@ export struct SyncPage {
         return;
       }
       const result: ExportResult = await engine.exportPackage();
-      const file = fs.openSync(uri, fs.OpenMode.READ_WRITE);
+      const file = fs.openSync(uri, fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
       try {
         const buf = result.bytes.buffer.slice(result.bytes.byteOffset,
           result.bytes.byteOffset + result.bytes.byteLength) as ArrayBuffer;
@@ -347,7 +356,7 @@ export struct SyncPage {
   // ---------------- 导入（预览 → 确认） ----------------
 
   private onImportTap(): void {
-    if (this.busy || this.engine === null) {
+    if (this.busy || this.syncing || this.engine === null) {
       return;
     }
     this.doImportPick();
@@ -425,14 +434,19 @@ export struct SyncPage {
   }
 
   private applyInspection(insp: ImportInspection): void {
-    if (this.busy || this.engine === null) {
+    if (this.busy || this.syncing || this.engine === null) {
       return;
     }
     this.busy = true;
     this.engine.applyImport(insp).then((report: ApplyReport) => {
       this.busy = false;
-      this.toast('已导入：新增 ' + report.added + ' / 修改 ' + report.changed + ' / 删除 ' + report.deleted +
-        ' / 冲突 ' + report.conflicts);
+      if (report.calendarFailures > 0) {
+        this.toast('导入部分完成：新增 ' + report.added + ' / 修改 ' + report.changed + ' / 删除 ' + report.deleted +
+          ' / 冲突 ' + report.conflicts + '；' + report.calendarFailures + ' 条没写进日历/账本，会重试');
+      } else {
+        this.toast('已导入：新增 ' + report.added + ' / 修改 ' + report.changed + ' / 删除 ' + report.deleted +
+          ' / 冲突 ' + report.conflicts);
+      }
       this.reloadOnBackground();
     }).catch((e: Object) => {
       this.busy = false;
@@ -473,7 +487,7 @@ export struct SyncPage {
   }
 
   private async doDisable(): Promise<void> {
-    if (this.busy || this.engine === null) {
+    if (this.busy || this.syncing || this.engine === null) {
       return;
     }
     this.busy = true;
@@ -658,15 +672,19 @@ export struct SyncPage {
   }
 
   private primaryDisabled(tap: number): boolean {
-    return tap === 1 ? this.busy : (tap === 2 ? this.syncing : false);
+    return tap === 1 ? (this.busy || this.syncing) : (tap === 2 ? (this.syncing || this.busy) : false);
+  }
+
+  private anyBusy(): boolean {
+    return this.busy || this.syncing;
   }
 
   private tonalDisabled(tap: number): boolean {
     if (tap === 1 || tap === 4 || tap === 5) {
-      return this.busy;
+      return this.busy || this.syncing;
     }
     if (tap === 6) {
-      return this.conflictCount === 0;
+      return this.conflictCount === 0 || this.busy || this.syncing;
     }
     return false;
   }
@@ -683,8 +701,8 @@ export struct SyncPage {
       .backgroundColor(PRIMARY)
       .borderRadius(18)
       .margin({ top: 10 })
-      .opacity(this.syncing ? 0.45 : 1)
-      .enabled(!this.syncing)
+      .opacity((this.syncing || this.busy) ? 0.45 : 1)
+      .enabled(!this.syncing && !this.busy)
       .onClick(() => {
         this.startNetSync();
       })
@@ -732,7 +750,12 @@ export struct SyncPage {
       .borderRadius(16)
       .border({ width: 1, color: CARD_STROKE })
       .margin({ top: marginTop })
+      .opacity((this.busy || this.syncing) ? 0.45 : 1)
+      .enabled(!this.busy && !this.syncing)
       .onClick(() => {
+        if (this.busy || this.syncing) {
+          return;
+        }
         this.confirmDisable();
       })
   }
@@ -840,8 +863,8 @@ export struct SyncPage {
               .fontColor(ON_PRIMARY)
               .backgroundColor(PRIMARY)
               .borderRadius(16)
-              .opacity(this.busy ? 0.45 : 1)
-              .enabled(!this.busy)
+              .opacity((this.busy || this.syncing) ? 0.45 : 1)
+              .enabled(!this.busy && !this.syncing)
               .onClick(() => {
                 this.doJoin();
               })
@@ -919,7 +942,14 @@ export struct SyncPage {
       Scroll() {
         Column() {
           this.hint(SYNC_INTRO, 6)
-          if (this.loaded && this.syncEnabled) {
+          if (this.loaded && this.loadFailed) {
+            Text('读取同步状态失败，请稍后重试（本机待办没动）')
+              .width('100%')
+              .fontSize(12)
+              .lineHeight(18)
+              .fontColor(DANGER)
+              .margin({ top: 8 })
+          } else if (this.loaded && this.syncEnabled) {
             this.enabledGroup()
           } else if (this.loaded) {
             this.disabledGroup()

@@ -1,0 +1,31 @@
+跨设备同步 · 6 阻塞返工真机验证（脱敏文本，2026-12-17 19:44–19:51，MatePad 11.5 / API26 / 2456×1600）
+
+【构建与安装】
+build_sync7.log: BUILD SUCCESSFUL；sign_sync6.log: verify-app success + hdc install -r success（之后未再改源码）。
+signed entry-default-signed.hap 1,465,716 B SHA-256 3DE73ECA3F560F9949D54D1EF5EA353EE5213C34EDA74FA603C79FE2E0AA46E9
+unsigned entry-default-unsigned.hap 1,420,700 B SHA-256 E53B35CBC3C44D347D2060690F8A2008AB0C53E173A89DBADE01DEFAD8A521C8
+
+【1. 回归：新建空间→快速记→立即同步 happy path（evidence 316_rework_sync_ok_redacted）】
+设置→跨设备同步→打开同步页→「仅 Bellnote」新建同步空间（空间号 0f5fee9b…）→回首页快速记「R3回归待办」并保存→同步页「同步版本：1 个」→点「立即同步」→
+同步页随后显示「上次操作：… 新增 0 / 修改 0 / 删除 0 / 冲突 0 · 已发送」「上次成功：…新增 0 / 修改 0 / 删除 0 / 冲突 0 · 已发送」。
+（toast 弹出瞬间未截到，但状态区两条都刷新 = 真成功）
+
+【2. 6 类阻塞相关注入验证（只改 bellnote_sync / bellnote_harmony 偏好 XML，备份→改→force-stop→重启→验→恢复）】
+a) links_json 改成 `{bad`（坏 JSON）：重启后同步页正常显示「已开启/同步版本 1 个」；点「立即同步」→
+   「上次联网同步失败：本机同步映射/基线数据坏了，本轮没有改任何数据（12-17 19:46）」；「上次操作」仍是 19:45 那次成功（没有覆盖成功摘要）。（317_badlinks_error_redacted）
+b) baseline_json 改成 `[{"todoId":"bad"}]`（非法/缺字段）：重启→立即同步→
+   「上次联网同步失败：本机同步映射/基线数据坏了，本轮没有改任何数据（12-17 19:47）」。（318_badbaseline_error_redacted）
+c) versions_json 改成 `notjson`（坏 JSON）：重启→进同步页 → 显示「读取同步状态失败，请稍后重试（本机待办没动）」，**不再显示成「未开启/新建同步空间」**。（319_badversions_readfail）
+d) bellnote_harmony 的 todo_pending_ops 改成 `notjson`（读不出/收不完 pending）：重启→同步页→立即同步→
+   「上次联网同步失败：上次有修改还没收尾，先回首页/对账完成后再同步（12-17 19:48）」→ 整轮被拒，不联网、不改本地。
+e) 冲突保护注入：在 versions_json 里给同一 todoId 增加一条并发版本（deviceId aaaa…、seq 1、独立向量、标题改「R3回归待办·B分支」）→ 重启首页仍显示「R3回归待办」→长按→删除→确认 →
+   toast「这条待办有同步冲突还没选，先用「跨设备同步 → 处理冲突」选一个版本」，待办仍在（没有删）；（320_conflict_blocked_delete）
+   点待办进编辑页→「保存到日历」→同样 toast 被拒（本机编辑没写入）。
+   （说明：这是用注入版本数据模拟「未决冲突」，不是双机真实并发；冲突页本来就没做。）
+
+【3. 恢复与清理（evidence 321_rework_final_clean_home）】
+把 bellnote_sync 备份恢复（去掉注入的冲突版本）→ 重启 → 长按删除「R3回归待办」→ 首页「暂无待办」→ 同步页「同步版本：2 个」（新增+墓碑）、冲突 0 → 滑到底「停用同步」→确认 → 未开启页（新建同步空间可见）→ 回首页干净。
+bellnote_sync：只剩 <double key="cached_conflicts" value="0.000000"/>（无 enabled/server/space_id/topic/key_b64/versions_json/links_json/baseline_json）。
+bellnote_harmony：todo_ledger=[]、todo_pending_ops=[]。
+hilog：19:49:39、19:50:19 BellnoteCal getEvents count=0（19:49:30 曾是 1=测试待办，删除后 0）。
+临时备份/注入 XML 已从 _tmp 删除；未把含有 key_b64/topic 的偏好文件、配对码或密钥写进仓库/聊天。

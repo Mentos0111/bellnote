@@ -23,6 +23,7 @@ import {
   ledgerAfterUpdate, ledgerAttachById, LEDGER_WRITE_FAILED, LEDGER_WRITE_OK, ledgerRemoveByEventId, recordLedgerNew
 } from './TodoLedger';
 import { TodoItem } from '../model/TodoModel';
+import { isSyncConflictForEvent } from '../sync/SyncGuard';
 
 const LOG_DOMAIN = 0x0001;
 const LOG_TAG = 'BellnoteTodoOp';
@@ -405,6 +406,14 @@ export async function updateTodoWithLedger(ctx: common.UIAbilityContext, oldEven
   if (oldEventId.length === 0 || oldEventId === '0') {
     return new TodoOpResult(false, false, false, '', 'calendar');
   }
+  // 同步冲突未决的待办不允许本地改写（对齐 Android LocalWritePolicy：先处理冲突，不能悄悄把本地改动丢掉）
+  try {
+    if (await isSyncConflictForEvent(ctx, oldEventId)) {
+      return new TodoOpResult(false, false, false, '', 'conflict-pending');
+    }
+  } catch (e) {
+    // 冲突状态读不出来不拦本地写入（不是同步入口）
+  }
   const op = new PendingTodoOp();
   op.op = 'update';
   op.oldId = oldEventId;
@@ -440,6 +449,13 @@ export async function deleteTodoWithLedger(ctx: common.UIAbilityContext, eventId
   accessible: boolean): Promise<TodoOpResult> {
   if (eventId.length === 0 || eventId === '0') {
     return new TodoOpResult(true, false, false, eventId, '');
+  }
+  try {
+    if (await isSyncConflictForEvent(ctx, eventId)) {
+      return new TodoOpResult(false, false, false, eventId, 'conflict-pending');
+    }
+  } catch (e) {
+    // 冲突状态读不出来不拦本地删除（不是同步入口）
   }
   const op = new PendingTodoOp();
   op.op = 'delete';

@@ -36,6 +36,18 @@ export class SyncFormatException extends Error {
   }
 }
 
+/**
+ * 本机侧错误（读账本/版本/链接/基线失败、有 pending 没收尾、本机数据状态读不出…）。
+ * 与「同步包坏/校验不过」的 SyncFormatException 区分：联网同步时这类错误绝不能把快照 markSeen/ignored 当成功，
+ * 必须 error=code、游标不前进、ok=false，下一轮重试。
+ */
+export class SyncLocalException extends SyncFormatException {
+  constructor(code: string, message?: string) {
+    super(code, message);
+    this.name = 'SyncLocalException';
+  }
+}
+
 export class TodoContent {
   title: string = '';
   startMillis: number = 0;
