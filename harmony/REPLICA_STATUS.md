@@ -203,6 +203,13 @@
 - **未做/未验**：空输入→退默认（代码有，未真机点）；保存失败/写偏好失败的失败路径（代码 try/catch → toast「保存失败，请再试一次」）；`shotWatchEnabled`、`reconcile*`、目标日历、AI 开关、主题/明暗/进度条样式、更新、权限按钮等全部未接线；toast 不是逐字原版（少了对账那段）。**不是全量 1:1**；本轮没有独立审查（改动小、风险低，按高风险清单不属同步/迁移类）。
 - 产物：`harmony/evidence/110–129/130`、构建日志 `harmony/build_settings_real1.log`（BUILD SUCCESSFUL）、unsigned 389,763 B sha256 `8A63A1B6…`、signed 428,801 B sha256 `A15E3FEB…`。
 
+## 五-E、「关于 Bellnote」页（2026-12-17 17:45，新）
+- 蓝本：`AboutActivity.kt` + `activity_about.xml` + `themes.xml`（AboutRow/AboutKey/AboutValue/AboutDivider/BtnPrimary/BtnTonal/HintText）+ `strings.xml` about_*；新增 `entry/src/main/ets/pages/AboutPage.ets`。从设置「版本信息 → 关于 Bellnote」进入（原入口从 toast 改为跳页）；返回箭头/系统返回回 `设置`（保留设置页展开态与滚动，因为 uiState 还在），设置再返回回首页。
+- 内容（逐项按 XML）：深色 ActionBar `←` +「关于 Bellnote」20 bold 白；Scroll；64vp `app_icon` 居中；`Bellnote` 22 bold；`版本 3.22.0 (32200)` 12 secondary；`截图、一句话，就能记进日历` 12 letterSpacing .02；白卡（radius15、1dp stroke、padding LR18 T/B4）5 行高 50：版本→`3.22.0 (32200)`、开发者→`Mentos`、反馈入口→`https://github.com/Mentos0111/bellnote/issues`（PRIMARY 色、可点）、项目主页→`github.com/Mentos0111/bellnote`（PRIMARY 色、可点）、开源协议→`MIT License`，行间 1dp divider；隐私说明 12 secondary 行距 5；主按钮「反馈问题（附诊断包）」18 上距；提示「版本、机型、设置和运行信息，自动打成一个包」6 上距；tonal 按钮「在 GitHub 上查看」10 上距；版权 `© 2026 Mentos · 保留所有权利` 11 secondary 居中 26 上距。
+- 交互：反馈入口行 / 项目主页行 / 「在 GitHub 上查看」→ `UIAbilityContext.openLink(url)`（repo/issue URL）；openFeedback 失败时 `pasteboard` 复制 URL + 原版文案 toast「没装浏览器，链接已复制：…」；openRepo 失败 toast URL。**「反馈问题（附诊断包）」原版进 `FeedbackActivity`（未做）→ 保留原按钮原文案，点按 toast「该功能暂未适配」**（134）。没自创页面。
+- **真机已验**：设置→版本信息展开（131）→点「关于 Bellnote」→ About 顶图（132 顶部：图标/名/版本/tagline/5 行信息卡/隐私说明/按钮）→ 下滑到底（133：GitHub 按钮、© 2026 Mentos）→ 点「反馈问题」得 toast 未适配（134）→ 返回箭头回设置且版本信息仍展开、滚动位置保持（135）→ 系统返回回首页（136）。**未验**：openLink 真的拉起浏览器/剪贴板回退（未点、怕跳走）、两次点以上交互、像素级同 Android 并排（未做）；版本号 `3.22.0 (32200)` 是写死（和 AppScope 一致，后续升版要同步改）；长网址按 Ellipsis 末尾截断（Android 是 MIDDLE 截断，小差异）。
+- 产物：`AboutPage.ets`、`Index.ets`+`SettingsPage.ets` 路由/入口改动、evidence 131–136；构建 `build_about1.log` BUILD SUCCESSFUL；unsigned 421,913 B sha256 `81FFBE9B…`、signed 462,966 B sha256 `3E272EBC…`。
+
 ## 六、下一步
 1. **需要本人拍板/操作**：提醒走 ① 打开系统「日历」通知，还是 ② 去 AGC 申请「代理提醒」权益。
 2. 下一屏：设置页「保存」真正落 Preferences + 按 Android Prefs.kt 默认值/键位接线所有开关/选择器/只读输入；做到真存、重开仍在、拒绝路径不写。

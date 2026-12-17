@@ -32,6 +32,10 @@ export struct SettingsPage {
   @State remindText: string = '1440,60';
   onBack: () => void = () => {
   };
+  onOpenAbout: () => void = () => {
+  };
+  onOpenPrivacy: () => void = () => {
+  };
   private scroller: Scroller = new Scroller();
   private savingSettings: boolean = false;
   private headTops: number[] = [0, 0, 0, 0, 0, 0, 0, 0];
@@ -320,6 +324,28 @@ export struct SettingsPage {
       .margin({ top: marginTop })
       .onClick(() => {
         this.notAvailable();
+      })
+  }
+
+  /** 原版外观的 tonal 按钮，但点按打开已经复刻的页面（about / privacy）。 */
+  @Builder
+  tonalButtonOpen(label: string, marginTop: number, target: string) {
+    Button(label, { type: ButtonType.Normal })
+      .width('100%')
+      .height(44)
+      .fontSize(15)
+      .fontWeight(FontWeight.Bold)
+      .fontColor(PRIMARY)
+      .backgroundColor(SURFACE)
+      .borderRadius(16)
+      .border({ width: 1, color: CARD_STROKE })
+      .margin({ top: marginTop })
+      .onClick(() => {
+        if (target === 'about') {
+          this.onOpenAbout();
+        } else if (target === 'privacy') {
+          this.onOpenPrivacy();
+        }
       })
   }
 
@@ -646,7 +672,7 @@ export struct SettingsPage {
     Column() {
       this.tonalButton('检查更新', 10)
       this.hint(VERSION_HINT, 6, 0)
-      this.tonalButton('关于 Bellnote', 10)
+      this.tonalButtonOpen('关于 Bellnote', 10, 'about')
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)

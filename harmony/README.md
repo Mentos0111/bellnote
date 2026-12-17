@@ -97,3 +97,8 @@ cd harmony
 - `CalendarStore.readRemindMinutes()` 改读 `remind_list` 并同样解析/默认，新建/改事件写 `reminderTime` 时用新值。
 - 真机 evidence 110–130：勾掉→保存→首页进度条消失；重进未勾；输入 `1440,60,30,5`→规范化 `1440,60,30`；long-press 全选改回 `1440,60`；勾回→进度条恢复；杀进程重启后设置仍在（129）；测试待办 282 已删（130）。
 - 其余控件（截屏监听、对账、目标日历、AI/主题/更新/权限按钮等）仍未适配，保持原版外观+「该功能暂未适配」；不写假开关。
+
+## 「关于 Bellnote」页（2026-12-17 17:45）
+- 新增 `pages/AboutPage.ets`（AboutActivity + activity_about.xml 对齐）：深色 ActionBar「关于 Bellnote」+ 返回；图标/名称/版本 3.22.0 (32200)/tagline；信息卡 5 行（版本、开发者 Mentos、反馈入口、项目主页、MIT License）；隐私说明；「反馈问题（附诊断包）」按钮（FeedbackActivity 未做 → 保留原文案，toast 未适配）；「在 GitHub 上查看」；版权 © 2026 Mentos。
+- 设置→版本信息→关于 Bellnote 进入；返回回到设置且保留展开/滚动；系统返回回首页。反馈/项目链接 `UIAbilityContext.openLink`，失败按原版 toast/复制剪贴板。
+- 真机 evidence 131–136；构建 build_about1.log；HAP unsigned 421,913 B `81FFBE9B…` / signed 462,966 B `3E272EBC…`。未验：openLink 拉起浏览器、剪贴板回退、像素同 Android 并排。
