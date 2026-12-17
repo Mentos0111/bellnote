@@ -547,15 +547,29 @@ struct Index {
   }
 
   private async persistTodos(): Promise<void> {
-    if (this.prefs === null) {
-      return;
-    }
     try {
-      await this.prefs.put('collapsedGroups', JSON.stringify(this.collapsedGroups));
-      await this.prefs.put('expandedGroups', JSON.stringify(this.expandedGroups));
-      await this.prefs.flush();
+      // 每次现取：WorkScheduler 后台进程 / 手动补查后 refreshNtfyPrefs 已把缓存清掉，长期持有的 this.prefs 是旧快照，
+      // 用它 put+flush 会把旧账本/pending 写回、覆盖刚写的账本行。getPreferences 每次拿到当前缓存（无缓存时从磁盘加载）。
+      const p = await this.freshHarmonyPrefs();
+      if (p === null) {
+        return;
+      }
+      await p.put('collapsedGroups', JSON.stringify(this.collapsedGroups));
+      await p.put('expandedGroups', JSON.stringify(this.expandedGroups));
+      await p.flush();
     } catch (e) {
       // 本机写入失败不崩；界面仍保留当前状态
+    }
+  }
+
+  /** 现取 bellnote_harmony 并替换 this.prefs（refreshNtfyPrefs 清缓存后旧实例会 stale，不能再拿它 put+flush）。 */
+  private async freshHarmonyPrefs(): Promise<preferences.Preferences | null> {
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      this.prefs = await preferences.getPreferences(ctx, { name: 'bellnote_harmony' });
+      return this.prefs;
+    } catch (e) {
+      return null;
     }
   }
 
@@ -1015,14 +1029,15 @@ struct Index {
   /** 设置页保存后回首页：重新读和首页显示有关的偏好（day_progress_visible，默认 true）。 */
   private async reloadDisplayPrefs(): Promise<void> {
     try {
-      if (this.prefs === null) {
-        const ctx = getContext(this) as common.UIAbilityContext;
-        this.prefs = await preferences.getPreferences(ctx, { name: 'bellnote_harmony' });
+      // 每次现取（回首页都会走这里）：清过缓存后 this.prefs 可能是旧实例，不能只在 null 时才取。
+      const p = await this.freshHarmonyPrefs();
+      if (p === null) {
+        return;
       }
-      this.showDayProgress = await this.prefs.get('day_progress_visible', true) as boolean;
-      this.endedStyle = await this.prefs.get('ended_style', 'wash') as string;
-      const aiAllow = await this.prefs.get('ai_allow', true) as boolean;
-      const aiText = await this.prefs.get('ai_text', false) as boolean;
+      this.showDayProgress = await p.get('day_progress_visible', true) as boolean;
+      this.endedStyle = await p.get('ended_style', 'wash') as string;
+      const aiAllow = await p.get('ai_allow', true) as boolean;
+      const aiText = await p.get('ai_text', false) as boolean;
       this.aiTextRetryVisible = aiAllow && aiText;
     } catch (e) {
       // 读偏好失败保持当前值

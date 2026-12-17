@@ -44,6 +44,7 @@ export async function syncNtfyWork(ctx: common.UIAbilityContext): Promise<boolea
   }
   // 先看系统里有没有同 workId 的任务（已经注册过的话 isPersisted 会跨重启/重装保留）
   let present = false;
+  let obtainOk = false;
   try {
     const all = await workScheduler.obtainAllWorks();
     for (let i = 0; i < all.length; i++) {
@@ -52,6 +53,7 @@ export async function syncNtfyWork(ctx: common.UIAbilityContext): Promise<boolea
         break;
       }
     }
+    obtainOk = true;
   } catch (e0) {
     present = false;
   }
@@ -66,8 +68,9 @@ export async function syncNtfyWork(ctx: common.UIAbilityContext): Promise<boolea
       hilog.info(0x0001, 'BellnoteNtfy', 'ntfy work scheduled id=%{public}d', NTFY_WORK_ID);
       return true;
     } else {
-      // 没注册过就不用 stopWork（重复 stop 会报 9700004 The workId do not exist）
-      if (!present) {
+      // 查过且确认没注册 → 不用 stopWork（重复 stop 会报 9700004 The workId do not exist）。
+      // 但 obtainAllWorks 抛错时不知道有没有，should=false 仍应尝试 stopWork（兜底取消）。
+      if (!present && obtainOk) {
         return true;
       }
       workScheduler.stopWork(workInfo(), true);
