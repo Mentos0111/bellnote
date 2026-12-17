@@ -1,4 +1,4 @@
-import { preferences } from '@kit.ArkData';
+﻿import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import {
   alignedNextHour, clock, dayLabel, defaultEditStart, EXPIRED_LABEL, fullTime, groupByDay, GroupedTodos,
@@ -59,12 +59,9 @@ struct Index {
     this.loadTodos();
   }
 
-  aboutToDisappear(): void {
-    this.stashUi();
-  }
-
   private isWide(): boolean {
-    return this.widthVp >= WIDE_BREAKPOINT;
+    // 只有「横向宽窗」（宽≥720vp 且 宽>高）才用左右分列；竖屏/纵向分屏无论多宽都保持 Android 原版单屏布局
+    return this.widthVp >= WIDE_BREAKPOINT && this.widthVp > this.heightVp;
   }
 
   private stashUi(): void {
@@ -734,7 +731,10 @@ struct Index {
       ]
     })
     .borderRadius(15)
-    .border({ width: 1, color: CARD_STROKE })
+    .border({
+      width: this.isWide() && this.editExistingId === it.id ? 2 : 1,
+      color: this.isWide() && this.editExistingId === it.id ? PRIMARY : CARD_STROKE
+    })
     .shadow({ radius: 10, color: '#331F2321', offsetX: 0, offsetY: 3 })
     .margin({ bottom: 10 })
     .onClick(() => {
@@ -1138,12 +1138,18 @@ struct Index {
             .width('46%')
             .height('100%')
 
+            // 明显一点的左右分界线（宽屏双栏）
+            Row()
+              .width(1)
+              .height('100%')
+              .backgroundColor('#D2DBD7')
+              .margin({ left: 8, right: 8 })
+
             Column() {
               this.editBody()
             }
             .layoutWeight(1)
             .height('100%')
-            .margin({ left: 12 })
           }
           .width('100%')
           .height('100%')
