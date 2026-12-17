@@ -4,6 +4,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   applySystemBars, bootTheme, onConfigurationUpdate as onThemeConfigurationUpdate, refreshFromContext
 } from '../theme/Theme';
+import { installCrashLog } from '../util/CrashLog';
 
 const DOMAIN = 0x0001;
 const TAG = 'Bellnote';
@@ -13,6 +14,8 @@ export default class EntryAbility extends UIAbility {
     hilog.info(DOMAIN, TAG, 'EntryAbility onCreate');
     // 首帧前按 Android 同名键 theme_mode 定好明暗（默认 system 跟随系统）。
     bootTheme(this.context);
+    // 对齐 Android Application.onCreate 的 CrashLog.install：最近一次未捕获异常写私有文件，设置→诊断与帮助→崩溃日志可看/清。
+    installCrashLog(this.context);
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {

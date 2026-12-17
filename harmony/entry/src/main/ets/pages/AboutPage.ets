@@ -24,6 +24,8 @@ const FEEDBACK_HINT = '版本、机型、设置和运行信息，自动打成一
 export struct AboutPage {
   onBack: () => void = () => {
   };
+  onOpenFeedback: () => void = () => {
+  };
 
   private toast(message: string): void {
     try {
@@ -187,8 +189,7 @@ export struct AboutPage {
             .borderRadius(18)
             .margin({ top: 18 })
             .onClick(() => {
-              // FeedbackActivity 未做：保留原入口与原文案，点按如实提示（不自创替代页面）
-              this.toast('该功能暂未适配');
+              this.onOpenFeedback();
             })
 
           Text(FEEDBACK_HINT)

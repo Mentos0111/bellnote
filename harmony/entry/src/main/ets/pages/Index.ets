@@ -24,6 +24,7 @@ import { SyncConflictPage } from './SyncConflictPage';
 import { CloudModelPage } from './CloudModelPage';
 import { LocalModelPage } from './LocalModelPage';
 import { ConfigCodePage } from './ConfigCodePage';
+import { FeedbackPage } from './FeedbackPage';
 import { requestAutoSync, setAutoSyncContext } from '../sync/SyncAuto';
 import {
   addTodoWithLedger, deleteTodoWithLedger, recoverPendingTodoOps, updateTodoWithLedger
@@ -107,6 +108,8 @@ struct Index {
   @State onboarded: boolean = false;
   private privacyGateMode: boolean = false;
   private privacyReturnScreen: string = 'settings';
+  /** 「诊断与反馈」从设置还是从「关于 Bellnote」进的：返回回原页。 */
+  private feedbackReturnScreen: string = 'settings';
   private onboardingFromSettings: boolean = false;
   private mainStarted: boolean = false;
 
@@ -1012,6 +1015,11 @@ struct Index {
     }
     if (this.screen === 'about') {
       this.screen = 'settings';
+      this.stashUi();
+      return true;
+    }
+    if (this.screen === 'feedback') {
+      this.screen = this.feedbackReturnScreen;
       this.stashUi();
       return true;
     }
@@ -1958,6 +1966,18 @@ struct Index {
             this.configCodeMode = mode;
             this.screen = 'configCode';
             this.stashUi();
+          },
+          onOpenFeedback: () => {
+            this.feedbackReturnScreen = 'settings';
+            this.screen = 'feedback';
+            this.stashUi();
+          }
+        })
+      } else if (this.screen === 'feedback') {
+        FeedbackPage({
+          onBack: () => {
+            this.screen = this.feedbackReturnScreen;
+            this.stashUi();
           }
         })
       } else if (this.screen === 'configCode') {
@@ -2023,6 +2043,11 @@ struct Index {
         AboutPage({
           onBack: () => {
             this.screen = 'settings';
+            this.stashUi();
+          },
+          onOpenFeedback: () => {
+            this.feedbackReturnScreen = 'about';
+            this.screen = 'feedback';
             this.stashUi();
           }
         })

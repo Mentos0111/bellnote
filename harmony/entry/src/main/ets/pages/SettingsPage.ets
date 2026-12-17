@@ -16,6 +16,10 @@ import {
   readAiAllowed, readAiTextEnabled, readAiImageEnabled, readCloudModelEnabled, readApiKey,
   readCloudModel, readLocalModelEnabled, readLocalModelId, localModelById, isLocalModelReady
 } from '../model/AiSettings';
+import {
+  verboseIsEnabled, verboseRemainingMs, verboseEnable, verboseDisable, verboseOnHint
+} from '../util/VerboseLog';
+import { readCrashLog, clearCrashLog } from '../util/CrashLog';
 
 // Android 3.22.0 values/colors.xml + themes.xml（默认 Ink 浅色主题）
 
@@ -102,10 +106,16 @@ export struct SettingsPage {
   /** mode: 'generate' | 'import'（设置→备份→生成/导入配置码，打开 ConfigCodePage）。 */
   onOpenConfigCode: (mode: string) => void = () => {
   };
+  /** 「诊断与反馈」页（FeedbackPage）。 */
+  onOpenFeedback: () => void = () => {
+  };
   private scroller: Scroller = new Scroller();
   private savingSettings: boolean = false;
   private checkingUpdate: boolean = false;
   private exporting: boolean = false;
+  private verboseBusy: boolean = false;
+  @State verboseOn: boolean = false;
+  @State verboseHint: string = VERBOSE_HINT_OFF;
   private headTops: number[] = [0, 0, 0, 0, 0, 0, 0, 0];
   private headHeights: number[] = [54, 54, 54, 54, 54, 54, 54, 54];
   private groupHeights: number[] = [0, 0, 0, 0, 0, 0, 0, 0];
@@ -148,6 +158,7 @@ export struct SettingsPage {
       const localId = await readLocalModelId(p);
       this.localShort = localModelById(localId).shortName;
       this.localReady = isLocalModelReady(ctx, localModelById(localId));
+      await this.refreshVerbose(ctx);
     } catch (e) {
       // 读偏好失败保持默认值；不崩
     }
@@ -491,6 +502,111 @@ export struct SettingsPage {
     }
   }
 
+  /** 对齐 SettingsActivity.renderVerbose：开/关 + 提示文案（开着显示剩余分钟）。 */
+  private async refreshVerbose(ctx: common.UIAbilityContext): Promise<void> {
+    try {
+      const on = await verboseIsEnabled(ctx);
+      this.verboseOn = on;
+      if (on) {
+        const remain = await verboseRemainingMs(ctx);
+        this.verboseHint = verboseOnHint(remain);
+      } else {
+        this.verboseHint = VERBOSE_HINT_OFF;
+      }
+    } catch (e) {
+      this.verboseOn = false;
+      this.verboseHint = VERBOSE_HINT_OFF;
+    }
+  }
+
+  /**
+   * 对齐 SettingsActivity 的 cbVerboseLog 监听：
+   * 关着时点按不直接打开，先弹原版二次确认（「打开详细日志？」→ 打开/取消）；
+   * 开着时点按立即关掉并删除 verbose.log，然后刷新提示。
+   */
+  private toggleVerbose(): void {
+    if (this.verboseBusy) {
+      return;
+    }
+    const ctx = getContext(this) as common.UIAbilityContext;
+    if (!this.verboseOn) {
+      AlertDialog.show({
+        title: '打开详细日志？',
+        message: '会记录最近 24 小时的消息标题、正文和请求 URL，只写在本机应用私有目录，24 小时后自动清除。\n\n' +
+          '打包诊断时默认仍然不含它，需要你另外勾选。',
+        primaryButton: {
+          value: '打开',
+          action: () => {
+            this.enableVerbose(ctx);
+          }
+        },
+        secondaryButton: {
+          value: '取消',
+          action: () => {
+          }
+        }
+      });
+    } else {
+      this.disableVerbose(ctx);
+    }
+  }
+
+  private async enableVerbose(ctx: common.UIAbilityContext): Promise<void> {
+    if (this.verboseBusy) {
+      return;
+    }
+    this.verboseBusy = true;
+    try {
+      await verboseEnable(ctx);
+      await this.refreshVerbose(ctx);
+    } catch (e) {
+      // 写偏好失败保持原状
+    } finally {
+      this.verboseBusy = false;
+    }
+  }
+
+  private async disableVerbose(ctx: common.UIAbilityContext): Promise<void> {
+    if (this.verboseBusy) {
+      return;
+    }
+    this.verboseBusy = true;
+    try {
+      await verboseDisable(ctx);
+      await this.refreshVerbose(ctx);
+    } catch (e) {
+      // 关失败保持原状
+    } finally {
+      this.verboseBusy = false;
+    }
+  }
+
+  /** 对齐 SettingsActivity.showCrashLog：没有记录 toast 原文；有记录弹「最近的崩溃」+ 清空。 */
+  private async showCrashLog(): Promise<void> {
+    const ctx = getContext(this) as common.UIAbilityContext;
+    const text = await readCrashLog(ctx);
+    if (text === null || text.trim().length === 0) {
+      this.toast('没有崩溃记录：后台被系统杀不会留痕，那种情况看首页的补查/对账状态');
+      return;
+    }
+    AlertDialog.show({
+      title: '最近的崩溃',
+      message: text.substring(0, 4000),
+      primaryButton: {
+        value: '知道了',
+        action: () => {
+        }
+      },
+      secondaryButton: {
+        value: '清空',
+        action: () => {
+          clearCrashLog(ctx);
+          this.toast('已清空');
+        }
+      }
+    });
+  }
+
   /**
    * 导出 .ics（对齐 Android SettingsActivity.exportIcs + IcsExport）：
    * 读本地账本 → 空账本 toast「账本是空的，没什么可导出」→ 否则拼 ICS → 系统文件选择器存
@@ -829,6 +945,10 @@ export struct SettingsPage {
           this.onOpenOnboarding();
         } else if (target === 'sync') {
           this.onOpenSync();
+        } else if (target === 'feedback') {
+          this.onOpenFeedback();
+        } else if (target === 'crashLog') {
+          this.showCrashLog();
         }
       })
   }
@@ -938,6 +1058,58 @@ export struct SettingsPage {
     .onClick(() => {
       this.showDayProgress = !this.showDayProgress;
     })
+  }
+
+  /** 「记录详细日志（24 小时）」真开关：状态来自 verbose_log_since（24h 过期），点按走二次确认。 */
+  @Builder
+  verboseRow() {
+    Row() {
+      Stack() {
+        if (this.verboseOn) {
+          Row()
+            .width(20)
+            .height(20)
+            .borderRadius(3)
+            .backgroundColor(T.accent)
+          Image($r('app.media.ic_check_white'))
+            .width(16)
+            .height(16)
+        } else {
+          Row()
+            .width(20)
+            .height(20)
+            .borderRadius(3)
+            .border({ width: 2, color: T.textSecondary })
+        }
+      }
+      .width(20)
+      .height(20)
+
+      Text('记录详细日志（24 小时）')
+        .layoutWeight(1)
+        .fontSize(15)
+        .lineHeight(22)
+        .fontColor(T.textPrimary)
+        .margin({ left: 12 })
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 48 })
+    .padding({ top: 8, bottom: 8 })
+    .alignItems(VerticalAlign.Center)
+    .margin({ top: 12 })
+    .onClick(() => {
+      this.toggleVerbose();
+    })
+  }
+
+  /** 详细日志提示：@Builder 按值传参会停在旧值，这里直接读 @State（开关切换后要立刻变「正在记录…」）。 */
+  @Builder
+  verboseHintRow() {
+    Text(this.verboseHint)
+      .width('100%')
+      .fontSize(12)
+      .lineHeight(18)
+      .fontColor(T.textSecondary)
   }
 
   @Builder
@@ -1448,10 +1620,10 @@ export struct SettingsPage {
   @Builder
   sectionDiagnostics() {
     Column() {
-      this.tonalButton('诊断与反馈', 10)
+      this.tonalButtonOpen('诊断与反馈', 10, 'feedback')
       this.hint('版本、机型、设置和运行信息，自动打成一个包', 6, 0)
-      this.checkboxRow('记录详细日志（24 小时）', false, false, 12)
-      this.hint(VERBOSE_HINT_OFF, 0, 0)
+      this.verboseRow()
+      this.verboseHintRow()
       this.tonalButtonOpen('隐私政策', 10, 'privacy')
       this.tonalButtonOpen('新手引导', 6, 'onboarding')
       this.tonalButtonOpen('运行体检', 6, 'health')
@@ -1460,7 +1632,7 @@ export struct SettingsPage {
       this.tonalButton('允许通知', 10)
       this.tonalButton('电池白名单', 10)
       this.tonalButton('自启动', 10)
-      this.tonalButton('崩溃日志', 10)
+      this.tonalButtonOpen('崩溃日志', 10, 'crashLog')
       this.tonalButton('应用详情', 10)
     }
     .width('100%')
