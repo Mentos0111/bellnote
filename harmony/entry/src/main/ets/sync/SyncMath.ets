@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 跨设备同步 · 因果合并数学 + 首次认领计划（ArkTS 移植自 Android 3.22.0 VersionMath.kt）。
  * 只做纯计算：不读写存储、不打印任何待办正文。
  */
@@ -566,7 +566,7 @@ export function planImport(localVersions: SyncVersion[], localActive: ActivePair
 }
 
 export function sha256Hex(bytes: Uint8Array): string {
-  const md = cryptoFramework.createMd('SHA-256');
+  const md = cryptoFramework.createMd('SHA256');
   md.updateSync({ data: bytes });
   const out = md.digestSync().data;
   let s = '';
@@ -580,7 +580,7 @@ export function sha256Hex(bytes: Uint8Array): string {
 /** 预览/确认之间的状态指纹（对齐 Android SyncDigest.planFingerprint，同样 SHA-256 + 长格式）。 */
 export function planFingerprint(merged: SyncVersion[], before: Map<string, TodoContent>,
   rekeys: Map<string, string>, deviceId: string): string {
-  const md = cryptoFramework.createMd('SHA-256');
+  const md = cryptoFramework.createMd('SHA256');
   const feed = (bytes: Uint8Array): void => {
     md.updateSync({ data: lenPrefixed(bytes) });
   };
