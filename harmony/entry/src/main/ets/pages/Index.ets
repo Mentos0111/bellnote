@@ -21,6 +21,8 @@ import { HealthPage } from './HealthPage';
 import { ReconcilePage } from './ReconcilePage';
 import { SyncPage } from './SyncPage';
 import { SyncConflictPage } from './SyncConflictPage';
+import { ThirdPartyPage } from './ThirdPartyPage';
+import { NtfyPage } from './NtfyPage';
 import { CloudModelPage } from './CloudModelPage';
 import { LocalModelPage } from './LocalModelPage';
 import { RecognizePage } from './RecognizePage';
@@ -1149,6 +1151,16 @@ struct Index {
       this.stashUi();
       return true;
     }
+    if (this.screen === 'ntfyMode') {
+      this.screen = 'thirdParty';
+      this.stashUi();
+      return true;
+    }
+    if (this.screen === 'thirdParty') {
+      this.screen = 'settings';
+      this.stashUi();
+      return true;
+    }
     if (this.screen === 'privacy') {
       this.leavePrivacy();
       return true;
@@ -2073,6 +2085,10 @@ struct Index {
             this.screen = 'sync';
             this.stashUi();
           },
+          onOpenThirdParty: () => {
+            this.screen = 'thirdParty';
+            this.stashUi();
+          },
           onOpenCloudModel: () => {
             this.screen = 'cloudModel';
             this.stashUi();
@@ -2147,6 +2163,24 @@ struct Index {
         SyncConflictPage({
           onBack: () => {
             this.screen = 'sync';
+            this.stashUi();
+          }
+        })
+      } else if (this.screen === 'thirdParty') {
+        ThirdPartyPage({
+          onBack: () => {
+            this.screen = 'settings';
+            this.stashUi();
+          },
+          onOpenNtfy: () => {
+            this.screen = 'ntfyMode';
+            this.stashUi();
+          }
+        })
+      } else if (this.screen === 'ntfyMode') {
+        NtfyPage({
+          onBack: () => {
+            this.screen = 'thirdParty';
             this.stashUi();
           }
         })

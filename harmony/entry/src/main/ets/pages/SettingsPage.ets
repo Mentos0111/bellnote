@@ -12,6 +12,7 @@ import { buildIcs, buildLedgerJson, stampForFile } from '../data/BackupCodec';
 import { LedgerEntry } from '../model/ReconcileModel';
 import { utf8Bytes } from '../sync/SyncModels';
 import { syncSummaryText } from '../sync/SyncEngine';
+import { ntfySettingsSummary } from '../ntfy/NtfyReceive';
 import {
   readAiAllowed, readAiTextEnabled, readAiImageEnabled, readCloudModelEnabled, readApiKey,
   readCloudModel, readLocalModelEnabled, readLocalModelId, localModelById, isLocalModelReady
@@ -75,6 +76,7 @@ export struct SettingsPage {
   @State themeMode: string = 'system';
   @State themePalette: string = 'ink';
   @State syncSummary: string = SYNC_OFF_SUMMARY;
+  @State ntfySummary: string = '';
   // 识别方式（Android Prefs 同名键，默认值照 Prefs.kt）
   @State aiAllowed: boolean = true;
   @State aiText: boolean = false;
@@ -98,6 +100,8 @@ export struct SettingsPage {
   onOpenOnboarding: () => void = () => {
   };
   onOpenSync: () => void = () => {
+  };
+  onOpenThirdParty: () => void = () => {
   };
   onOpenCloudModel: () => void = () => {
   };
@@ -148,6 +152,7 @@ export struct SettingsPage {
       this.themeMode = normalizeThemeMode(await p.get('theme_mode', 'system') as string);
       this.themePalette = normalizeThemePalette(await p.get('theme_palette', 'ink') as string);
       this.syncSummary = await syncSummaryText(ctx);
+      this.ntfySummary = await ntfySettingsSummary(ctx);
       this.aiAllowed = await readAiAllowed(p);
       this.aiText = await readAiTextEnabled(p);
       this.aiImage = await readAiImageEnabled(p);
@@ -945,6 +950,8 @@ export struct SettingsPage {
           this.onOpenOnboarding();
         } else if (target === 'sync') {
           this.onOpenSync();
+        } else if (target === 'thirdParty') {
+          this.onOpenThirdParty();
         } else if (target === 'feedback') {
           this.onOpenFeedback();
         } else if (target === 'crashLog') {
@@ -1473,8 +1480,15 @@ export struct SettingsPage {
       this.formLabel('通知栏', 16)
       this.tonalButton('添加通知栏磁贴', 4)
       this.formLabel('高级', 16)
-      this.tonalButton('第三方通道', 4)
-      // tvNtfySummary：未启用时 GONE，原版不占地方
+      this.tonalButtonOpen('第三方通道', 4, 'thirdParty')
+      if (this.ntfySummary.length > 0) {
+        Text(this.ntfySummary)
+          .width('100%')
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor(T.textSecondary)
+          .margin({ top: 4 })
+      }
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)

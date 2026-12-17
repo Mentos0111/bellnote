@@ -1,0 +1,36 @@
+设置→输入渠道→第三方通道→ntfy 模式 最小切片真机验证（Round 31，脱敏，2026-12-17 22:39–22:46，MatePad 11.5 / API26）
+
+【构建与安装】
+build_ntfy3.log BUILD SUCCESSFUL；sign_ntfy2.log verify-app success + hdc install -r success。
+signed entry-default-signed.hap 2,274,178 B sha256 E536871D8242DEB2EFB0B3757F5F472CD917C63B5C9D9074471275616BE22AF8
+unsigned entry-default-unsigned.hap 2,220,252 B sha256 AA55B5FDED23A10A3B7A2ACB901AA751B2A1F6C06D24ABECD4A691E71A9783D7
+
+【Android 对照（读过的蓝本）】
+SettingsActivity「输入渠道」：cbShotWatch / 允许读取相册 / 其他入口(侧边栏、通知栏磁贴) / 高级→第三方通道(btnNtfy)→ThirdPartyActivity→NtfyActivity。
+第三方通道：卡片「ntfy 模式」+ 摘要（未开启 / 已开启，还没填主题 / 已开启 · <topic>）+ hint（原文）。
+NtfyActivity：打开 ntfy 模式 / 消息从哪来 / 服务器 / ntfy 主题 / 自动把推送写进日历 / 严格识别 / 立即补查 / 消息记录 / 发送测试推送 / 后台接收方式 / 通知权限 等。
+NtfyFetcher：GET <server>/<topic>/json?poll=1&since=<秒>（NDJSON），只取 event=message 且有正文；since=上次游标或 now-2h；只处理比游标新的（最多 30 条）；TodoIngestor 解析推送文本 → 写日历/账本 → 更新游标。
+
+【本轮鸿蒙实现（最小切片）】
+- 新增 `ntfy/NtfyReceive.ets`：独立偏好 bellnote_ntfy（enabled/server/topic/auto_import/strict_parse/since/last_summary/last_at）。
+  catchUpNtfy：开关开+主题非空才拉；先 recoverPendingTodoOps 收尾（未收完不拉）；GET `…/<topic>/json?poll=1&since=<游标或 now-7200>`（NDJSON）→ 只留 event=message 且有正文 → 只取 > 游标（最多 30 条）→ 每条解析 JSON：
+  {"title":"…","time":"yyyy-MM-dd HH:mm","duration":60,"note":"…"}，time 必须是未来，否则丢弃（与 Android 协议「解析不出时间的直接丢弃」一致）；严格识别关时「有标题没时间」按 now+1h 写（原版非严格口径）；
+  写入走 TodoOps.addTodoWithLedger（写系统日历+账本；autoImport 关闭只拉不写）。
+  结果写 last_summary：拉到 N 条，写进日历 W 条，没写 D 条；失败（关/没主题/地址错/网络/HTTP）各有如实摘要、不写成功。
+- 新增 `pages/ThirdPartyPage.ets`（照 activity_third_party.xml）：可用通道 / 「ntfy 模式」卡片 + 摘要（未开启…）/ 原 hint；点卡片进 NtfyPage。
+- 新增 `pages/NtfyPage.ets`（最小切片）：打开 ntfy 模式（Toggle）/服务器地址/ntfy 主题/自动把推送写进日历/严格识别/「立即补查」/「上次补查：…」+ 明确写未做项的说明。改开关/输入即存 prefs。
+- SettingPage「输入渠道」组：「第三方通道」按钮→ ThirdPartyPage 真跳页；有 ntfy 摘要时显示 `已开启：电脑上的待办会同步进日历` / `已开启，还没填主题`；Index 加 thirdParty/ntfyMode 路由与系统返回。
+- 实测踩坑并修：`上次补查` 文案初版经 @Builder 按值传参不刷新 → 改 builder 内直接读 @State 的 Text 后正常（546 可见更新）。
+
+【真机（22:39–22:46，evidence 544–549）】
+1) 设置→输入渠道 展开→「第三方通道」→ ThirdPartyPage：可用通道 / ntfy 模式 / 未开启 / 原 hint（544）。
+2) 点 ntfy 模式 → NtfyPage（开关默认关/服务器 https://ntfy.sh/主题空/自动写入+严格识别默认开/立即补查/上次补查：还没有）。
+3) 用随机测试主题（bellnote-n31-…，非真实私人主题；PC 端 curl POST 两条同内容 JSON `{"title":"Ntfy推送测试待办","time":"2026-12-18 10:00","duration":30,"note":"来自ntfy测试"}` 到 https://ntfy.sh/<test topic>）→ 开开关、填主题→点「立即补查」→
+   toast/dump「补查：拉到 2 条，写进日历 2 条，没写 0 条」（两条消息=两次 POST）→ 回首页出现两条「Ntfy推送测试待办」（545）。
+4) 再 POST 一条 `{"title":"Ntfy推送测试待办2","time":"2026-12-18 11:00","duration":45}` → 再点「立即补查」→ 「拉到 1 条，写进日历 1 条，没写 0 条」，页面「上次补查：…」同步更新（546）→ 回首页出现第 3 条「Ntfy推送测试待办2」。
+5) 非 JSON 文本消息 `这不是JSON推送-应被丢弃` → 再点「立即补查」→ 「拉到 1 条，写进日历 0 条，没写 1 条」（不伪造成功，547）。
+6) 清理：长按删 3 条测试待办 → 首页「暂无待办」（548）；force-stop 后删 bellnote_ntfy 偏好（与 .lock）→ 重启 → 输入渠道摘要恢复不显示（未开启默认）、`todo_ledger=[]`、hilog getEvents count=0（22:45:08、22:45:14）；bellnote_sync 未启用（上一轮停用后只剩 cached_conflicts=0，本轮未碰）。测试主题为随机一次性主题，未写进仓库。
+
+【未做 / 未验（如实）】
+- 未做：后台定时轮询（原版 15 分钟/WorkManager/Alarm/前台服务）、通知监听（Android NotificationListenerService 等价物；鸿蒙未找到第三方可读其它应用通知的公开 API，结论=平台限制）、消息记录 200 条页与重试、发送测试推送（10 分钟后发）、删除/移动命令（action=delete/move）、自然语言推送解析（只认 JSON）、多主题列表、自建服务器实测、ntfy 专属引导 NtfyGuide、配置码里的 ntfy 主题。
+- 未验：严格识别关（只走查代码）、过去时间/空标题/超长/异常 JSON 等的丢弃计数细节（只验了非 JSON 文本丢弃 1）、autoImport 关、缓存游标跨过 2h 窗口后的行为、HTTP 非 200/网络失败摘要、多个主题。
