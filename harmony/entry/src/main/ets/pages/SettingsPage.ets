@@ -4,7 +4,8 @@ import {
 } from '../theme/Theme';
 import { uiState } from '../model/UiState';
 import { preferences } from '@kit.ArkData';
-import { common } from '@kit.AbilityKit';
+import { common, Want } from '@kit.AbilityKit';
+import { notificationManager } from '@kit.NotificationKit';
 import { http } from '@kit.NetworkKit';
 import { picker, fileIo as fs } from '@kit.CoreFileKit';
 import { loadLedger } from '../data/TodoLedger';
@@ -21,6 +22,7 @@ import {
   verboseIsEnabled, verboseRemainingMs, verboseEnable, verboseDisable, verboseOnHint
 } from '../util/VerboseLog';
 import { readCrashLog, clearCrashLog } from '../util/CrashLog';
+import { createLocalTodoCalendar, ensureCalendarAccess, hasCalendarAccess, listAccessibleCalendars } from '../data/CalendarStore';
 
 // Android 3.22.0 values/colors.xml + themes.xml（默认 Ink 浅色主题）
 
@@ -77,6 +79,8 @@ export struct SettingsPage {
   @State themePalette: string = 'ink';
   @State syncSummary: string = SYNC_OFF_SUMMARY;
   @State ntfySummary: string = '';
+  @State calendarTargetText: string = '（先授权日历权限）';
+  @State calendarHintText: string = '读不到日历列表：先点下面的「日历读写权限」';
   // 识别方式（Android Prefs 同名键，默认值照 Prefs.kt）
   @State aiAllowed: boolean = true;
   @State aiText: boolean = false;
@@ -164,6 +168,7 @@ export struct SettingsPage {
       this.localShort = localModelById(localId).shortName;
       this.localReady = isLocalModelReady(ctx, localModelById(localId));
       await this.refreshVerbose(ctx);
+      await this.refreshCalendarTarget();
     } catch (e) {
       // 读偏好失败保持默认值；不崩
     }
@@ -496,6 +501,111 @@ export struct SettingsPage {
         }
       }
       this.checkingUpdate = false;
+    }
+  }
+
+  /** 目标日历：读权限后才列；只显示本应用可访问的日历，不切换写入目标（写入仍走 CalendarStore.getDefaultCalendar）。 */
+  private async refreshCalendarTarget(): Promise<void> {
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const has = await hasCalendarAccess(ctx);
+      if (!has) {
+        this.calendarTargetText = '（先授权日历权限）';
+        this.calendarHintText = '读不到日历列表：先点下面的「日历读写权限」';
+        return;
+      }
+      const r = await listAccessibleCalendars(ctx);
+      if (!r.ok) {
+        this.calendarTargetText = '（读日历列表失败）';
+        this.calendarHintText = '读不到日历列表：稍后再试，或点「日历读写权限」重查';
+        return;
+      }
+      if (r.labels.length === 0) {
+        this.calendarTargetText = '（没有可写日历）';
+        this.calendarHintText = '读不到可写日历（不少系统不自带可写的日历账号）：点下面「创建本地日历」';
+      } else {
+        this.calendarTargetText = r.labels.join('、');
+        this.calendarHintText = '共 ' + r.labels.length.toString() + ' 个本应用可访问日历（只显示，不改写入目标）';
+      }
+    } catch (e) {
+      // 读失败保持当前显示
+    }
+  }
+
+  /** 「日历读写权限」：有权限按原版提示；没有就真调系统权限弹框，回来刷新目标日历行。 */
+  private async requestCalendarPermission(): Promise<void> {
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      if (await hasCalendarAccess(ctx)) {
+        this.toast('日历权限已经有了');
+        await this.refreshCalendarTarget();
+        return;
+      }
+      const ok = await ensureCalendarAccess(ctx);
+      this.toast(ok ? '日历读写权限已开启' : '没有拿到日历读写权限');
+      await this.refreshCalendarTarget();
+    } catch (e) {
+      this.toast('申请日历权限失败');
+    }
+  }
+
+  /** 「创建本地日历」：没权限先申请（原版：先给日历权限，再点一次）；有权限就查重后 createCalendar 建「待办」本地日历。 */
+  private async createLocalCalendarAction(): Promise<void> {
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      if (!(await hasCalendarAccess(ctx))) {
+        this.toast('先给日历权限，再点一次');
+        await ensureCalendarAccess(ctx);
+        await this.refreshCalendarTarget();
+        return;
+      }
+      const r = await createLocalTodoCalendar(ctx);
+      this.toast(r.message);
+      await this.refreshCalendarTarget();
+    } catch (e) {
+      this.toast('创建失败（系统拒绝了）：可装个支持本地日历的日历 App 再试');
+    }
+  }
+
+  /** 「允许通知」：未授权 → notificationManager.requestEnableNotification(ctx)；已开 → 原版横幅提示。 */
+  private async allowNotificationAction(): Promise<void> {
+    try {
+      const enabled = await notificationManager.isNotificationEnabled();
+      if (enabled) {
+        this.toast('把「横幅通知」打开（或重要程度调到高），截图提醒才会弹窗');
+        return;
+      }
+      const ctx = getContext(this) as common.UIAbilityContext;
+      await notificationManager.requestEnableNotification(ctx);
+      let after = false;
+      try {
+        after = await notificationManager.isNotificationEnabled();
+      } catch (e2) {
+        after = false;
+      }
+      this.toast(after ? '通知已允许' : '还没拿到通知权限：可到 设置 → 通知 → Bellnote 里手动打开');
+    } catch (e) {
+      this.toast('没能弹出授权：可到 设置 → 通知 → Bellnote 里手动打开');
+    }
+  }
+
+  /** 「应用详情」：拉起系统设置的应用详情页（Harmony 设置 Want：application_info_entry + pushParams 本应用包名）。 */
+  private async openAppDetailsAction(): Promise<void> {
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const bundle = ctx.abilityInfo.bundleName;
+      const want: Want = {
+        bundleName: 'com.huawei.hmos.settings',
+        abilityName: 'com.huawei.hmos.settings.MainAbility',
+        uri: 'application_info_entry',
+        parameters: {
+          pushParams: bundle,
+          settingsParamBundleName: bundle
+        }
+      };
+      await ctx.startAbility(want);
+    } catch (e) {
+      this.toast('打不开系统应用详情页，请手动到 设置 → 应用 → Bellnote');
     }
   }
 
@@ -956,6 +1066,14 @@ export struct SettingsPage {
           this.onOpenFeedback();
         } else if (target === 'crashLog') {
           this.showCrashLog();
+        } else if (target === 'notify') {
+          this.allowNotificationAction();
+        } else if (target === 'calendarPerm') {
+          this.requestCalendarPermission();
+        } else if (target === 'createCalendar') {
+          this.createLocalCalendarAction();
+        } else if (target === 'appDetails') {
+          this.openAppDetailsAction();
         }
       })
   }
@@ -1001,6 +1119,27 @@ export struct SettingsPage {
       // 静态初值只还原原版默认外观；不允许现场切换，避免假开关。
       this.notAvailable();
     })
+  }
+
+  /** 目标日历行：直接读 @State（按值传参的 @Builder 不刷新）。只显示，不切换写入目标。 */
+  @Builder
+  calendarTargetRow() {
+    Row() {
+      Text(this.calendarTargetText)
+        .layoutWeight(1)
+        .fontSize(16)
+        .fontColor(T.textPrimary)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .width('100%')
+    .height(48)
+    .padding({ left: 10, right: 10 })
+    .backgroundColor(T.surface)
+    .borderRadius(14)
+    .border({ width: 1, color: T.cardStroke })
+    .margin({ top: 6 })
+    .alignItems(VerticalAlign.Center)
   }
 
   @Builder
@@ -1503,10 +1642,14 @@ export struct SettingsPage {
   sectionCalendar() {
     Column() {
       this.sectionSubLabel('目标日历', 4)
-      this.spinnerRow('（先授权日历权限）', 6)
-      this.hint('读不到日历列表：先点下面的「日历读写权限」', 0, 0)
-      this.tonalButton('创建本地日历', 10)
-      this.tonalButton('日历读写权限', 10)
+      this.calendarTargetRow()
+      Text(this.calendarHintText)
+        .width('100%')
+        .fontSize(12)
+        .lineHeight(18)
+        .fontColor(T.textSecondary)
+      this.tonalButtonOpen('创建本地日历', 10, 'createCalendar')
+      this.tonalButtonOpen('日历读写权限', 10, 'calendarPerm')
       this.sectionSubLabel('提醒（分钟，逗号分隔，最多 3 条）', 14)
       this.remindInput()
       this.subHeadWithHelp('日历对账', 'reconcile')
@@ -1643,11 +1786,11 @@ export struct SettingsPage {
       this.tonalButtonOpen('运行体检', 6, 'health')
       this.subHeadWithHelp('系统权限', 'a11y')
       this.tonalButton('开启截屏服务', 10)
-      this.tonalButton('允许通知', 10)
+      this.tonalButtonOpen('允许通知', 10, 'notify')
       this.tonalButton('电池白名单', 10)
       this.tonalButton('自启动', 10)
       this.tonalButtonOpen('崩溃日志', 10, 'crashLog')
-      this.tonalButton('应用详情', 10)
+      this.tonalButtonOpen('应用详情', 10, 'appDetails')
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)

@@ -1,0 +1,17 @@
+Round 41 零散设置接线（实现 + 构建成功；真机验证因锁屏未做，脱敏，2026-12-18 00:36–00:40）
+
+【改了什么（SettingsPage.ets + data/CalendarStore.ets）】
+1) 「允许通知」→ 真调 notificationManager（@kit.NotificationKit）：isNotificationEnabled()；未授权 → requestEnableNotification(ctx)；成功后再查 isNotificationEnabled → toast「通知已允许」/「还没拿到通知权限：可到 设置 → 通知 → Bellnote 里手动打开」；已开 → 原版横幅提示「把「横幅通知」打开（或重要程度调到高），截图提醒才会弹窗」。异常 → toast 引导手动设置。
+2) 「日历读写权限」→ 已有权限 toast 原版「日历权限已经有了」；没有 → ensureCalendarAccess(ctx)（内部 abilityAccessCtrl.requestPermissionsFromUser(['ohos.permission.READ_CALENDAR','ohos.permission.WRITE_CALENDAR'])）→ toast 已开启/没有拿到 → 刷新目标日历行。
+3) 「应用详情」→ context.startAbility(Want{ bundleName:'com.huawei.hmos.settings', abilityName:'com.huawei.hmos.settings.MainAbility', uri:'application_info_entry', parameters:{pushParams: 本应用包名, settingsParamBundleName: 本应用包名} })；失败 toast「打不开系统应用详情页，请手动到 设置 → 应用 → Bellnote」。（查自华为开发者问答 / 腾讯云文章：设置 Want 的 application_info_entry + pushParams 包名）
+4) 「创建本地日历」→ 没权限先 toast「先给日历权限，再点一次」+ 申请权限；有权限 → createLocalTodoCalendar(ctx)：getAllCalendars 查有没有 displayName 待办+type local 的（有 → existed「本地日历「待办」已经有了」）；没有 → calendarManager.createCalendar({name:'bellnote-local@local', type:LOCAL, displayName:'待办'}) → toast「已创建本地日历「待办」」。**不改写入目标**（写入仍走 getDefaultCalendar()；与 Android 设为目标日历不同，已在提示/文档写明）。
+5) 「目标日历」行：新 @State calendarTargetText/calendarHintText；refreshCalendarTarget()：hasCalendarAccess 无 → 「（先授权日历权限）」+「读不到日历列表：先点下面的「日历读写权限」」；有权限 → listAccessibleCalendars(ctx)（getAllCalendars，label = displayName（accountName））→ 行显示「待办（phone）」等（join '、'）+ hint「共 N 个本应用可访问日历（只显示，不改写入目标）」；空 →「（没有可写日历）」+ 原版提示。loadSettings 里调用 refreshCalendarTarget（进设置页）；授权/创建后也调用刷新。@Builder calendarTargetRow 直读 @State（按值传参 builder 不刷新）。仍静态未动：定时对账/30 分钟/有差异发通知/提醒输入等前轮未适配控件。
+6) 没有新增/修改权限声明（通知/日历权限 module.json5 里已有 READ/WRITE_CALENDAR；requestEnableNotification 不需额外权限）。
+
+【构建】
+build_set41.log 首编失败（Row.minHeight 不存在）→ 改 height(48) + maxLines(1) → build_set42.log BUILD SUCCESSFUL；sign_set41.log verify-app success + hdc install。
+HAP 哈希见回执。
+
+【真机状态】
+装完 `sign_install -Launch` 后 dump 到的是系统桌面（应用没在前台）；再 aa start 返回 10106102「The device screen is locked during the application launch」→ **晚上 00:39 设备锁屏，按要求停**。
+所以本轮 **UI 真机验证未做**：允许通知弹框、日历拒绝/允许、应用详情跳转、创建本地日历+读回+清理、目标日历行刷新/列出都没有真机证据（下轮解锁后补）。

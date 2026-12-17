@@ -784,3 +784,109 @@ export async function deleteAccessibleEvent(ctx: common.UIAbilityContext, id: st
     return false;
   }
 }
+
+// ---------------- 设置「目标日历 / 创建本地日历」用（Round 41） ----------------
+
+export class CalendarListResult {
+  ok: boolean = false;
+  labels: string[] = [];
+}
+
+/** 列出本应用可访问的日历（CalendarKit getAllCalendars：本应用默认/自建）。只读，不改写入目标。 */
+export async function listAccessibleCalendars(ctx: common.UIAbilityContext): Promise<CalendarListResult> {
+  const res = new CalendarListResult();
+  try {
+    const mgr = calendarManager.getCalendarManager(ctx);
+    const all = await mgr.getAllCalendars();
+    for (let i = 0; i < all.length; i++) {
+      try {
+        const acc = all[i].getAccount();
+        const dn = acc.displayName !== undefined && acc.displayName !== null && acc.displayName.length > 0
+          ? acc.displayName : acc.name;
+        const nm = acc.name !== undefined && acc.name !== null ? acc.name : '';
+        res.labels.push((nm.length > 0 && nm !== dn) ? dn + '（' + nm + '）' : dn);
+      } catch (e0) {
+        res.labels.push('（未知日历）');
+      }
+    }
+    res.ok = true;
+  } catch (e) {
+    res.ok = false;
+  }
+  return res;
+}
+
+export class CreateLocalCalendarResult {
+  ok: boolean = false;
+  existed: boolean = false;
+  created: boolean = false;
+  message: string = '';
+}
+
+/**
+ * 设置「创建本地日历」：已有本应用本地日历「待办」就不再建；否则 createCalendar({name:'bellnote-local@local', type:LOCAL, displayName:'待办'})。
+ * 不改写入目标：写入仍走 getDefaultCalendar()（与 Android「设为目标日历」不同，这里只建/查，不切）。
+ */
+export async function createLocalTodoCalendar(ctx: common.UIAbilityContext): Promise<CreateLocalCalendarResult> {
+  const r = new CreateLocalCalendarResult();
+  if (!(await hasCalendarAccess(ctx))) {
+    r.message = '先给日历权限，再点一次';
+    return r;
+  }
+  try {
+    const mgr = calendarManager.getCalendarManager(ctx);
+    const all = await mgr.getAllCalendars();
+    for (let i = 0; i < all.length; i++) {
+      try {
+        const acc = all[i].getAccount();
+        if (acc.displayName === '待办' && acc.type === calendarManager.CalendarType.LOCAL) {
+          r.ok = true;
+          r.existed = true;
+          r.message = '本地日历「待办」已经有了';
+          return r;
+        }
+      } catch (e0) {
+      }
+    }
+    const account: calendarManager.CalendarAccount = {
+      name: 'bellnote-local@local',
+      type: calendarManager.CalendarType.LOCAL,
+      displayName: '待办'
+    };
+    const created = await mgr.createCalendar(account);
+    r.ok = true;
+    r.created = true;
+    r.message = '已创建本地日历「待办」';
+    return r;
+  } catch (e) {
+    r.ok = false;
+    r.message = '创建失败（系统拒绝了）：可装个支持本地日历的日历 App 再试';
+    return r;
+  }
+}
+
+/** Round 41 测试清理用：删除本应用创建的「待办」本地日历（名字 + local + 我们的账号名）。正式交付前不走 UI。 */
+export async function deleteLocalTodoCalendarForTest(ctx: common.UIAbilityContext): Promise<boolean> {
+  try {
+    const mgr = calendarManager.getCalendarManager(ctx);
+    const all = await mgr.getAllCalendars();
+    let deleted = false;
+    for (let i = 0; i < all.length; i++) {
+      try {
+        const acc = all[i].getAccount();
+        if (acc.displayName === '待办' && acc.type === calendarManager.CalendarType.LOCAL &&
+          acc.name === 'bellnote-local@local') {
+          await mgr.deleteCalendar(all[i]);
+          deleted = true;
+        }
+      } catch (e0) {
+      }
+    }
+    if (deleted) {
+      cachedCalendar = null;
+    }
+    return deleted;
+  } catch (e) {
+    return false;
+  }
+}
