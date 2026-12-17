@@ -17,6 +17,7 @@ import { SettingsPage } from './SettingsPage';
 import { AboutPage } from './AboutPage';
 import { PrivacyPage } from './PrivacyPage';
 import { AllEventsPage } from './AllEventsPage';
+import { HealthPage } from './HealthPage';
 
 // Android 3.22.0 values/colors.xml（默认 Ink 浅色主题）
 const WINDOW_BG = '#F7F7F6';
@@ -91,6 +92,7 @@ struct Index {
   @State heightVp: number = 0;
   @State showDayProgress: boolean = true;
   @State endedStyle: string = 'wash';
+  private healthFromSettings: boolean = false;
 
   private prefs: preferences.Preferences | null = null;
   private scroller: Scroller = new Scroller();
@@ -222,6 +224,7 @@ struct Index {
     uiState.expandedGroups = this.expandedGroups.slice();
     uiState.widthVp = this.widthVp;
     uiState.heightVp = this.heightVp;
+    uiState.healthFromSettings = this.healthFromSettings;
   }
 
   private restoreUi(): void {
@@ -238,6 +241,7 @@ struct Index {
     this.expandedGroups = uiState.expandedGroups.slice();
     this.widthVp = uiState.widthVp;
     this.heightVp = uiState.heightVp;
+    this.healthFromSettings = uiState.healthFromSettings;
     if (this.editStartMillis <= 0) {
       this.editStartMillis = defaultEditStart(Date.now());
     }
@@ -730,7 +734,24 @@ struct Index {
       this.stashUi();
       return true;
     }
+    if (this.screen === 'health') {
+      this.leaveHealth();
+      return true;
+    }
     return false;
+  }
+
+  /** 打开「运行体检」：fromSettings 决定返回箭头/系统返回回设置还是回首页。 */
+  private openHealth(fromSettings: boolean): void {
+    this.healthFromSettings = fromSettings;
+    uiState.healthFromSettings = fromSettings;
+    this.screen = 'health';
+    this.stashUi();
+  }
+
+  private leaveHealth(): void {
+    this.screen = this.healthFromSettings ? 'settings' : 'home';
+    this.stashUi();
   }
 
   // ---------------- 首页 builders ----------------
@@ -855,7 +876,7 @@ struct Index {
     .border({ width: 1, color: CARD_STROKE })
     .alignItems(VerticalAlign.Center)
     .onClick(() => {
-      this.unimplemented('运行体检');
+      this.openHealth(false);
     })
   }
 
@@ -1473,6 +1494,22 @@ struct Index {
           },
           onOpenPrivacy: () => {
             this.screen = 'privacy';
+            this.stashUi();
+          },
+          onOpenHealth: () => {
+            this.openHealth(true);
+          }
+        })
+      } else if (this.screen === 'health') {
+        HealthPage({
+          onBack: () => {
+            this.leaveHealth();
+          },
+          onOpenSettings: () => {
+            // Android 的 CALENDAR / SETTINGS 动作是新建 SettingsActivity（8 组从全收起、滚动回顶开始）
+            uiState.settingsExpanded = [false, false, false, false, false, false, false, false];
+            uiState.settingsScrollOffset = 0;
+            this.screen = 'settings';
             this.stashUi();
           }
         })

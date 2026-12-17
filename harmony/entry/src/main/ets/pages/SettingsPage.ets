@@ -70,6 +70,8 @@ export struct SettingsPage {
   };
   onOpenPrivacy: () => void = () => {
   };
+  onOpenHealth: () => void = () => {
+  };
   private scroller: Scroller = new Scroller();
   private savingSettings: boolean = false;
   private checkingUpdate: boolean = false;
@@ -494,6 +496,8 @@ export struct SettingsPage {
           this.onOpenPrivacy();
         } else if (target === 'checkUpdate') {
           this.checkUpdate();
+        } else if (target === 'health') {
+          this.onOpenHealth();
         }
       })
   }
@@ -864,7 +868,7 @@ export struct SettingsPage {
       this.hint(VERBOSE_HINT_OFF, 0, 0)
       this.tonalButtonOpen('隐私政策', 10, 'privacy')
       this.tonalButton('新手引导', 6)
-      this.tonalButton('运行体检', 6)
+      this.tonalButtonOpen('运行体检', 6, 'health')
       this.subHeadWithHelp('系统权限', 'a11y')
       this.tonalButton('开启截屏服务', 10)
       this.tonalButton('允许通知', 10)

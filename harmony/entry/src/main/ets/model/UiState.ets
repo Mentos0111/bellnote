@@ -21,6 +21,8 @@ export class UiState {
   // 设置页（SettingsActivity 每次 onCreate 都全收起；这里只在旋转重建时兜住，不写盘）
   settingsExpanded: boolean[] = [false, false, false, false, false, false, false, false];
   settingsScrollOffset: number = 0;
+  // 「运行体检」是从设置进的（返回回设置）还是从首页健康 chip 进的（返回回首页）；只在进程内兜住
+  healthFromSettings: boolean = false;
 }
 
 export const uiState: UiState = new UiState();

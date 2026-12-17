@@ -20,6 +20,7 @@ harmony/
     src/main/ets/entryability/EntryAbility.ets   Stage UIAbility，loadContent pages/Index
     src/main/ets/pages/Index.ets      首页（activity_main + item_header + item_todo + 抽屉）+ 编辑页（activity_edit）+ 设置页路由/返回
     src/main/ets/pages/SettingsPage.ets 设置页首轮（activity_settings.xml + SettingsActivity.kt；8 组折叠、原版控件外观、4 个帮助弹窗；未适配只提示）
+    src/main/ets/pages/HealthPage.ets   运行体检页（HealthActivity + activity_health.xml + item_health.xml；真实日历权限/目标日历/通知权限，缺的 6 项不显示）
     src/main/ets/model/TodoModel.ets  待办数据、按天分组、今天进度、卡片进度、时间格式（对齐 DayGroups/TodoAdapter/TimeFormat）
     src/main/ets/model/UiState.ets    内存界面状态（当前页/抽屉/草稿/收展/滚动）——旋转重建时兜住
     src/main/ets/parser/QuickParse.ets  「记一条」本地中文时间解析（QuickParse.kt 移植）
@@ -130,3 +131,10 @@ cd harmony
 ## 更新完弹更新日志（2026-12-17 18:05）
 - `Index.autoCheckUpdate`：lastCode>0 且 32200>lastCode → delay 600ms 弹「已更新到 3.22.0」+ prettify(CHANGELOG_3220) + 知道了；新增 `model/Changelog.ets`（CHANGELOG 3.22.0 节原文）。aboutToAppear 异步链里立刻 show 弹不出（踩坑），所以延后 600ms。
 - 真机模拟：hdc 拉 Preferences 改 `run_version_code=32109` 推回再启动 → 弹窗（179）→ 知道了（180）→ prefs 回 32200，hilog lastRun=32109。**AlertDialog 长正文底部被截（Android 是滚动对话框）→ 已知差异，未做滚动。**
+
+## 「运行体检」页（2026-12-17 18:14）
+- 新增 `entry/src/main/ets/pages/HealthPage.ets`（`HealthActivity` + `activity_health.xml` + `item_health.xml` 对照）：深色 ActionBar「运行体检」、summary 卡、条目卡、最近状态、重新检测、检测时间。设置→诊断与帮助→运行体检、首页健康 chip 都进该页；从设置进返回回设置（保留展开/滚动），从首页进返回回首页；系统返回同。
+- 只做鸿蒙官方 API 能真实判定的 3 项：日历权限（`abilityAccessCtrl.checkAccessToken`）、目标日历（`calendarManager.getCalendar()`）、通知权限（`notificationManager.isNotificationEnabled()`），文案/状态按 HealthCheck 规则；另显示「最近状态」三行（读 Android 同名 Preference 的默认值）。**不显示/不仿造**：截屏服务、云端模型、本地模型、自动补查、后台、自启动（缺 6 项）。读失败显示「无法判定」，总览标题「有 N 项无法判定」（Android 的 else 会显示一切正常，这里为诚实改了）。
+- 真机 evidence 181–194（181 首页 chip 进页真实三项正常；182 重新检测时间变 18:11；184–187 设置路径与返回；188 系统返回；189–192 临时模拟开关验通知关/日历拒/读失败 UI 分支，之后开关源码已删、测试键清掉并重装干净包；193/194 干净包最终体检页与首页）。hilog `BellnoteHealth: health checked count=3`。
+- 构建 `build_health_final.log` BUILD SUCCESSFUL；unsigned 606,272 B SHA-256 `BA31C5DD…F815954A4`、signed 641,815 B `B78638D9…7E597C2`；verify-app success、install bundle successfully。
+- 未做/未验：真实去系统设置关权限/通知（只验了模拟 UI 分支）、空态截图、点条目弹窗、像素并排、首页 chip 文字未接真实结果。
