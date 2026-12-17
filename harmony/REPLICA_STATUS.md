@@ -102,10 +102,10 @@
 | 组 3 `spReconcileInterval` | Spinner h48、bg_input、padding LR10；预设+当前排序，默认 current=30 → `intervalLabel(30)`「30 分钟」 | `spinnerRow('30 分钟',0)`；点按提示不弹选单 |
 | 组 3 `cbReconcileNotify` | CheckBox marginTop12 `label_reconcile_notify`「有差异时发通知」默认 `reconcileNotify=true` 已勾 | `checkboxRow(...,true,false,12)` 仅默认外观；点按提示不切换 |
 | 组 3 `btnReconcileNow` | BtnTonal marginTop10 `btn_reconcile_now`「立即对账」 | `tonalButton('立即对账',10)`；点按提示 |
-| 组 4 `btnExportIcs` | BtnTonal marginTop6 `btn_export_ics`「导出 .ics」 | `tonalButton('导出 .ics',6)`；点按提示，不做导出/文件操作 |
-| 组 4 `btnBackupLedger` | BtnTonal marginTop10 `btn_backup_ledger`「备份账本」 | `tonalButton('备份账本',10)`；点按提示，不做备份/文件操作 |
-| 组 4 `btnGenerateConfigCode` | BtnTonal marginTop10「生成配置码」 | 同文案/样式 marginTop10；点按提示 |
-| 组 4 `btnImportConfigCode` | BtnTonal marginTop10「导入配置码」 | 同；点按提示 |
+| 组 4 `btnExportIcs` | BtnTonal marginTop6 `btn_export_ics`「导出 .ics」 | 已接（第 24 轮）：读本地账本 → 空账本 toast「账本是空的，没什么可导出」→ 系统文件选择器存 `bellnote-<yyyyMMdd-HHmm>.ics`（见 Round 24） |
+| 组 4 `btnBackupLedger` | BtnTonal marginTop10 `btn_backup_ledger`「备份账本」 | 已接（第 24 轮）：空账本也弹选择器；存 `bellnote-ledger-<yyyyMMdd-HHmm>.json`（见 Round 24） |
+| 组 4 `btnGenerateConfigCode` | BtnTonal marginTop10「生成配置码」 | 已接（第 24 轮）：进 `ConfigCodePage('generate')`，读 `theme_palette` 生成 `BN1.` 码、复制/系统分享（见 Round 24） |
+| 组 4 `btnImportConfigCode` | BtnTonal marginTop10「导入配置码」 | 已接（第 24 轮）：进 `ConfigCodePage('import')`，粘贴校验/预览，确认后写 `theme_palette` 并换肤；ntfy 主题如实标注未适配（见 Round 24） |
 | 组 4 提示 | HintText marginTop8「配置码只带配色主题和 ntfy 主题，方便把手机借给家人朋友用；不含 API Key，也不含待办。」 | `hint(...,8,0)` 同文案 |
 | 组 5 `tvSyncSummary` | HintText marginTop8；Kotlin `renderSyncEntry` 用 `SyncEngine.summaryText` 默认 `space==null` 的真实文案（比 XML 静态 fallback 长）：「未开启（默认关闭）。只同步 Bellnote 自己的待办账本；开启时可选「仅 Bellnote」或「系统日历全部待办」（可写日历、今天起未结束；含参会人的只读副本不回写）。不同步日历账号、设置、AI Key、ntfy 收件设置和日志。」 | `hint(SYNC_OFF_SUMMARY,8,0)` 使用 Kotlin `SyncEngine.summaryText` 默认的逐字文案（未用旧 XML fallback） |
 | 组 5 `btnOpenSync` | BtnTonal marginTop10「打开跨设备同步」 | 同文案/样式；点按提示，不开同步页/不触网 |
@@ -448,3 +448,18 @@
 - **真机**（MatePad 11.5 / API26 / 2456×1600，dark/ink）：419 首页、420 抽屉、421 设置全收起、422 识别方式展开默认；423 文字 AI 勾选（prefs `ai_text=true`）；424 总开关关→子项灰；425 此时点云端卡 toast；426 云端页初态；427–429 输入 `deepseek-chat` 出红字纯文本警告；430–431 输入明显假的 Key（`sk-test-fake-model-settings-not-real`）→ 保存 toast「已保存」、Key 掩码、prefs 写入；432–433 读取模型列表→真机 401 弹窗；434–436 ftp 地址 toast、公网 http toast；437 局域网 http 确认弹窗；438 确认后保存且 URL 去尾斜杠；439 云端关→「云端已关…」；440–442 force-stop 重启后云端页 URL/掩码 Key/模型仍保留、设置卡「未启用」；443–447 清空假 Key 并恢复默认 `https://api.deepseek.com` / `deepseek-flash`；448 本地页初态；449 本地开关开→「还要下载模型」；450 开始下载→「该功能暂未适配」；451 切换模型三选一原文案；452 选 Qwen 后副标题/状态/按钮（521 MB）联动，prefs `local_model_id=qwen-0-5b`；453 两卡亮；454–455 重启后本地选择/开关保留；456 本地切回 Gemma 3 1B 并关闭；457 `ai_text` 恢复未勾；458–459 重装最终干净 HAP 后首页干净。
 - **最终清理（从设备 prefs 复核）**：`cloud_model_enabled=true`、`cloud_base_url=https://api.deepseek.com`、`deepseek_api_key=''`（假 Key 已清除，全文件无 `sk-test-fake`）、`deepseek_vlm_model=deepseek-flash`、`ai_allow=true`、`ai_text=false`、`ai_image` 无键（默认 cloud||local）、`local_model_enabled=false`、`local_model_id=gemma-1b`、`todo_ledger=[]`、`todo_pending_ops=[]`。
 - **构建/产物**：`build_models_final.log` BUILD SUCCESSFUL；unsigned 1,737,114 B SHA-256 `E06810D398AA00152AE1BB56E99A41C4ED1829A666B08A286AF1A95B6EDE73DF`；signed 1,790,125 B SHA-256 `E64B790566D10EA2CA18AF9369B27B8FBE4269B0D371C8A59ACFC38248B27FEC`；`verify-app success`、`install bundle successfully`。只改 harmony + 回执/任务卡，未 push、未改 Android、未改版本号。
+
+### Round 24：设置 → 备份（导出 .ics / 备份账本 / 配置码）（2026-12-17 21:17–21:30，evidence 460–487）
+
+- **唯一蓝本**：`SettingsActivity.kt`（`exportIcs`/`backupLedger`/`writeExport`/`btnGenerateConfigCode`/`btnImportConfigCode`）、`util/IcsExport.kt`、`util/LedgerBackup.kt`、`util/ConfigCode.kt`、`ConfigCodeActivity.kt`、`activity_config_code.xml`、`values/themes.xml` 的 HintText/BtnPrimary/BtnTonal；对照 Android 单测 `SpecDiffTest` 的 ics/json 断言与 `ConfigCodeTest`。
+- **新增**：`data/BackupCodec.ets`（`configEncode/configDecode/buildIcs/buildLedgerJson/stampForFile/icsEscape/ledgerQuote`，纯逻辑）；`pages/ConfigCodePage.ets`（两种模式：generate/import，深色 ActionBar 标题「生成配置码」/「导入配置码」、tvIntro、tvCode 卡片等宽字体、复制/分享/导入按钮、etCode TextArea、tvPreview、按钮禁用 alpha 0.45）；`scripts/backup_logic_check.py`（镜像核对 PASS 47/47）。
+- **改**：`SettingsPage.sectionBackup` 四按钮从统一「未适配」改为 `backupButton` → `exportIcs()` / `backupLedger()` / `onOpenConfigCode('generate'|'import')`；`Index` 增加 `screen='configCode'` 渲染与系统返回；`UiState.configCodeMode` 旋转/重建暂存。备份组帮助弹窗原文不变。
+- **真接线**：
+  - 导出 .ics：读本地账本；空 → toast「账本是空的，没什么可导出」（原版不弹选择器）；非空 → 原版逐行格式（CRLF、UTC、UID `bellnote-<id>-<startMillis>@local`、转义、`RRULE`、空备注不写 DESCRIPTION）→ `DocumentViewPicker.save` 名 `bellnote-<yyyyMMdd-HHmm>.ics` → UTF-8 写 → toast「已导出」/失败「导出失败：…」/取消静默。
+  - 备份账本：空账本也走选择器（原版行为）；名 `bellnote-ledger-<yyyyMMdd-HHmm>.json`；字段顺序/缩进/转义同原版（repeat 枚举名、event_id 数字、空 note→null）；只导出不导入。
+  - 生成配置码：读 `theme_palette` + `ntfy_topic`（同名键）→ `BN1.<CRC32 后4位>.<base64url 无填充>` 内容 `v=1\x01t=<theme>\x01n=<topic>`；文案照 ConfigCodeActivity；复制到系统剪贴板 toast「已复制，粘给朋友就行」；「发给朋友」ShareKit 分享面板（失败退复制）。
+  - 导入配置码：粘贴即时校验（逐字复刻 decode 的 8 类失败原因与 render 预览）；通过且配色存在才启用；确认后写 `theme_palette`、`setThemePalette` 立即换肤、toast「已导入：<label>」、返回设置；不改待办/日历/API Key。
+- **诚实边界**：鸿蒙无 ntfy 收件设置，生成时 topic 空、只带配色；导入带 ntfy 主题的码时预览改写「（ntfy 模式未适配：导入只改配色）」，只写 theme_palette，不写 `ntfy_topic`/`ntfy_enabled`，toast「已导入：暖沙（ntfy 主题未适配，未导入）」。没有伪造 ntfy。
+- **真机证据（MatePad 11.5 / API26 / 2456×1600 / dark）**：460 起始首页、461 抽屉、462 设置全收起、463 备份组展开四按钮；464 空账本 ics toast；465 空账本账本选择器（`bellnote-ledger-20261217-2122.json`）→ 466「已导出」→ 467 取回 88 B JSON；hdc 注入明显假账本 2 条（id 9001/9002「备份自测-假数据A/B」）force-stop 重启 → 468 ics 选择器（`bellnote-20261217-2123.ics`）→ 469「已导出」→ 470 取回 589 B ics，与独立期望 470b 仅 DTSTAMP 不同；471 账本选择器（`bellnote-ledger-20261217-2123.json`）→ 472「已导出」→ 473 取回 496 B，与期望 473b 仅 exported_at 不同；474 生成页取码 `BN1.c56e.dj0xAXQ9aW5rAW49`（独立 ink 向量）→ 475 复制 toast + 478 截图剪贴板建议条同串；476 分享面板；477 导入页空态；478 坏校验原文原因+按钮灰；479 teal 预览→480 导入 toast「已导入：青绿」+ 设置页变青绿（prefs `theme_palette=teal`）→481 再生成 `BN1.e53e.dj0xAXQ9dGVhbAFuPQ`；482 带 ntfy 的 sand 码预览含未适配字样 →483 导入 toast 诚实、prefs `theme_palette=sand`、无 ntfy 键；484 未知配色红字+灰；485 导入 ink 恢复；486 清回后干净首页（`todo_ledger=[]`、`todo_pending_ops=[]`、`theme_palette=ink`）。设备 Download 的 3 个导出测试文件已删；472/473 等文件在 `harmony/evidence/487_backup_round24_verification.txt` 有哈希/细节。
+- **未做/未验**：ntfy 收件（生成不带主题；带主题只导配色）；配置码页旋转/像素并排；分享只看见面板未真发；剪贴板仅输入法建议条佐证；导出取消/写失败/读账本失败 toast 分支只写代码；导出用注入假账本验格式、未重走新建→导出 UI；只截 ink/teal/sand 深色；**数据类高风险，独立审查待派（未审查）**。
+- **构建/产物**：`build_backup2.log` BUILD SUCCESSFUL；unsigned 1,816,324 B SHA-256 `B62A6FCD8644DABEB42A7D3EDBEED59299456D645BD1C600DEB06F792C2DAC59`；signed 1,869,150 B SHA-256 `F84A273C75CFA635D3BE951211701FEB067D3C1EC1DE50005AFE056319BFBC73`；`verify-app success`、`install bundle successfully`。未 push、未改 Android、未改版本号。

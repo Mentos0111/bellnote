@@ -1,0 +1,47 @@
+Bellnote 设置→备份 Round 24 真机验证记录（2026-12-17 21:17–21:30，MatePad 11.5 / API26 / 2456x1600 / dark）
+
+一、最终构建 / 安装
+- build: harmony/build_backup2.log --> BUILD SUCCESSFUL in 14 s 233 ms
+- unsigned HAP: 1,816,324 B  SHA-256 B62A6FCD8644DABEB42A7D3EDBEED59299456D645BD1C600DEB06F792C2DAC59
+- signed HAP:   1,869,150 B  SHA-256 F84A273C75CFA635D3BE951211701FEB067D3C1EC1DE50005AFE056319BFBC73
+- sign_install.ps1 -Install -Launch --> verify-app success / install bundle successfully / start ability successfully
+- 设备已装该干净包（无临时驱动/注入代码）；之后只改文档，未再改代码或重打包。
+
+二、导出的 .ics / 账本 JSON（假数据，只进本轮证据，设备已清理）
+- 空账本点「导出 .ics」→ toast「账本是空的，没什么可导出」（464），未弹选择器（与 Android exportIcs 一致）。
+- 空账本点「备份账本」→ 仍弹文件选择器（465：bellnote-ledger-20261217-2122.json）→ 保存 → toast「已导出」（466）→ 取回 467：88 B，{"app":"bellnote","exported_at":...,"count":0,"items":[]} 结构。
+- 通过 hdc 注入明显假的账本 2 条（id 9001/9002，标题「备份自测-假数据A/B」，仅测试；先把设备 prefs 备份再注入）后 force-stop 重启；首页仍空（未写日历）。
+  A: 备份自测-假数据A,含;分号\反斜杠 / 2026-12-18 10:30 CST / 45 分 / note 两行含 , ; \ / 每天 / event_id 900001 / manual
+  B: 备份自测-假数据B"引号" / 2026-12-18 14:00 CST / 60 分 / 无备注 / 不重复 / event_id 空 / baseline
+- 导出 .ics：picker 默认名 bellnote-20261217-2123.ics（468）→ 保存 toast「已导出」（469）→ 取回 470（589 B）；
+  与按 Android IcsExport.kt 独立算出的 470b 逐字节一致（仅 DTSTAMP=20261217T132329Z 为实际导出时刻）；
+  内容包括 CRLF、UTC DTSTART/DTEND、UID bellnote-<id>-<startMillis>@local、SUMMARY/DESCRIPTION 转义 \, \; \\ \n、每天→RRULE:FREQ=DAILY、空备注不写 DESCRIPTION。
+- 导出账本 JSON：picker 默认名 bellnote-ledger-20261217-2123.json（471）→ 保存 toast「已导出」（472）→ 取回 473（496 B）；
+  与独立算出的 473b 逐字节一致（仅 exported_at 为实际值）；
+  repeat 枚举名 DAILY/NONE、event_id 900001/0（数字）、空 note → null、引号↔反斜杠↔换行转义与原版一致。
+- 哈希：470 BA2AEE1D9D062422784A4519FEF2C8C86977074E702FEFE6886E2347D8F1E337；473 BABEA0A39A0DE8DA9591A8B03CF00A914FEC77D158F06C0FEC4DE5A35C61EE29；467 A849454E089A667340F6AF560E0436AA4041F052CD05E6CC2199832293B12AD7。
+- `.\tools\py.cmd harmony\scripts\backup_logic_check.py` → PASS 47/47（Python 镜像 + 与真机导出文件对照；不是 ArkTS 单测）。
+
+三、配置码页（新增 ConfigCodePage.ets，按 ConfigCodeActivity.kt + activity_config_code.xml）
+- 设置→备份→生成配置码（474）：初始 theme_palette=ink、无 ntfy 主题 → 码从布局 dump 取出 BN1.c56e.dj0xAXQ9aW5rAW49，等于独立算出的 ink|空 向量；intro「这次会带过去：配色「墨黑（默认）」（没填 ntfy 主题，所以只带配色）」；原版提示与两个按钮齐全。
+- 点「复制配置码」→ toast「已复制，粘给朋友就行」（475）；478 截图键盘上方剪贴板建议条显示同一串 BN1.c56e.dj0xAXQ9aW5rAW49（说明已进系统剪贴板）。
+- 点「发给朋友」→ 系统分享面板出现，记录标题「发给朋友 / Bellnote 配置码」（476）；未真正发送给任何人。
+- 进入导入页（477）：intro、TextArea 占位「粘贴朋友发来的配置码（BN1. 开头）」、预览「先把配置码粘贴进来」、导入按钮禁用（alpha 0.45）。
+- 输入坏校验 BN1.00000000.abc（478）→ 预览「配置码校验没过：转发时可能少了字符，让对方重新复制一遍」、按钮禁用。
+- 输入 teal 向量 BN1.e53e.dj0xAXQ9dGVhbAFuPQ（479）→「导入后会变成：· 配色：青绿 · ntfy 主题：不带（导完还是你现在填的）」、按钮启用；点导入 → toast「已导入：青绿」、返回设置且整页变青绿（480）、prefs theme_palette=teal；再进生成页得 BN1.e53e.dj0xAXQ9dGVhbAFuPQ（481）。
+- 输入带 ntfy 主题的 sand 向量 BN1.662c.dj0xAXQ9c2FuZAFuPWJlbGxub3RlLXRlc3QtdG9waWMtZmFrZQ（482）→ 预览「· 配色：暖沙」「· ntfy 主题：bellnote-test-topic-fake（ntfy 模式未适配：导入只改配色）」（未沿用原版「会打开 ntfy 模式」）；点导入 → toast「已导入：暖沙（ntfy 主题未适配，未导入）」（483）、prefs theme_palette=sand 且没有 ntfy_topic / ntfy_enabled 键。
+- 输入未知配色向量（484）→ 红字「对方用的配色「unknown」这个版本还没有，先升级 Bellnote 再导入」、按钮禁用。
+- 输入 ink 向量 BN1.c56e.dj0xAXQ9aW5rAW49 导入 → toast「已导入：墨黑（默认）」、prefs theme_palette=ink（485）。
+
+四、清理与最终状态
+- 备份账本导出的 3 个测试文件已从设备 Download 删除（rm 后 ls -la 只剩原有目录；再次 file recv 取不到）。
+- 用备份的原 prefs 还原：todo_ledger=[]、todo_pending_ops=[]、theme_palette=ink（其余键与轮前一致）；force-stop 后重启，设备停在干净首页（486，首页空态、右栏空白新建待办）。
+- 设备 prefs 最终值（从设备取回复核）：todo_ledger=[]、todo_pending_ops=[]、theme_palette=ink、theme_mode=system。
+- 测试数据只出现在 evidence/ 与本地 _tmp/（gitignore）；未写入任何真实数据、未 push、未改 Android、未改版本号。
+
+五、未做 / 未验
+- ntfy 收件设置未移植：生成配置码永远只带配色；带 ntfy 主题的码只导配色并明确写未适配（不写 ntfy 键、不假称打开 ntfy 模式）。
+- 配置码页未做旋转专项、未与 Android 像素并排；ShareKit 只验面板出现；剪贴板内容仅由输入法剪贴板建议条佐证。
+- 导出取消、写入失败、读账本失败的 toast 分支只写代码未真机触发；空账本 .ics 按原版直接 toast 不入选择器。
+- 本轮导出用注入的假账本验格式/转义，没有重新走一遍「新建→导出」的完整 UI 链路（账本由前几轮新建/编辑/删除真机验过）。
+- 仅验 ink/teal/sand/dark；其它配色/浅色下配置码页未截；未做独立审查（数据类高风险，待派）。

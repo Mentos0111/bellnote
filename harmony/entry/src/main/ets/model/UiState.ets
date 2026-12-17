@@ -25,6 +25,8 @@ export class UiState {
   healthFromSettings: boolean = false;
   // 「对账」是从设置「立即对账」进的（返回回设置）还是从抽屉进的（返回回首页）；只在进程内兜住
   reconcileFromSettings: boolean = false;
+  /** 配置码页模式（生成/导入）：旋转/重建时保住，不写盘。 */
+  configCodeMode: string = 'generate';
 }
 
 export const uiState: UiState = new UiState();

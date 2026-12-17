@@ -1,0 +1,2 @@
+# 导出的 .ics 样例必须按字节保留 CRLF（RFC 5545 文本格式；backup_logic_check.py 逐字节对照）
+evidence/*.ics -text

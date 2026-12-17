@@ -23,6 +23,7 @@ import { SyncPage } from './SyncPage';
 import { SyncConflictPage } from './SyncConflictPage';
 import { CloudModelPage } from './CloudModelPage';
 import { LocalModelPage } from './LocalModelPage';
+import { ConfigCodePage } from './ConfigCodePage';
 import { requestAutoSync, setAutoSyncContext } from '../sync/SyncAuto';
 import {
   addTodoWithLedger, deleteTodoWithLedger, recoverPendingTodoOps, updateTodoWithLedger
@@ -79,6 +80,8 @@ struct Index {
   @State loaded: boolean = false;
   @State quickText: string = '';
   @State screen: string = 'home';
+  /** 设置→备份→配置码页的模式：'generate' | 'import'（Android ConfigCodeActivity EXTRA_MODE）。 */
+  @State configCodeMode: string = 'generate';
   @State drawerOpen: boolean = false;
   @State collapsedGroups: string[] = [];
   @State expandedGroups: string[] = [];
@@ -407,6 +410,7 @@ struct Index {
     uiState.heightVp = this.heightVp;
     uiState.healthFromSettings = this.healthFromSettings;
     uiState.reconcileFromSettings = this.reconcileFromSettings;
+    uiState.configCodeMode = this.configCodeMode;
   }
 
   private restoreUi(): void {
@@ -425,6 +429,7 @@ struct Index {
     this.heightVp = uiState.heightVp;
     this.healthFromSettings = uiState.healthFromSettings;
     this.reconcileFromSettings = uiState.reconcileFromSettings;
+    this.configCodeMode = uiState.configCodeMode;
     if (this.editStartMillis <= 0) {
       this.editStartMillis = defaultEditStart(Date.now());
     }
@@ -1011,6 +1016,11 @@ struct Index {
       return true;
     }
     if (this.screen === 'cloudModel' || this.screen === 'localModel') {
+      this.screen = 'settings';
+      this.stashUi();
+      return true;
+    }
+    if (this.screen === 'configCode') {
       this.screen = 'settings';
       this.stashUi();
       return true;
@@ -1942,6 +1952,19 @@ struct Index {
           },
           onOpenLocalModel: () => {
             this.screen = 'localModel';
+            this.stashUi();
+          },
+          onOpenConfigCode: (mode: string) => {
+            this.configCodeMode = mode;
+            this.screen = 'configCode';
+            this.stashUi();
+          }
+        })
+      } else if (this.screen === 'configCode') {
+        ConfigCodePage({
+          mode: this.configCodeMode,
+          onBack: () => {
+            this.screen = 'settings';
             this.stashUi();
           }
         })

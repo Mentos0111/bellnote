@@ -6,6 +6,11 @@ import { uiState } from '../model/UiState';
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { http } from '@kit.NetworkKit';
+import { picker, fileIo as fs } from '@kit.CoreFileKit';
+import { loadLedger } from '../data/TodoLedger';
+import { buildIcs, buildLedgerJson, stampForFile } from '../data/BackupCodec';
+import { LedgerEntry } from '../model/ReconcileModel';
+import { utf8Bytes } from '../sync/SyncModels';
 import { syncSummaryText } from '../sync/SyncEngine';
 import {
   readAiAllowed, readAiTextEnabled, readAiImageEnabled, readCloudModelEnabled, readApiKey,
@@ -94,9 +99,13 @@ export struct SettingsPage {
   };
   onOpenLocalModel: () => void = () => {
   };
+  /** mode: 'generate' | 'import'（设置→备份→生成/导入配置码，打开 ConfigCodePage）。 */
+  onOpenConfigCode: (mode: string) => void = () => {
+  };
   private scroller: Scroller = new Scroller();
   private savingSettings: boolean = false;
   private checkingUpdate: boolean = false;
+  private exporting: boolean = false;
   private headTops: number[] = [0, 0, 0, 0, 0, 0, 0, 0];
   private headHeights: number[] = [54, 54, 54, 54, 54, 54, 54, 54];
   private groupHeights: number[] = [0, 0, 0, 0, 0, 0, 0, 0];
@@ -479,6 +488,108 @@ export struct SettingsPage {
       this.getUIContext().getPromptAction().showToast({ message: '该功能暂未适配', duration: 2000 });
     } catch (e) {
       // ignore
+    }
+  }
+
+  /**
+   * 导出 .ics（对齐 Android SettingsActivity.exportIcs + IcsExport）：
+   * 读本地账本 → 空账本 toast「账本是空的，没什么可导出」→ 否则拼 ICS → 系统文件选择器存
+   * `bellnote-<yyyyMMdd-HHmm>.ics` → UTF-8 写入 → toast「已导出」。
+   * 账本读失败（loadLedger 返回 null）不当空账本：如实 toast 导出失败。
+   */
+  private async exportIcs(): Promise<void> {
+    if (this.exporting) {
+      return;
+    }
+    this.exporting = true;
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const items: LedgerEntry[] | null = await loadLedger(ctx);
+      if (items === null) {
+        this.toast('导出失败：读取账本失败');
+        return;
+      }
+      if (items.length === 0) {
+        // Android 原话
+        this.toast('账本是空的，没什么可导出');
+        return;
+      }
+      const now = Date.now();
+      const content = buildIcs(items, now);
+      await this.saveExportText('bellnote-' + stampForFile(now) + '.ics', content);
+    } catch (e) {
+      this.toast('导出失败：内部错误');
+    } finally {
+      this.exporting = false;
+    }
+  }
+
+  /**
+   * 备份账本（对齐 Android SettingsActivity.backupLedger + LedgerBackup）：
+   * 与 .ics 不同，空账本也照样弹文件选择器，导出 count=0 的 JSON（原版行为）。
+   * 文件名 `bellnote-ledger-<yyyyMMdd-HHmm>.json`。
+   */
+  private async backupLedger(): Promise<void> {
+    if (this.exporting) {
+      return;
+    }
+    this.exporting = true;
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const items: LedgerEntry[] | null = await loadLedger(ctx);
+      if (items === null) {
+        this.toast('导出失败：读取账本失败');
+        return;
+      }
+      const now = Date.now();
+      const content = buildLedgerJson(items, now);
+      await this.saveExportText('bellnote-ledger-' + stampForFile(now) + '.json', content);
+    } catch (e) {
+      this.toast('导出失败：内部错误');
+    } finally {
+      this.exporting = false;
+    }
+  }
+
+  /**
+   * 系统文件选择器存文本（Android CreateDocument → writeExport）：
+   * 取消 → 什么都不提示直接返回；写入成功 toast「已导出」；失败 toast「导出失败：…」。
+   */
+  private async saveExportText(fileName: string, content: string): Promise<void> {
+    const ctx = getContext(this) as common.UIAbilityContext;
+    let uri = '';
+    try {
+      const docPicker = new picker.DocumentViewPicker(ctx);
+      const options = new picker.DocumentSaveOptions();
+      options.newFileNames = [fileName];
+      const uris = await docPicker.save(options);
+      if (uris === undefined || uris.length === 0) {
+        return; // 用户取消：原版 uri==null 时直接 return
+      }
+      uri = uris[0];
+    } catch (e) {
+      this.toast('导出失败：文件打不开');
+      return;
+    }
+    try {
+      const bytes = utf8Bytes(content);
+      const file = fs.openSync(uri, fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+      try {
+        let offset = 0;
+        while (offset < bytes.length) {
+          const rest = bytes.buffer.slice(bytes.byteOffset + offset, bytes.byteOffset + bytes.length) as ArrayBuffer;
+          const n = fs.writeSync(file.fd, rest);
+          if (n <= 0) {
+            throw new Error('write failed');
+          }
+          offset += n;
+        }
+      } finally {
+        fs.closeSync(file);
+      }
+      this.toast('已导出');
+    } catch (e) {
+      this.toast('导出失败：写入文件失败');
     }
   }
 
@@ -1231,10 +1342,10 @@ export struct SettingsPage {
   @Builder
   sectionBackup() {
     Column() {
-      this.tonalButton('导出 .ics', 6)
-      this.tonalButton('备份账本', 10)
-      this.tonalButton('生成配置码', 10)
-      this.tonalButton('导入配置码', 10)
+      this.backupButton('导出 .ics', 6, 1)
+      this.backupButton('备份账本', 10, 2)
+      this.backupButton('生成配置码', 10, 3)
+      this.backupButton('导入配置码', 10, 4)
       this.hint('配置码只带配色主题和 ntfy 主题，方便把手机借给家人朋友用；不含 API Key，也不含待办。', 8, 0)
     }
     .width('100%')
@@ -1242,6 +1353,32 @@ export struct SettingsPage {
     .onAreaChange((oldValue: Area, newValue: Area) => {
       this.groupHeights[3] = parseFloat(newValue.height.toString());
     })
+  }
+
+  /** 备份组按钮（原版 BtnTonal 外观）：1=.ics 2=账本 JSON 3=生成配置码 4=导入配置码。 */
+  @Builder
+  backupButton(label: string, marginTop: number, action: number) {
+    Button(label, { type: ButtonType.Normal })
+      .width('100%')
+      .height(44)
+      .fontSize(15)
+      .fontWeight(FontWeight.Bold)
+      .fontColor(T.primary)
+      .backgroundColor(T.surface)
+      .borderRadius(16)
+      .border({ width: 1, color: T.cardStroke })
+      .margin({ top: marginTop })
+      .onClick(() => {
+        if (action === 1) {
+          this.exportIcs();
+        } else if (action === 2) {
+          this.backupLedger();
+        } else if (action === 3) {
+          this.onOpenConfigCode('generate');
+        } else if (action === 4) {
+          this.onOpenConfigCode('import');
+        }
+      })
   }
 
   // ---------------- 5. 跨设备同步（headSync/groupSync） ----------------

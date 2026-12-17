@@ -1,0 +1,9 @@
+{
+  "app": "bellnote",
+  "exported_at": 1797514500000,
+  "count": 2,
+  "items": [
+    {"title": "备份自测-假数据A,含;分号\\反斜杠", "start_millis": 1797561000000, "duration_minutes": 45, "repeat": "DAILY", "source": "manual", "event_id": 900001, "note": "第一行\n第二行, 含;分号\\反斜杠"},
+    {"title": "备份自测-假数据B\"引号\"", "start_millis": 1797573600000, "duration_minutes": 60, "repeat": "NONE", "source": "baseline", "event_id": 0, "note": null}
+  ]
+}
