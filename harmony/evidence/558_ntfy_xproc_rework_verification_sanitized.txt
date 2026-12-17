@@ -1,0 +1,26 @@
+ntfy 后台轮询 跨进程返工真机验证（Round 33 返工，脱敏，2026-12-17 23:29–23:54，MatePad 11.5 / API26）
+
+【返工改动】
+1) 跨进程缓存：`refreshNtfyPrefs(ctx)` 现在同时 removePreferencesFromCache bellnote_ntfy + bellnote_harmony；在 `catchUpNtfy`（ntfyRunning 判定之后，UI/后台两进程都生效）与 `NtfyPage.reload` 开头调用；`NtfyPage.persist` 开头也先 refresh（否则切开关会把后台新游标/last_summary 旧值写回）。`Index.onPageShow` 在已加载过时 → reloadAfterForeground()：refreshNtfyPrefs → loadTodos() 重读首页。
+2) 跨进程互斥：catchUpNtfy 里 fileIo 文件锁（ctx.filesDir + '/ntfy_catchup.lock'，OpenMode.READ_WRITE|CREATE，File.tryLock(true) 非阻塞独占 fcntl 锁）；拿不到（会报 13900034 等）→ 返回 skipped「已经在补查了…」，不写 last_summary；finally unlock+close；持锁进程崩溃/被杀由内核自动释放。
+3) 非阻塞：syncNtfyWork 用 isValidNtfyTopic（非法主题不注册/取消）；note trim（parsePushText）；stopWork 前先 obtainAllWorks 预检（没注册就不 stop，避免 9700004 噪音日志）；startWork 预检（防止 9700005 already added）。
+
+【经过（真机）】
+- 23:31:26 解锁。先清上一轮遗留：长按删 2 条测试待办（后台轮询测试待办/后台定时拉取测试待办）；NtfyPage 关掉 ntfy 开关 → hilog `ntfy work stopped id=4201`（23:32:26）；重进页面显示「后台定时：未注册」；首页「暂无待办」。
+- 随后重装本返工构建多次（build_ntfy11..15）后，系统 WorkScheduler 触发失败：`C01712/resource_schedule_service/WORK_SCHEDULER: [StartWork:105]connect failed, ret: 2097152`，同时 AMS/BMS 日志 `ExplicitQueryExtensionInfo failed / extensionInfo empty`（23:34、23:37、23:42、23:43、23:45 多次）。尝试过 extended exported=true、workId=4202 都仍失败（之后已还原 exported=false / workId=4201）；`aa start -a NtfyWorkAbility` 能起 workScheduler 进程但不会调 onWorkStart。**解决：hdc uninstall com.azure.bellnote + hdc install 洁净重装**（数据清空前已确认只剩本轮测试数据）→ 重新走隐私同意/引导/日历授权 → 重新注册后 WorkScheduler 恢复正常。
+- **洁净重装后跨进程真实验证**：
+  a) 随机新测试主题 bellnote-y33-…（PC curl POST `{"title":"后台复审待办","time":"2026-12-18 18:00"}` 到 ntfy.sh）。
+  b) NtfyPage 打开 ntfy 模式 + 填主题 → 23:48:24 schedule → **23:48:26 workScheduler 进程（21674）`ntfy work start id=4201` → 23:48:27 `ntfy work done ok=1 skipped=0 fetched=1 wrote=1 dropped=0`** → todo_ledger 新增「后台复审待办」(eventId 320, createdAt 23:48:27)。
+  c) **不杀 UI**（UI 进程自 23:46 一直在）→ 按返回回首页 → 直接看到「后台复审待办」。
+  d) 设置→日历与同步→立即对账 → 页面「清单 1 条 · 日历 1 条」「一致 ✅ 没有发现差异」（556_reconcile_after_background_write.jpeg）→ 跨进程缓存刷新后**没有假「多」**。
+  e) 回首页快速记「UI新建测试待办」保存 → 首页两条都在；todo_ledger 2 条（后台复审待办 eventId 320 + UI新建测试待办 eventId 321，source=manual）→ UI 写账本后**后台那条仍在**（没被盖掉）。
+  f) 再往主题 POST 与 UI 待办同标题+同开始时间的 JSON `{"title":"UI新建测试待办","time":"2026-12-18 00:00","duration":60}` → 手动「立即补查」→「补查：拉到 1 条，写进日历 0 条，没写 1 条」→ 去重跳过，ledger 仍 2 条（未重复建）。
+  g) 想再触发一次 work 看去重：在 NtfyPage 关→开重注册（23:50:23 scheduled）→ 又出现 `WORK_SCHEDULER [StartWork:105]connect failed, ret: 2097152`（23:50:28/23:50:33），到 23:52:42 无 work start → 这次系统没能拉起扩展。原因未明（更像系统 WorkScheduler 在首次运行后的连接状态问题；洁净重装后第一次成功）。
+- **清理（23:53–23:54）**：NtfyPage 关 ntfy 开关（23:53:08 `ntfy work stopped id=4201`；重进显示「后台定时：未注册」）→ 长按删 2 条测试待办 → 首页「暂无待办」→ force-stop 后删 bellnote_ntfy 偏好（连同 .lock）→ 重启 → bellnote_harmony 只剩 todo_ledger=[]、todo_pending_ops=[]；hilog getEvents count=0（23:54:15、23:54:20）；截图 557_ntfy_xproc_final_clean_home.jpeg。随机测试主题文件已清（_tmp）。
+- 返工构建最终：build_ntfy15 BUILD SUCCESSFUL；sign_ntfy15 verify-app success；hdc uninstall+install 后真机测试；HAP 哈希见回执。
+
+【未验（如实）】
+- 跨进程文件锁的并发竞争本身：未真机制造两进程同时 catchUp 冲突（代码走查：同一 ntfyRunning 模块变量只在同一进程有效 → 跨进程靠 fileIo tryLock；拿不到锁 skipped）。要实测需同时触发 UI 手动补查与 WorkScheduler 到点，本轮没凑到。
+- 重注册后的第二次 WorkScheduler 触发：系统 connect failed（见上），没验到；「后台到点再次运行并去重」只有手动补查验证去重。
+- Index.onPageShow 的 reloadAfterForeground 路径（App 从后台回前台重读）未单独真机验（本轮验证的是应用内回首页 leaveSettings→refreshTodosFromCalendar + 对账页读账本）。
+- 失败不推进游标 / autoImport 关 / per-topic 游标换主题 / 主题校验 / title 兜底 / truncation 等仍为代码走查（上一轮已述）。

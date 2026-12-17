@@ -17,6 +17,7 @@
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { http } from '@kit.NetworkKit';
+import { fileIo as fs } from '@kit.CoreFileKit';
 import { checkEndpoint } from '../sync/SyncModels';
 import { TodoItem } from '../model/TodoModel';
 import { loadCalendarTodos } from '../data/CalendarStore';
@@ -79,6 +80,13 @@ export async function refreshNtfyPrefs(ctx: common.UIAbilityContext): Promise<vo
   try {
     await preferences.removePreferencesFromCache(ctx, { name: PREFS });
   } catch (e) {
+    // ignore
+  }
+  // 后台 catchUpNtfy（workScheduler 独立进程）写的是 bellnote_harmony 的 todo_ledger / todo_pending_ops：
+  // UI 进程的同一份 preferences 缓存里还是旧账本 → 会漏后台新增待办、对账假「多」、UI 再写账本会把后台那行盖掉。
+  try {
+    await preferences.removePreferencesFromCache(ctx, { name: 'bellnote_harmony' });
+  } catch (e2) {
     // ignore
   }
 }
@@ -294,7 +302,7 @@ export function parsePushText(text: string, now: number, strict: boolean, fallba
   } else {
     dur = DEFAULT_DURATION_MINUTES;
   }
-  let note = typeof j.note === 'string' ? j.note : '';
+  let note = typeof j.note === 'string' ? j.note.trim() : '';
   if (note.length > MAX_NOTE_CHARS) {
     note = note.substring(0, MAX_NOTE_CHARS);
   }
@@ -315,17 +323,49 @@ export function isValidNtfyTopic(topic: string): boolean {
 }
 
 export async function catchUpNtfy(ctx: common.UIAbilityContext): Promise<NtfyCatchUpResult> {
-  await refreshNtfyPrefs(ctx);
   if (ntfyRunning) {
-    const r = new NtfyCatchUpResult();
-    r.skipped = true;
-    r.summary = '已经在补查了，稍等看结果';
-    return r;
+    const r0 = new NtfyCatchUpResult();
+    r0.skipped = true;
+    r0.summary = '已经在补查了，稍等看结果';
+    return r0;
   }
   ntfyRunning = true;
+  let lockFile: fs.File | null = null;
   try {
+    // 先清本进程的 preferences 缓存（bellnote_ntfy + bellnote_harmony）：不清会读旧账本（漏后台新增/对账假多），
+    // 写回时还会把后台写的游标/last_summary/账本盖回旧值。
+    await refreshNtfyPrefs(ctx);
+    // 跨进程互斥：UI 进程和 workScheduler 进程各有各的 ntfyRunning（模块变量不跨进程），两个同时 catchUp 会读同游标/
+    // 同日历快照 → 重复建待办/交叉 flush。用 fileIo 的 fcntl 文件锁（tryLock 非阻塞独占）；拿不到就 skipped。
+    // 锁由内核持有，持锁进程崩溃/被杀/结束会自动释放（无需手写超时）；正常结束在 finally unlock+close。
+    try {
+      lockFile = fs.openSync(ctx.filesDir + '/ntfy_catchup.lock', fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE);
+      lockFile.tryLock(true);
+    } catch (eLock) {
+      if (lockFile !== null) {
+        try {
+          fs.closeSync(lockFile);
+        } catch (eC) {
+        }
+        lockFile = null;
+      }
+      const r1 = new NtfyCatchUpResult();
+      r1.skipped = true;
+      r1.summary = '已经在补查了，稍等看结果';
+      return r1;
+    }
     return await catchUpNtfyInner(ctx);
   } finally {
+    if (lockFile !== null) {
+      try {
+        lockFile.unlock();
+      } catch (eU) {
+      }
+      try {
+        fs.closeSync(lockFile);
+      } catch (eD) {
+      }
+    }
     ntfyRunning = false;
   }
 }

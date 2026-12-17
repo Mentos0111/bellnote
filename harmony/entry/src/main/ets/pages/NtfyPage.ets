@@ -52,6 +52,8 @@ export struct NtfyPage {
 
   private async persist(): Promise<void> {
     const ctx = getContext(this) as common.UIAbilityContext;
+    // 写之前先把两份 preferences 缓存丢掉：否则切开关时 UI 的旧缓存（旧游标/last_summary/旧账本）会把后台进程写的值盖回去。
+    await refreshNtfyPrefs(ctx);
     const c = new NtfyConfig();
     c.enabled = this.ntfyEnabled;
     c.server = this.server.trim().length === 0 ? 'https://ntfy.sh' : this.server.trim();

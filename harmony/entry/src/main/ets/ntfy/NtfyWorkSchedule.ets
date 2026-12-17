@@ -10,7 +10,7 @@ import { common } from '@kit.AbilityKit';
 import { workScheduler } from '@kit.BackgroundTasksKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { loadNtfyConfig } from './NtfyReceive';
+import { isValidNtfyTopic, loadNtfyConfig } from './NtfyReceive';
 
 export const NTFY_WORK_ID: number = 4201;
 export const NTFY_WORK_ABILITY: string = 'NtfyWorkAbility';
@@ -38,26 +38,27 @@ export async function syncNtfyWork(ctx: common.UIAbilityContext): Promise<boolea
   let should = false;
   try {
     const cfg = await loadNtfyConfig(ctx);
-    should = cfg.enabled && cfg.topic.trim().length > 0;
+    should = cfg.enabled && isValidNtfyTopic(cfg.topic.trim());
   } catch (e) {
     should = false;
   }
+  // 先看系统里有没有同 workId 的任务（已经注册过的话 isPersisted 会跨重启/重装保留）
+  let present = false;
+  try {
+    const all = await workScheduler.obtainAllWorks();
+    for (let i = 0; i < all.length; i++) {
+      if (all[i].workId === NTFY_WORK_ID) {
+        present = true;
+        break;
+      }
+    }
+  } catch (e0) {
+    present = false;
+  }
   try {
     if (should) {
-      // 已经注册过（isPersisted 会跨重启/重装保留）：startWork 再调会报 9700005「work has been already added」，
-      // 先 obtainAllWorks 看有没有同 workId —— 有就当成功（任务参数不随设置变，主题/开关在到时读偏好）。
-      let present = false;
-      try {
-        const all = await workScheduler.obtainAllWorks();
-        for (let i = 0; i < all.length; i++) {
-          if (all[i].workId === NTFY_WORK_ID) {
-            present = true;
-            break;
-          }
-        }
-      } catch (e0) {
-        present = false;
-      }
+      // startWork 再调会报 9700005「work has been already added」→ 有同 workId 就当成功
+      // （任务参数不随设置变，主题/开关在到时读偏好）。
       if (present) {
         return true;
       }
@@ -65,6 +66,10 @@ export async function syncNtfyWork(ctx: common.UIAbilityContext): Promise<boolea
       hilog.info(0x0001, 'BellnoteNtfy', 'ntfy work scheduled id=%{public}d', NTFY_WORK_ID);
       return true;
     } else {
+      // 没注册过就不用 stopWork（重复 stop 会报 9700004 The workId do not exist）
+      if (!present) {
+        return true;
+      }
       workScheduler.stopWork(workInfo(), true);
       hilog.info(0x0001, 'BellnoteNtfy', 'ntfy work stopped id=%{public}d', NTFY_WORK_ID);
       return true;

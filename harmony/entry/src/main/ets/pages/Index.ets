@@ -35,6 +35,7 @@ import { ConfigCodePage } from './ConfigCodePage';
 import { FeedbackPage } from './FeedbackPage';
 import { requestAutoSync, setAutoSyncContext } from '../sync/SyncAuto';
 import { requestNtfyWorkSync } from '../ntfy/NtfyWorkSchedule';
+import { refreshNtfyPrefs } from '../ntfy/NtfyReceive';
 import {
   addTodoWithLedger, deleteTodoWithLedger, recoverPendingTodoOps, updateTodoWithLedger
 } from '../data/TodoOps';
@@ -163,6 +164,21 @@ struct Index {
       requestNtfyWorkSync(getContext(this) as common.UIAbilityContext);
     } catch (e) {
       // ignore
+    }
+    // 回前台：WorkScheduler 独立进程可能刚在后台写了账本/游标 → 先丢本进程 preferences 缓存，再重读首页列表
+    // （之前 onPageShow 不重载，UI 还会拿着旧账本：漏后台待办 / 对账假多 / 写账本盖掉后台那行）。
+    if (this.loaded) {
+      this.reloadAfterForeground();
+    }
+  }
+
+  private async reloadAfterForeground(): Promise<void> {
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      await refreshNtfyPrefs(ctx);
+      await this.loadTodos();
+    } catch (e) {
+      // 读失败保持现有列表
     }
   }
 
