@@ -107,3 +107,7 @@ cd harmony
 - 新增 `model/PrivacyText.ets`（正文逐字取自 Android 3.22.0 PrivacyText.BODY，3517 字）与 `pages/PrivacyPage.ets`（activity_privacy.xml）：ActionBar「Bellnote」+ ←、`隐私政策` 24 bold、`最后更新：2026-11-12`（照 XML 静态字）、可滚动正文 14sp、底部「我知道了」→ 回设置。设置→诊断与帮助→隐私政策 真跳页；返回保留设置展开与滚动。evidence 137–140。
 - **提醒（本人选 A）**：平板 设置→通知和状态栏→应用→「日历」打开通知（evidence 148）。再建「明天17:50 通知回归2」（reminderTime=[1440,60]），17:50 截到日历提醒横幅「通知回归2 / 明天 17:50-18:05 / 不再提醒 / 稍后提醒」（`155_reminder_banner_5.jpeg`）。**「双提醒」现在能真实弹**（依赖系统日历通知开关）；测试事件 283/284 已删（156）。
 - 构建 build_privacy1.log；HAP signed 486,817 B `5C4803BF…` / unsigned 447,054 B `09814C28…`。
+
+## 全部日程页（2026-12-17 17:55）
+- 新增 `pages/AllEventsPage.ets` + `CalendarStore.loadAllCalendarEvents/deleteAccessibleEvent`：抽屉「全部日程」真跳页；读 [-7天, +120天] 全部可访问日历事件（getAllCalendars 只含本应用可访问日历 → summary 诚实写「来自 Bellnote 可访问的日历」）；按天分组、卡片显示标题/时间/来源；点卡片 ActionSheet 编辑/删除（非本应用事件多「纳入 Bellnote 管理」→ 未做账本 → toast 未适配）；编辑复用编辑页，返回/保存回全部日程；删除弹原版确认并真删。
+- 真机 evidence 157–164：空态→快速记建事件→列表 1 条→ActionSheet→编辑并返回→确认删除→空态→首页。构建 build_alle1.log；HAP unsigned 500,799 B `3F716765…` / signed 540,589 B `D8F59773…`。未做：纳入管理、非本应用事件、全天、长列表滚动、编辑保存路径、像素并排。

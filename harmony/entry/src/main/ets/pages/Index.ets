@@ -13,6 +13,7 @@ import { quickParse } from '../parser/QuickParse';
 import { SettingsPage } from './SettingsPage';
 import { AboutPage } from './AboutPage';
 import { PrivacyPage } from './PrivacyPage';
+import { AllEventsPage } from './AllEventsPage';
 
 // Android 3.22.0 values/colors.xml（默认 Ink 浅色主题）
 const WINDOW_BG = '#F7F7F6';
@@ -62,6 +63,7 @@ struct Index {
   private scroller: Scroller = new Scroller();
   private saving: boolean = false;
   private deleting: boolean = false;
+  private editReturnScreen: string = '';
 
   aboutToAppear(): void {
     this.restoreUi();
@@ -303,6 +305,13 @@ struct Index {
   }
 
   private backHome(): void {
+    if (this.editReturnScreen === 'allEvents') {
+      // 从「全部日程」点进来的编辑页：取消/返回回到全部日程，而不是首页
+      this.editReturnScreen = '';
+      this.screen = 'allEvents';
+      this.stashUi();
+      return;
+    }
     if (this.isWide()) {
       // 宽屏右栏始终是编辑区：返回等于把它重置为空白「新建待办」；左侧列表原样保留
       this.editExistingId = '';
@@ -315,7 +324,12 @@ struct Index {
       this.stashUi();
       return;
     }
-    this.screen = 'home';
+    if (this.editReturnScreen === 'allEvents') {
+      this.editReturnScreen = '';
+      this.screen = 'allEvents';
+    } else {
+      this.screen = 'home';
+    }
     this.stashUi();
   }
 
@@ -377,7 +391,12 @@ struct Index {
     this.editDurationText = '60';
     this.editRepeatIndex = 0;
     this.editStartMillis = defaultEditStart(Date.now());
-    this.screen = 'home';
+    if (this.editReturnScreen === 'allEvents') {
+      this.editReturnScreen = '';
+      this.screen = 'allEvents';
+    } else {
+      this.screen = 'home';
+    }
     this.stashUi();
   }
 
@@ -412,7 +431,12 @@ struct Index {
       this.editDurationText = '60';
       this.editRepeatIndex = 0;
       this.editStartMillis = defaultEditStart(Date.now());
-      this.screen = 'home';
+      if (this.editReturnScreen === 'allEvents') {
+        this.editReturnScreen = '';
+        this.screen = 'allEvents';
+      } else {
+        this.screen = 'home';
+      }
     }
     this.stashUi();
   }
@@ -518,6 +542,12 @@ struct Index {
       this.stashUi();
       return;
     }
+    if (key === 'allEvents') {
+      this.editReturnScreen = '';
+      this.screen = 'allEvents';
+      this.stashUi();
+      return;
+    }
     this.unimplemented(key);
   }
 
@@ -557,6 +587,11 @@ struct Index {
     }
     if (this.screen === 'privacy') {
       this.screen = 'settings';
+      this.stashUi();
+      return true;
+    }
+    if (this.screen === 'allEvents') {
+      this.screen = 'home';
       this.stashUi();
       return true;
     }
@@ -1291,6 +1326,17 @@ struct Index {
           onBack: () => {
             this.screen = 'settings';
             this.stashUi();
+          }
+        })
+      } else if (this.screen === 'allEvents') {
+        AllEventsPage({
+          onBack: () => {
+            this.screen = 'home';
+            this.stashUi();
+          },
+          onEdit: (item: TodoItem) => {
+            this.editReturnScreen = 'allEvents';
+            this.openEditExisting(item);
           }
         })
       } else if (this.isWide()) {

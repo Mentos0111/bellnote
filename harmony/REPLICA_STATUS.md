@@ -217,6 +217,14 @@
 - 小插曲（不算产品问题）：为看通知栏从屏幕顶往下滑，触发了系统的悬浮窗模式；`aa force-stop` 后 `aa start` 恢复全屏，之后正常。不要再从顶部边缘下滑当“通知栏”。
 - 产物：`PrivacyText.ets`、`PrivacyPage.ets`、路由改动、evidence 137–156；构建 `build_privacy1.log` BUILD SUCCESSFUL；unsigned 447,054 B sha256 `09814C28…`、signed 486,817 B sha256 `5C4803BF…`；两个测试事件 283/284 已删，`getEvents count=0`（156 首页干净）。
 
+## 五-G、「全部日程」页（2026-12-17 17:55，新）
+- 蓝本：`AllEventsActivity.kt` + `AllEventsAdapter.kt` + `activity_all_events.xml` + `item_all_event.xml` + `item_day_header.xml` + `TimeFormat.monthDay/dayLabel` + strings `all_events_*`。新增 `pages/AllEventsPage.ets`；`CalendarStore` 新增 `loadAllCalendarEvents(ctx, from, to)`（`getCalendarManager().getAllCalendars()` 逐本 `getEvents(filterByTime(from,to), keys)`；`getAccount().displayName` 作日历名；时间段 `now-7天 … now+120天`；按开始时间排序；任何一次读失败 → ok=false）、`AllEventInfo`、`deleteAccessibleEvent(ctx,id)`（遍历 getAllCalendars 按 id 删）。抽屉「全部日程」由 toast 改为真跳页。
+- 页面：ActionBar ← +「全部日程」；内容 L/R14 top12；summary 13 secondary（加载「正在读取手机日历…」/「共 N 条 · …」/ 失败「读取日历失败，请稍后重试」）；空态「这段时间没有日程」14 secondary 居中；按天分组（标题 `今天/明天/后天/M 月 d 日 周X` 11 secondary 字距 .08、padding L4 T20 B8）；卡片（SURFACE、radius15、1dp stroke、padding14、下距10）：标题 16 bold（空→「（无标题）」）、时间 13 PRIMARY `MM-dd HH:mm · N 分钟` 或 `全天`、来源 12 secondary `Bellnote · <日历名>`（非本应用事件 `<日历名> · <日历名>`）。
+- 交互：点卡片 `ActionSheet.show`：`编辑`（复用 Index 编辑页；`editReturnScreen='allEvents'`，取消/返回/保存后回全部日程并重读）、`删除`（AlertDialog 标题「删除日程」、正文「删除「…」？手机日历里的这条会被删掉。」、取消/删除 → `deleteAccessibleEvent` → toast 已删除/删除失败 → reload）。非本应用事件多一项「纳入 Bellnote 管理」→ 依赖本地账本未移植 → 保留选项、点按 toast「该功能暂未适配」（本轮没造出非本应用事件，未真机看到这一项）。
+- **真机已验**（evidence 157–164，hilog `loadAllCalendarEvents count=… calendars=1`）：抽屉→全部日程 空态「共 0 条 · 来自 Bellnote 可访问的日历」+「这段时间没有日程」（157）；回首页快速记「明天15:00 全部日程自测」→ 保存 → 再进全部日程：「共 1 条 …」/「明天」/卡片「全部日程自测 / 12-18 15:00 · 15 分钟 / Bellnote · Phone」（158）；点卡片 → ActionSheet「编辑 / 删除」（159，自己的事件没有“纳入”）；点编辑 → 进入编辑页（160，宽屏左右分栏）、返回 → 回全部日程（161）；点删除 → 确认弹窗（162）→ 删除 → hilog `deleteAccessibleEvent id=285`、`loadAllCalendarEvents count=0 calendars=1`、页面回空态（163）→ 返回箭头回首页（164）。
+- **平台差异（诚实写）**：Harmony `getAllCalendars()` 只返回本应用可访问的日历（日志 `calendars=1`，日历名显示 `Phone`）；读不到别家账号/订阅日历。所以 summary 改成「来自 Bellnote 可访问的日历」（Android 原文「来自手机所有日历」）；空态/卡片/弹窗文案照原版。**未做/未验**：纳入管理；非本应用事件；全天事件；长列表滚动；从全部日程编辑保存（路径已写、只验了返回）；其他日历删除；像素并排。本轮纯读列表+删除/复用编辑，不属高风险数据审查类（没有账本迁移/同步）。
+- 产物：`AllEventsPage.ets`、`CalendarStore.ets` 新函数、`Index.ets` 路由/返回、evidence 157–164；构建 `build_alle1.log` BUILD SUCCESSFUL；unsigned 500,799 B sha256 `3F716765…`、signed 540,589 B sha256 `D8F59773…`；最终首页干净、日历 `getEvents count=0`。
+
 ## 六、下一步
 1. **需要本人拍板/操作**：提醒走 ① 打开系统「日历」通知，还是 ② 去 AGC 申请「代理提醒」权益。
 2. 下一屏：设置页「保存」真正落 Preferences + 按 Android Prefs.kt 默认值/键位接线所有开关/选择器/只读输入；做到真存、重开仍在、拒绝路径不写。

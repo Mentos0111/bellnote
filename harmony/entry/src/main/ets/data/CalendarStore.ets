@@ -528,3 +528,110 @@ export async function deleteCalendarTodo(ctx: common.UIAbilityContext, id: strin
     return false;
   }
 }
+
+/** 「全部日程」列表的一条事件（对齐 Android CalendarRepository.EventInfo，多了 repeat 便于编辑回填）。 */
+export class AllEventInfo {
+  id: string = '';
+  title: string = '';
+  startMillis: number = 0;
+  endMillis: number = 0;
+  calendarName: string = '';
+  isOwn: boolean = false;
+  allDay: boolean = false;
+  note: string = '';
+}
+
+export class AllEventsLoadResult {
+  ok: boolean = false;
+  items: AllEventInfo[] = [];
+
+  constructor(ok: boolean, items: AllEventInfo[]) {
+    this.ok = ok;
+    this.items = items;
+  }
+}
+
+/**
+ * 「全部日程」：读本应用可访问的全部日历（Harmony CalendarKit 的 getAllCalendars 只含本应用默认/自建日历，
+ * 读不到其它账号/别家日历——平台差异，页面 summary 用诚实措辞，不写“来自手机所有日历”）。
+ * 时间段 [fromMillis, toMillis] 内开始的事件；只读（不改）。任何一次读失败 → ok=false。
+ */
+export async function loadAllCalendarEvents(ctx: common.UIAbilityContext, fromMillis: number,
+  toMillis: number): Promise<AllEventsLoadResult> {
+  try {
+    const mgr = calendarManager.getCalendarManager(ctx);
+    const cals = await mgr.getAllCalendars();
+    const keys: (keyof calendarManager.Event)[] = [
+      'id', 'type', 'title', 'startTime', 'endTime', 'isAllDay', 'description', 'timeZone', 'location',
+      'attendee', 'reminderTime', 'recurrenceRule', 'identifier'
+    ];
+    const out: AllEventInfo[] = [];
+    for (let c = 0; c < cals.length; c++) {
+      const cal = cals[c];
+      let calName = '';
+      try {
+        const acc = cal.getAccount();
+        calName = acc.displayName !== undefined && acc.displayName !== null && acc.displayName.length > 0
+          ? acc.displayName : acc.name;
+      } catch (eAcc) {
+        calName = '';
+      }
+      const filter = calendarManager.EventFilter.filterByTime(fromMillis, toMillis);
+      let evs: calendarManager.Event[] = [];
+      try {
+        evs = await cal.getEvents(filter, keys);
+      } catch (eOne) {
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'loadAllCalendarEvents getEvents error=%{public}s', JSON.stringify(eOne));
+        return new AllEventsLoadResult(false, []);
+      }
+      for (let i = 0; i < evs.length; i++) {
+        const e = evs[i];
+        const eid: number | undefined = e.id;
+        if (eid === undefined || eid === null) {
+          continue;
+        }
+        const it = new AllEventInfo();
+        it.id = eid.toString();
+        it.title = e.title === undefined || e.title === null ? '' : e.title;
+        it.startMillis = e.startTime === undefined || e.startTime === null ? 0 : e.startTime;
+        it.endMillis = e.endTime === undefined || e.endTime === null ? it.startMillis : e.endTime;
+        it.calendarName = calName;
+        it.isOwn = isOwnEvent(e.description);
+        it.allDay = e.isAllDay === true;
+        it.note = stripDescription(e.description);
+        out.push(it);
+      }
+    }
+    out.sort((a: AllEventInfo, b: AllEventInfo) => a.startMillis - b.startMillis);
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'loadAllCalendarEvents count=%{public}d calendars=%{public}d', out.length, cals.length);
+    return new AllEventsLoadResult(true, out);
+  } catch (e) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'loadAllCalendarEvents error=%{public}s', JSON.stringify(e));
+    return new AllEventsLoadResult(false, []);
+  }
+}
+
+/** 「全部日程」里删除任意一个本应用可访问日历的事件（按 id 找日历，不限定默认日历）。 */
+export async function deleteAccessibleEvent(ctx: common.UIAbilityContext, id: string): Promise<boolean> {
+  const numId = parseInt(id, 10);
+  if (isNaN(numId)) {
+    return false;
+  }
+  try {
+    const mgr = calendarManager.getCalendarManager(ctx);
+    const cals = await mgr.getAllCalendars();
+    for (let i = 0; i < cals.length; i++) {
+      try {
+        await cals[i].deleteEvent(numId);
+        hilog.info(LOG_DOMAIN, LOG_TAG, 'deleteAccessibleEvent id=%{public}d', numId);
+        return true;
+      } catch (eOne) {
+        // 不是这本日历的事件，继续下一本
+      }
+    }
+    return false;
+  } catch (e) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'deleteAccessibleEvent error=%{public}s', JSON.stringify(e));
+    return false;
+  }
+}
