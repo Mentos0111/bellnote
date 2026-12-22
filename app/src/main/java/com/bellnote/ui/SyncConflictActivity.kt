@@ -55,18 +55,32 @@ class SyncConflictActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 emptyList()
             }
+            val canResolve = try {
+                val st = engine.status()
+                com.bellnote.sync.SyncAccessRules.canResolveConflict(st.role)
+            } catch (e: Exception) {
+                false
+            }
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                render(conflicts)
+                render(conflicts, canResolve)
             }
         }
     }
 
-    private fun render(conflicts: List<TodoOutcome>) {
+    private fun render(conflicts: List<TodoOutcome>, canResolve: Boolean = true) {
         val list = findViewById<LinearLayout>(R.id.listConflicts)
         list.removeAllViews()
         findViewById<View>(R.id.tvNoConflicts).visibility =
             if (conflicts.isEmpty()) View.VISIBLE else View.GONE
+        if (!canResolve && conflicts.isNotEmpty()) {
+            list.addView(TextView(this).apply {
+                text = "只有域主或管理者能处理冲突。成员看到的冲突会两份都保留、不悄悄丢；请让域主或管理者来选。"
+                setTextColor(colorOf(R.attr.bnTextPrimary))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                setPadding(0, dp(12), 0, dp(8))
+            })
+        }
         val sorted = conflicts.sortedWith(compareBy({ earliestStart(it) }, { it.todoId }))
         for (outcome in sorted) {
             val head = TextView(this).apply {
@@ -85,8 +99,13 @@ class SyncConflictActivity : AppCompatActivity() {
                 card.findViewById<TextView>(R.id.tvVersionLabel).text = label
                 card.findViewById<TextView>(R.id.tvVersionBody).text = describe(version)
                 val choose = card.findViewById<Button>(R.id.btnChooseVersion)
-                choose.text = "选「$label」"
-                choose.setOnClickListener { confirmChoose(outcome, version, label) }
+                if (canResolve) {
+                    choose.text = "选「$label」"
+                    choose.setOnClickListener { confirmChoose(outcome, version, label) }
+                } else {
+                    choose.isEnabled = false
+                    choose.text = "成员不能处理冲突"
+                }
                 list.addView(card)
             }
         }

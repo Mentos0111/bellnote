@@ -18,7 +18,7 @@
             android:id="@+id/tvSyncIntro"
             style="@style/HintText"
             android:layout_marginTop="6dp"
-            android:text="默认关闭。可选两种同步范围：① 仅 Bellnote（默认）：只同步 Bellnote 自己的待办账本（标题、开始时间、时长、备注、重复规则、是否删除）；② 系统日历全部待办：另外同步可写日历里今天起未结束的日程（含其他 App 建的全天、重复、带地点/备注的日程）。不同步本机 eventId、日历账号、设置、AI Key、ntfy 收件设置和日志。" />
+            android:text="默认关闭。新方式：每条事项在编辑页单独勾选是否同步（新建默认不勾，不勾 = 仅本机）；勾上后可选发给全部设备或指定设备。域主、管理者、成员、待分配各有不同权限；空间名 1～20 字，只有域主能改。不同步本机 eventId、日历账号、设置、AI Key、ntfy 收件设置和日志。" />
 
         <!-- 未开启 -->
         <LinearLayout
@@ -29,32 +29,12 @@
 
             <TextView
                 style="@style/SectionLabel"
-                android:text="同步范围（新建时选；加入时跟随对方配对码）" />
-
-            <RadioGroup
-                android:id="@+id/rgScope"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical">
-
-                <RadioButton
-                    android:id="@+id/rbScopeBellnote"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:checked="true"
-                    android:text="仅 Bellnote（默认）" />
-
-                <RadioButton
-                    android:id="@+id/rbScopeCalendar"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="系统日历全部待办" />
-            </RadioGroup>
+                android:text="同步范围（新方式，不用再二选一）" />
 
             <TextView
                 android:id="@+id/tvScopeExplain"
                 style="@style/HintText"
-                android:text="仅 Bellnote：只带 Bellnote 自己记的待办，行为和以前完全一样。\n系统日历全部待办：只扫可写的系统日历里「今天本地零点起还没结束」的日程（含全天、跨天、重复系列整条、地点、备注、原始重复规则；不含只读的节假日/生日订阅，也不含多年以前已结束的历史）。含参会人的账号日程只作只读单向复制：另一台只收到独立本机日历「同步日程」里的只读副本，参会人和组织者不外传、不发邀请，也绝不回写原账号；无参会人的日程才可双向，并发改动两份都留、到冲突页选。会加密上传更多日程（联网同步包上限 64KB，太大时请用离线同步包）。启用后不能直接改范围：要先停用，再重新新建/加入。" />
+                android:text="Bellnote 自己记的待办和系统日历事项都按同一条规则：每条事项在编辑页单独勾选是否同步，默认不勾；不勾只留本机。旧空间的范围在迁移时保留（旧配对码仍可用）。" />
 
             <TextView
                 style="@style/FormLabel"
@@ -105,6 +85,63 @@
             <TextView
                 android:id="@+id/tvSyncState"
                 style="@style/HintText" />
+
+            <TextView
+                android:id="@+id/tvSpaceName"
+                style="@style/HintText"
+                android:layout_marginTop="6dp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnRenameSpace"
+                    style="@style/BtnTonal"
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
+                    android:text="改空间名" />
+
+                <Button
+                    android:id="@+id/btnRenameDevice"
+                    style="@style/BtnTonal"
+                    android:layout_width="0dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:text="改本机名" />
+            </LinearLayout>
+
+            <TextView
+                style="@style/SectionLabel"
+                android:layout_marginTop="12dp"
+                android:text="设备列表（点设备可管理；只有域主能操作）" />
+
+            <LinearLayout
+                android:id="@+id/llDevices"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+
+            <Button
+                android:id="@+id/btnRotateLeft"
+                style="@style/BtnDanger"
+                android:layout_marginTop="8dp"
+                android:text="有设备退出：立即换锁（重新配对）"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/btnRejoinNewCode"
+                style="@style/BtnTonal"
+                android:layout_marginTop="8dp"
+                android:text="用域主的新配对码重新加入（保留本机数据）" />
+
+            <Button
+                android:id="@+id/btnExitSpace"
+                style="@style/BtnDanger"
+                android:layout_marginTop="8dp"
+                android:text="退出这个空间" />
 
             <TextView
                 android:id="@+id/tvLastSync"

@@ -176,6 +176,10 @@ class SyncEngine(context: Context) {
             ensureMigratedLocked()
             val space = SyncPrefs.space(app)
             val doc = SyncPrefs.spaceDoc(app)
+            // 待分配不能生成配对码；已分配到角色的任何设备都可以邀请。
+            if (space != null && doc != null && !SyncAccessRules.canInvite(doc.roleOf(SyncPrefs.deviceId(app)))) {
+                return@withLock null
+            }
             if (space == null) null else {
                 val full = space.copy(
                     spaceName = doc?.name ?: space.spaceName ?: SyncSpaceName.DEFAULT_OLD_SPACE,

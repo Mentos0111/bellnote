@@ -184,6 +184,45 @@
                 android:textSize="15sp" />
         </LinearLayout>
 
+        <!-- 每条事项的同步勾选：新建默认不勾；同步关闭/停用时显示但置灰 -->
+        <LinearLayout
+            android:id="@+id/cardSync"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <CheckBox
+                android:id="@+id/cbSync"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="同步到其他设备"
+                android:textColor="?attr/bnTextPrimary"
+                android:textSize="15sp" />
+
+            <TextView
+                android:id="@+id/tvSyncTargets"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:background="?attr/selectableItemBackground"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp"
+                android:textColor="?attr/bnPrimary"
+                android:textSize="14sp"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/tvSyncHint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:textColor="?attr/bnTextSecondary"
+                android:textSize="12sp" />
+        </LinearLayout>
+
         <Button
             android:id="@+id/btnSave"
             style="@style/BtnPrimary"

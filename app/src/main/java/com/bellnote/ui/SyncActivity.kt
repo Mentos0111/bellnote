@@ -18,11 +18,15 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.bellnote.R
+import com.bellnote.sync.PairCode
+import com.bellnote.sync.SyncAccessRules
 import com.bellnote.sync.SyncEngine
 import com.bellnote.sync.SyncFormatException
 import com.bellnote.sync.SyncLimits
 import com.bellnote.sync.SyncOps
+import com.bellnote.sync.SyncRole
 import com.bellnote.sync.SyncScope
+import com.bellnote.sync.SyncSpaceName
 import com.bellnote.util.NtfyEndpoint
 import com.bellnote.util.ThemeManager
 import com.bellnote.util.enableHomeUp
@@ -82,6 +86,263 @@ class SyncActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.btnDisableSync).setOnClickListener { confirmDisable() }
         findViewById<Button>(R.id.btnSyncNow).setOnClickListener { startNetSync() }
+        findViewById<Button>(R.id.btnRenameSpace).setOnClickListener { promptRenameSpace() }
+        findViewById<Button>(R.id.btnRenameDevice).setOnClickListener { promptRenameDevice() }
+        findViewById<Button>(R.id.btnRejoinNewCode).setOnClickListener { promptRejoin() }
+        findViewById<Button>(R.id.btnExitSpace).setOnClickListener { confirmExit() }
+        findViewById<Button>(R.id.btnRotateLeft).setOnClickListener { confirmRotateLeft() }
+    }
+
+    // ---------------- 空间名 / 设备列表 / 角色 / 真吊销 ----------------
+
+    private fun runOp(label: String, after: (() -> Unit)? = null, op: () -> Unit) {
+        if (busy) return
+        busy = true
+        SyncOps.run {
+            try {
+                op()
+                runOnUiThread {
+                    busy = false
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    reloadOnBackground(after)
+                }
+            } catch (e: SyncFormatException) {
+                runOnUiThread {
+                    busy = false
+                    if (!isFinishing && !isDestroyed) toast("$label：" + SyncEngine.userMessage(e.code))
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    busy = false
+                    if (!isFinishing && !isDestroyed) toast("$label：" + e.javaClass.simpleName)
+                }
+            }
+        }
+    }
+
+    private fun promptText(title: String, hint: String, initial: String, limit: Int, onOk: (String) -> Unit) {
+        val input = EditText(this).apply {
+            setText(initial)
+            this.hint = hint
+            inputType = InputType.TYPE_CLASS_TEXT
+            isSingleLine = true
+            setSelection(text.length)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(input)
+            .setPositiveButton("确定") { _, _ -> onOk(input.text.toString()) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun promptRenameSpace() {
+        val st = status ?: return
+        if (!SyncAccessRules.canRenameSpace(st.role)) {
+            toast("只有域主能改空间名")
+            return
+        }
+        promptText("改空间名（1～${SyncSpaceName.MAX_LENGTH} 字）", "空间名", st.spaceName, SyncSpaceName.MAX_LENGTH) { raw ->
+            val valid = SyncSpaceName.valid(raw)
+            if (valid == null) {
+                toast("空间名要 1～${SyncSpaceName.MAX_LENGTH} 个字，不能为空或含控制字符")
+            } else {
+                runOp("改名失败") { engine.renameSpace(valid) }
+            }
+        }
+    }
+
+    private fun promptRenameDevice() {
+        val st = status ?: return
+        promptText("改本机设备名（1～24 字）", "设备名", st.myDeviceName, 24) { raw ->
+            if (com.bellnote.sync.SyncDeviceName.valid(raw) == null) {
+                toast("设备名要 1～24 个字，不能为空或含控制字符")
+            } else {
+                runOp("改名失败") { engine.renameDevice(raw) }
+            }
+        }
+    }
+
+    private fun promptRejoin() {
+        val input = EditText(this).apply {
+            hint = "粘贴域主换锁后给的新配对码"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            minLines = 3
+        }
+        AlertDialog.Builder(this)
+            .setTitle("用新配对码重新加入（本机数据保留）")
+            .setMessage("域主移出设备 / 换锁后，其余设备要用新配对码重新加入才能继续同步；本机待办、勾选设置全部保留。旧码已经作废。")
+            .setView(input)
+            .setPositiveButton("重新加入") { _, _ ->
+                runOp("重新加入失败") { engine.rejoinSpace(input.text.toString()) }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun confirmExit() {
+        val st = status ?: return
+        if (!SyncAccessRules.canExit(st.role)) {
+            val msg = if (st.devices.size <= 1) {
+                "域主必须先转让域主才能退出；这个空间只剩你这一台设备，可以改点「停用同步」。"
+            } else {
+                "域主必须先转让域主才能退出。请先在设备列表里把域主转让给别的设备，再退出（退出后你会变成管理者）。"
+            }
+            AlertDialog.Builder(this).setTitle("域主不能直接退出").setMessage(msg)
+                .setPositiveButton("知道了", null).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("退出这个空间？")
+            .setMessage(
+                "退出后：本机立即停用同步并保留所有本机待办/日历（勾选会清空）；会把「我已退出」公告发给域主，" +
+                    "域主需要换锁、其余设备用新配对码重新加入；旧码作废。想回来只能由域主用新配对码重新邀请。"
+            )
+            .setPositiveButton("退出") { _, _ ->
+                if (busy) return@setPositiveButton
+                busy = true
+                SyncOps.run {
+                    var notified = false
+                    var err: String? = null
+                    try {
+                        notified = engine.exitSpace()
+                    } catch (e: SyncFormatException) {
+                        err = e.code
+                    } catch (e: Exception) {
+                        err = e.javaClass.simpleName
+                    }
+                    runOnUiThread {
+                        busy = false
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        status = null
+                        pairCode = null
+                        render()
+                        when {
+                            err != null -> toast("退出失败：" + SyncEngine.userMessage(err))
+                            notified -> toast("已退出并停用本机同步；已通知域主换锁。本机数据保留")
+                            else -> toast("已退出并停用本机同步，本机数据保留；但退出公告没发出去，请当面让域主换锁")
+                        }
+                        reloadOnBackground()
+                    }
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun confirmRotateLeft() {
+        val st = status ?: return
+        if (st.leftDevices.isEmpty()) return
+        AlertDialog.Builder(this)
+            .setTitle("立即换锁（重新配对）？")
+            .setMessage(
+                "会立刻换新钥匙、新中转主题、新配对码，并移除已退出的设备。旧配对码和旧钥匙随即失效；" +
+                    "其余设备必须用新配对码重新加入（本机数据保留）才能继续同步。空间名、设备名单、各自本机数据都保留。"
+            )
+            .setPositiveButton("换锁") { _, _ ->
+                runOp("换锁失败", { showRotatedDialog() }) { engine.rotateForLeftDevices() }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun showRotatedDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("已换锁：旧配对码作废")
+            .setMessage(
+                "新的配对码已经显示在本页。请把新配对码当面给其余还在的设备，让它们在「跨设备同步 → 用域主的新配对码重新加入（保留本机数据）」里粘贴；" +
+                    "本机数据、空间名、设备名单保留；旧设备解不开新内容。"
+            )
+            .setPositiveButton("复制新配对码") { _, _ -> copyCode() }
+            .setNegativeButton("知道了", null)
+            .show()
+    }
+
+    private fun showDeviceActions(deviceId: String, label: String, role: SyncRole) {
+        val st = status ?: return
+        if (!SyncAccessRules.canManageDevices(st.role)) {
+            toast("只有域主能管理设备")
+            return
+        }
+        val actions = ArrayList<Pair<String, () -> Unit>>()
+        if (role != SyncRole.MEMBER) actions.add("设为成员" to { runOp("操作失败") { engine.assignRole(deviceId, SyncRole.MEMBER) } })
+        if (role != SyncRole.ADMIN) actions.add("设为管理者" to { runOp("操作失败") { engine.assignRole(deviceId, SyncRole.ADMIN) } })
+        actions.add("转让域主（原域主变管理者）" to { confirmTransfer(deviceId, label) })
+        actions.add("移出设备并换锁（旧码作废）" to { confirmRemove(deviceId, label) })
+        AlertDialog.Builder(this)
+            .setTitle("管理设备：$label（${role.label}）")
+            .setItems(actions.map { it.first }.toTypedArray()) { _, which -> actions[which].second() }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun confirmTransfer(deviceId: String, label: String) {
+        AlertDialog.Builder(this)
+            .setTitle("把域主转让给「$label」？")
+            .setMessage("转让后对方成为域主，你变成管理者。域主管理空间名、设备、角色和转让；这个操作会同步到所有设备。")
+            .setPositiveButton("转让") { _, _ -> runOp("转让失败") { engine.transferOwner(deviceId) } }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun confirmRemove(deviceId: String, label: String) {
+        AlertDialog.Builder(this)
+            .setTitle("移出设备「$label」并换锁？")
+            .setMessage(
+                "移出后立刻换新钥匙 + 新中转主题 + 新配对码（旧码作废）。空间名、设备名单、各自本机数据保留；" +
+                    "其余设备都要用新配对码重新加入才能继续同步。被移出的设备解不开新内容，它以前建的事项留在空间由域主接管，" +
+                    "它本机那份保留不远程删除。安全边界：这防误操作和普通成员乱改，不防故意改客户端作弊。"
+            )
+            .setPositiveButton("移出并换锁") { _, _ ->
+                runOp("移出失败", { showRotatedDialog() }) { engine.removeDevice(deviceId) }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun renderDevices(st: SyncEngine.Status) {
+        val box = findViewById<LinearLayout>(R.id.llDevices)
+        box.removeAllViews()
+        val devices = st.devices.sortedWith(
+            compareBy<com.bellnote.sync.SpaceDevice> { it.role != SyncRole.OWNER }
+                .thenBy { it.role == SyncRole.PENDING }
+                .thenBy { it.deviceId }
+        )
+        val dupNames = devices.groupingBy { it.name }.eachCount()
+        for (d in devices) {
+            val isSelf = d.deviceId == st.myDeviceId
+            val left = d.deviceId in st.leftDevices
+            val name = d.name.ifBlank { "未命名设备" }
+            val shortId = "（${d.deviceId.take(4)}）"
+            val title = buildString {
+                append(name)
+                if ((dupNames[d.name] ?: 0) > 1) append(shortId)
+                if (isSelf) append(" · 本机")
+                append(" · ").append(if (left) "已退出" else d.role.label)
+            }
+            val last = if (d.lastSyncAt > 0) "最近同步 ${formatTime(d.lastSyncAt)}" else "还没同步过"
+            val row = TextView(this).apply {
+                text = "$title\n$last"
+                textSize = 14f
+                if (left) setTextColor(android.graphics.Color.parseColor("#C62828"))
+                setPadding(0, dp(10), 0, dp(10))
+                setOnClickListener {
+                    if (isSelf) {
+                        toast("这是本机；可用「改本机名」改名，转让/移出请对别的设备操作")
+                    } else if (left) {
+                        if (st.role == SyncRole.OWNER) toast("这台设备已退出：点上面的「立即换锁」把它移出并换锁")
+                        else toast("这台设备已退出")
+                    } else {
+                        showDeviceActions(d.deviceId, name, d.role)
+                    }
+                }
+            }
+            box.addView(row)
+        }
+        if (devices.isEmpty()) {
+            box.addView(TextView(this).apply { text = "还没有设备"; textSize = 13f })
+        }
     }
 
     override fun onResume() {
@@ -129,16 +390,14 @@ class SyncActivity : AppCompatActivity() {
         findViewById<View>(R.id.groupDisabled).visibility = if (st.enabled) View.GONE else View.VISIBLE
         findViewById<View>(R.id.groupEnabled).visibility = if (st.enabled) View.VISIBLE else View.GONE
         if (!st.enabled) return
-        findViewById<TextView>(R.id.tvSyncScope).text = when (st.scope) {
-            SyncScope.ALL_CALENDAR ->
-                "同步范围：系统日历全部待办\n" +
-                    "扫可写日历里「今天本地零点起还没结束」的日程（含全天、跨天、重复系列整条、地点、备注、原始重复规则）；" +
-                    "不含只读节假日/生日订阅和多年以前已结束的历史。含参会人的账号日程只读单向：只收进本机独立日历「同步日程」的副本，" +
-                    "不传参会人/组织者、不发邀请、绝不回写原账号；无参会人的才双向、并发冲突两份都留到冲突页选。\n" +
-                    "改范围须先停用，再重新新建/加入。"
-            SyncScope.BELLNOTE ->
-                "同步范围：仅 Bellnote（只同步 Bellnote 自己的待办账本，行为同以前）。\n" +
-                    "要改成「系统日历全部待办」须先停用，再重新新建/加入。"
+        findViewById<TextView>(R.id.tvSyncScope).text = buildString {
+            append("同步规则：每条事项在编辑页单独勾选是否同步（新建默认不勾；不勾 = 仅本机，不进入任何同步包）。")
+            append("勾上后可选发给全部设备或指定设备；创建者的设备永远保留原件。")
+            if (st.scope == SyncScope.ALL_CALENDAR) {
+                append("\n这个空间还包含系统日历事项（同样默认不勾，勾了才同步；含参会人的只读单向，不回写原账号）。")
+            } else {
+                append("\n这个空间是旧范围「仅 Bellnote 账本」迁过来的，旧配对码仍可用；系统日历事项不在这个空间里。")
+            }
         }
         findViewById<TextView>(R.id.tvSyncState).text = buildString {
             append("联网同步已开启 · 端到端加密，经 ntfy 专用主题中转")
@@ -146,6 +405,21 @@ class SyncActivity : AppCompatActivity() {
             append("\n服务器：").append(st.server)
             append("\n同步版本：").append(st.versionCount).append(" 个")
         }
+        findViewById<TextView>(R.id.tvSpaceName).text = buildString {
+            append("空间名：").append(st.spaceName.ifBlank { "未命名空间" })
+            append("\n我的角色：").append(st.role.label)
+                .append(" · 设备：").append(st.myDeviceName.ifBlank { "未命名设备" })
+                .append("（").append(st.myDeviceId.take(6)).append("…）")
+            append("\n换锁代数：").append(st.epoch)
+            if (st.legacyClaim) append("（老空间迁移中：设备号最小的老设备当域主）")
+        }
+        val ownerOnly = SyncAccessRules.canRenameSpace(st.role)
+        findViewById<Button>(R.id.btnRenameSpace).visibility = if (ownerOnly) View.VISIBLE else View.GONE
+        findViewById<Button>(R.id.btnRotateLeft).visibility =
+            if (ownerOnly && st.leftDevices.isNotEmpty()) View.VISIBLE else View.GONE
+        val exitBtn = findViewById<Button>(R.id.btnExitSpace)
+        exitBtn.text = if (st.role == SyncRole.OWNER) "退出这个空间（域主须先转让）" else "退出这个空间"
+        renderDevices(st)
         val last = findViewById<TextView>(R.id.tvLastSync)
         last.text = if (st.lastResult.isBlank()) {
             "上次操作：还没有"
@@ -179,8 +453,13 @@ class SyncActivity : AppCompatActivity() {
         val conflictButton = findViewById<Button>(R.id.btnConflicts)
         conflictButton.isEnabled = st.conflictCount > 0
         conflictButton.alpha = if (st.conflictCount > 0) 1f else 0.45f
-        findViewById<TextView>(R.id.tvPairCode).text =
-            pairCode ?: "（配对码读取失败，请停用后新建同步空间）"
+        findViewById<TextView>(R.id.tvPairCode).text = pairCode
+            ?: if (st.role == SyncRole.PENDING) "待分配：等域主分配角色后才能生成配对码" else "（配对码读取失败，请停用后新建同步空间）"
+        val inviteOk = SyncAccessRules.canInvite(st.role) && pairCode != null
+        findViewById<Button>(R.id.btnCopyCode).isEnabled = inviteOk
+        findViewById<Button>(R.id.btnShareCode).isEnabled = inviteOk
+        findViewById<Button>(R.id.btnCopyCode).alpha = if (inviteOk) 1f else 0.45f
+        findViewById<Button>(R.id.btnShareCode).alpha = if (inviteOk) 1f else 0.45f
 
         val warnings = ArrayList<String>()
         if (st.skippedBootstrap > 0) {
@@ -218,6 +497,19 @@ class SyncActivity : AppCompatActivity() {
                 "同步版本快接近上限（${st.versionCount} / ${SyncLimits.MAX_VERSIONS}）：" +
                     "建议停用同步后新建同步空间来清掉旧版本历史（本机待办不会丢）。"
             )
+        }
+        if (st.role == SyncRole.PENDING) {
+            warnings.add("已加入空间，等域主分配角色：现在什么都看不到，也不能新建 / 修改 / 删除 / 改勾选 / 生成配对码。域主把你设为成员或管理者后才会开始收到「全部设备」的历史事项。")
+        }
+        if (st.leftDevices.isNotEmpty()) {
+            if (st.role == SyncRole.OWNER) {
+                warnings.add("有设备已退出（${st.leftDevices.size} 台）：点「立即换锁」按新配对码重新配对；旧码随即作废。")
+            } else {
+                warnings.add("有设备已退出。若域主已换锁，请点「用域主的新配对码重新加入（保留本机数据）」；在那之前可能打不开新内容。")
+            }
+        }
+        if (st.role != SyncRole.PENDING && st.epoch > 0 && st.lastNetError == "bad-key-or-tampered") {
+            warnings.add("打不开最新同步内容：可能域主已换锁 —— 请用域主当面给的新配对码重新加入（本机数据保留）。")
         }
         val warning = findViewById<TextView>(R.id.tvSyncWarning)
         warning.visibility = if (warnings.isEmpty()) View.GONE else View.VISIBLE
@@ -268,29 +560,32 @@ class SyncActivity : AppCompatActivity() {
                 .setMessage(check.reason ?: "请检查服务器地址").setPositiveButton("知道了", null).show()
             return
         }
-        val scope = if (findViewById<RadioButton>(R.id.rbScopeCalendar).isChecked) {
-            SyncScope.ALL_CALENDAR
-        } else {
-            SyncScope.BELLNOTE
-        }
-        busy = true
-        SyncOps.run {
-            try {
-                engine.createSpace(check.normalized, scope)
-                runOnUiThread {
-                    busy = false
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    reloadOnBackground { showCreatedDialog() }
-                }
-            } catch (e: SyncFormatException) {
-                runOnUiThread {
-                    busy = false
-                    if (!isFinishing && !isDestroyed) toast("新建失败：" + SyncEngine.userMessage(e.code))
-                }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    busy = false
-                    if (!isFinishing && !isDestroyed) toast("新建失败：" + e.javaClass.simpleName)
+        promptText("给同步空间起个名字（1～${SyncSpaceName.MAX_LENGTH} 字）", "空间名", "我的空间", SyncSpaceName.MAX_LENGTH) { raw ->
+            val valid = SyncSpaceName.valid(raw)
+            if (valid == null) {
+                toast("空间名要 1～${SyncSpaceName.MAX_LENGTH} 个字，不能为空或含控制字符")
+                return@promptText
+            }
+            busy = true
+            SyncOps.run {
+                try {
+                    // 新方式不再让用户二选一：Bellnote 待办和系统日历事项统一按每条勾选（默认不勾）。
+                    engine.createSpace(check.normalized, SyncScope.ALL_CALENDAR, valid)
+                    runOnUiThread {
+                        busy = false
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        reloadOnBackground { showCreatedDialog() }
+                    }
+                } catch (e: SyncFormatException) {
+                    runOnUiThread {
+                        busy = false
+                        if (!isFinishing && !isDestroyed) toast("新建失败：" + SyncEngine.userMessage(e.code))
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        busy = false
+                        if (!isFinishing && !isDestroyed) toast("新建失败：" + e.javaClass.simpleName)
+                    }
                 }
             }
         }
@@ -300,12 +595,13 @@ class SyncActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("已新建同步空间")
             .setMessage(
-                "同步范围：${status?.scope?.label ?: SyncScope.BELLNOTE.label}（配对码里带着范围，加入的设备会跟着用；要改范围须先停用再新建/加入）。\n\n" +
-                    "配对码已经生成在本页——它就是钥匙，只当面给信任的设备，不要发群里。\n\n" +
-                    "下一步：另一台设备粘贴配对码「加入同步空间」。两台都开着 App 时会经 ntfy 自动加密同步，" +
-                    "也可以点「立即同步」。没网时仍可点「导出同步包」，用系统文件管理器或分享面板传给另一台，" +
-                    "对方加入后再导入这个包。\n\n" +
-                    "选了「系统日历全部待办」的话：本机可写日历里今天起未结束的日程会开始纳入；如果还没给日历权限，先回首页授权。"
+                "空间名：${status?.spaceName ?: "我的空间"}。你是域主；之后只有域主能改空间名（1～20 字）。\n\n" +
+                    "新规则：每条事项要在编辑页勾选「同步到其他设备」才会同步（新建默认不勾，不勾 = 仅本机）。" +
+                    "勾上后可选发给全部设备或指定设备；创建者设备永远保留原件。\n\n" +
+                    "配对码已经生成在本页，带上了空间名——它就是钥匙，只当面给信任的设备，不要发群里。\n\n" +
+                    "下一步：另一台设备粘贴配对码「加入同步空间」，加入后先是「待分配」，你在设备列表里把它设为成员或管理者，" +
+                    "它才开始收到「全部设备」的历史事项。两台都开着 App 时会经 ntfy 自动加密同步，也可以点「立即同步」。" +
+                    "没网时仍可点「导出同步包」，对方加入后再导入这个包。"
             )
             .setPositiveButton("复制配对码") { _, _ -> copyCode() }
             .setNegativeButton("知道了", null)
@@ -320,11 +616,10 @@ class SyncActivity : AppCompatActivity() {
             minLines = 3
         }
         val hint = TextView(this).apply {
-            text = "加入会开启同一个同步空间。同步范围自动跟随对方的配对码：旧码 = 仅 Bellnote；带范围的码会显示在同步页顶部，" +
-                "加入后不能直接改（要换先停用再重新加入）。\n\n" +
-                "加入不会动你现有的系统日历原件；之后打开 App / 保存后会自动经 ntfy 加密同步，也可点「立即同步」；" +
-                "没网时导入对方导出的同步包也能传。本机已有的「同标题 + 同开始时间」同类型记录会按同一件事合并。" +
-                "若对方范围含系统日历：收到的是独立本机日历「同步日程」里的副本（含参会人的只读单向、不回写原账号、不发邀请）。\n\n" +
+            text = "加入会开启同一个同步空间。配对码里带着空间名（旧码显示「未命名空间」），点加入后会先显示空间名让你确认。\n\n" +
+                "新加入先「待分配」：什么都看不到，等域主在设备列表里分配为成员或管理者后，才开始收到「全部设备」的历史事项；" +
+                "每条事项默认不勾，旧码加入按老设备先当成员。加入不会动你现有的系统日历原件；" +
+                "收到的是独立本机日历「同步日程」里的副本（含参会人的只读单向、不回写原账号、不发邀请）。\n\n" +
                 "配对码就是钥匙：只当面给信任的设备，不要发群里。"
             textSize = 12f
             setPadding(0, 0, 0, dp(8))
@@ -345,28 +640,47 @@ class SyncActivity : AppCompatActivity() {
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             if (busy) return@setOnClickListener
             val raw = input.text.toString()
-            busy = true
-            SyncOps.run {
-                try {
-                    engine.joinSpace(raw)
-                    runOnUiThread {
-                        busy = false
-                        if (isFinishing || isDestroyed) return@runOnUiThread
-                        dialog.dismiss()
-                        reloadOnBackground { toast("已加入同步空间。打开 App / 保存后会自动联网同步，也可点「立即同步」或导入离线包") }
-                    }
-                } catch (e: SyncFormatException) {
-                    runOnUiThread {
-                        busy = false
-                        if (!isFinishing && !isDestroyed) toast("加入失败：" + SyncEngine.userMessage(e.code))
-                    }
-                } catch (e: Exception) {
-                    runOnUiThread {
-                        busy = false
-                        if (!isFinishing && !isDestroyed) toast("加入失败：" + e.javaClass.simpleName)
+            // 加入前先解出空间名给用户看（新码带名字；旧码显示「未命名空间」），确认后才真正加入。
+            val preview = try {
+                PairCode.decode(raw)
+            } catch (e: SyncFormatException) {
+                toast("配对码不对：" + SyncEngine.userMessage(e.code))
+                return@setOnClickListener
+            }
+            val shownName = preview.spaceName ?: SyncSpaceName.UNNAMED_LEGACY_JOIN
+            AlertDialog.Builder(this)
+                .setTitle("加入「$shownName」？")
+                .setMessage(
+                    "空间名：$shownName\n" +
+                        (if (preview.spaceName == null) "这是旧配对码：加入后先按老设备处理（先当成员，等域主分配 / 确认）。\n" else "这是新配对码；加入后先是「待分配」，等域主在设备列表里把你设为成员或管理者。\n") +
+                        "加入后本机已有事项默认都不勾（从零开始勾）；加入不会动你现有的系统日历原件。配对码就是钥匙，只当面给信任的设备。"
+                )
+                .setPositiveButton("加入") { _, _ ->
+                    busy = true
+                    SyncOps.run {
+                        try {
+                            engine.joinSpace(raw)
+                            runOnUiThread {
+                                busy = false
+                                if (isFinishing || isDestroyed) return@runOnUiThread
+                                dialog.dismiss()
+                                reloadOnBackground { toast("已加入「$shownName」。打开 App / 保存后会自动联网同步，也可点「立即同步」或导入离线包") }
+                            }
+                        } catch (e: SyncFormatException) {
+                            runOnUiThread {
+                                busy = false
+                                if (!isFinishing && !isDestroyed) toast("加入失败：" + SyncEngine.userMessage(e.code))
+                            }
+                        } catch (e: Exception) {
+                            runOnUiThread {
+                                busy = false
+                                if (!isFinishing && !isDestroyed) toast("加入失败：" + e.javaClass.simpleName)
+                            }
+                        }
                     }
                 }
-            }
+                .setNegativeButton("取消", null)
+                .show()
         }
     }
 
@@ -547,8 +861,9 @@ class SyncActivity : AppCompatActivity() {
             .setTitle("停用跨设备同步？")
             .setMessage(
                 "本机待办和日历不会动；之前收进「同步日程」日历的副本会留下，成为本机普通日程。\n" +
-                    "会清掉这台手机上的同步配置、钥匙、同步版本、日历映射和冲突暂存；以后要同步得新建同步空间或重新加入。" +
-                    "要换同步范围也是先停用，再重新新建/加入。"
+                    "所有事项的同步勾选都会清空为「不勾」，本机事项全保留；以后重新加入空间从零开始勾。\n" +
+                    "会清掉这台手机上的同步配置、钥匙、同步版本、日历映射和冲突暂存。停用不算退出：设备仍在原空间名单里，域主以后可以移出。" +
+                    "要换空间/要离开空间请用「退出这个空间」。"
             )
             .setPositiveButton("停用") { _, _ ->
                 if (busy) return@setPositiveButton

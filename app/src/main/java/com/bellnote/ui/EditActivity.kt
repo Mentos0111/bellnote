@@ -10,6 +10,7 @@ import android.view.MenuItem
 import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.Spinner
 import android.widget.TextView
@@ -32,6 +33,12 @@ import com.bellnote.data.TodoItem
 import com.bellnote.data.TodoSpec
 import com.bellnote.data.TodoStore
 import com.bellnote.data.Prefs
+import com.bellnote.sync.EventSyncPolicy
+import com.bellnote.sync.SyncEngine
+import com.bellnote.sync.SyncOps
+import com.bellnote.sync.SyncPrefs
+import com.bellnote.sync.SyncRole
+import com.bellnote.sync.SyncSpaceName
 import com.bellnote.util.Permissions
 import com.bellnote.util.enableHomeUp
 import com.bellnote.util.handleHomeUp
@@ -53,6 +60,18 @@ class EditActivity : AppCompatActivity() {
     private lateinit var tvWhen: TextView
     private lateinit var btnDelete: Button
     private lateinit var tvAiRetry: TextView
+
+    // ---- 每条事项的同步勾选（默认不勾；同步关/停用置灰；成员对别人的事项只读并锁定已勾选）----
+    private lateinit var cbSync: CheckBox
+    private lateinit var tvSyncTargets: TextView
+    private lateinit var tvSyncHint: TextView
+    private val syncEngine by lazy { SyncEngine(this) }
+    private var syncFeatureOn = false
+    private var syncRole: SyncRole = SyncRole.PENDING
+    private var syncInfo: SyncEngine.EventPolicyInfo? = null
+    private var syncPolicy: EventSyncPolicy = EventSyncPolicy.LOCAL_ONLY
+    private var syncStateLoaded = false
+    private var editorLocked = false
 
     private val requestCalendar = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -117,6 +136,237 @@ class EditActivity : AppCompatActivity() {
         tvAiRetry.visibility =
             if (Prefs.aiAllowed(this) && Prefs.aiTextEnabled(this)) View.VISIBLE else View.GONE
         tvAiRetry.setOnClickListener { runAiRecognize() }
+
+        cbSync = findViewById(R.id.cbSync)
+        tvSyncTargets = findViewById(R.id.tvSyncTargets)
+        tvSyncHint = findViewById(R.id.tvSyncHint)
+        setupSyncCard()
+        loadSyncState()
+    }
+
+    // ---------------- 每条事项的同步勾选 / 发给谁 ----------------
+
+    private fun setupSyncCard() {
+        cbSync.setOnCheckedChangeListener { _, checked ->
+            if (!syncStateLoaded) return@setOnCheckedChangeListener
+            if (!syncFeatureOn || editorLocked) return@setOnCheckedChangeListener
+            val next = if (checked) {
+                EventSyncPolicy(enabled = true, targets = syncPolicy.targets)
+            } else {
+                EventSyncPolicy.LOCAL_ONLY
+            }
+            applyPolicyChoice(next)
+        }
+        tvSyncTargets.setOnClickListener {
+            if (!syncFeatureOn || editorLocked || !syncPolicy.enabled) {
+                toast("先勾选「同步到其他设备」，再选发给谁")
+                return@setOnClickListener
+            }
+            chooseTargets()
+        }
+    }
+
+    /** 从后台读同步状态（是否开启、我的角色、这条事项的勾选/名单/创建者）。 */
+    private fun loadSyncState() {
+        val id = eventId
+        SyncOps.run {
+            val on = SyncPrefs.isEnabled(this@EditActivity)
+            var role = SyncRole.PENDING
+            var info: SyncEngine.EventPolicyInfo? = null
+            if (on) {
+                try {
+                    syncEngine.ensureMigrated()
+                    val st = syncEngine.status()
+                    role = st.role
+                    if (id > 0) {
+                        val todoId = syncEngine.eventSyncId(id)
+                        if (todoId != null) info = syncEngine.eventPolicyInfo(todoId)
+                    }
+                } catch (e: Exception) {
+                }
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                syncFeatureOn = on
+                syncRole = role
+                syncInfo = info
+                syncStateLoaded = true
+                if (info != null) {
+                    syncPolicy = EventSyncPolicy(enabled = info.enabled, targets = info.targets)
+                } else if (id <= 0) {
+                    syncPolicy = EventSyncPolicy.LOCAL_ONLY // 新建默认不勾
+                }
+                applySyncState()
+            }
+        }
+    }
+
+    private fun applySyncState() {
+        // 同步关闭：勾选框显示但置灰，不能改
+        if (!syncFeatureOn) {
+            cbSync.isChecked = false
+            cbSync.isEnabled = false
+            tvSyncTargets.visibility = View.GONE
+            tvSyncHint.text = "同步未开启（默认关闭）：勾选框不可用。可在「跨设备同步」里新建或加入空间。"
+            return
+        }
+        if (syncRole == SyncRole.PENDING) {
+            cbSync.isChecked = false
+            cbSync.isEnabled = false
+            tvSyncTargets.visibility = View.GONE
+            tvSyncHint.text = "已加入空间，等域主分配角色后才能查看和编辑事项。"
+            lockEditor()
+            return
+        }
+        val info = syncInfo
+        if (eventId > 0 && info == null) {
+            // 老空间（旧范围「仅 Bellnote」）里的系统日历事项：这个空间不包含它，勾选框显示但置灰。
+            cbSync.isChecked = false
+            cbSync.isEnabled = false
+            tvSyncTargets.visibility = View.GONE
+            tvSyncHint.text = "这个老空间的范围不含系统日历事项，不能勾选；要同步它请先停用，再新建空间（新空间两类都支持逐条勾选）。"
+            return
+        }
+        if (eventId > 0 && info != null) {
+            // 成员看别人创建的事项：只读，勾选框锁定「已勾选」
+            if (info.role == SyncRole.MEMBER && !info.isCreator) {
+                cbSync.isChecked = info.enabled
+                cbSync.isEnabled = false
+                tvSyncTargets.visibility = View.GONE
+                tvSyncHint.text = "别人创建的事项：只读（成员只能改自己创建的事项）。如需修改请联系域主或管理者。"
+                lockEditor()
+                return
+            }
+            if (!info.canManageTargets) {
+                cbSync.isEnabled = false
+                tvSyncTargets.visibility = View.GONE
+                tvSyncHint.text = "只能查看这条事项的同步设置。"
+                return
+            }
+        }
+        cbSync.isEnabled = true
+        cbSync.isChecked = syncPolicy.enabled
+        refreshSyncTargetsText()
+    }
+
+    private fun refreshSyncTargetsText() {
+        if (!syncPolicy.enabled) {
+            tvSyncTargets.visibility = View.GONE
+            tvSyncHint.text = "不勾 = 仅本机：这条事项不会进入任何同步包，也不发给别的设备。"
+            return
+        }
+        tvSyncTargets.visibility = View.VISIBLE
+        val info = syncInfo
+        val label = if (syncPolicy.targets == null) {
+            "全部设备（现在和以后加入并分配了角色的设备）"
+        } else {
+            val ids = syncPolicy.targets.orEmpty()
+            if (ids.isEmpty()) {
+                "仅自己这台设备（创建者的设备永远保留原件）"
+            } else {
+                val names = (info?.devices ?: emptyList()).filter { it.deviceId in ids }
+                    .map { it.name.ifBlank { it.deviceId.take(6) } }
+                if (names.isEmpty()) "指定设备" else "指定设备：" + names.joinToString("、")
+            }
+        }
+        tvSyncTargets.text = "发给谁：$label（点这里改）"
+        tvSyncHint.text = "创建者的设备永远在名单里、原件只留在自己设备；被移出名单的设备下次同步删副本。"
+    }
+
+    private fun chooseTargets() {
+        val info = syncInfo ?: return
+        val options = arrayOf("全部设备", "指定设备…", "仅本机（等同不勾）")
+        AlertDialog.Builder(this)
+            .setTitle("发给谁")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> applyPolicyChoice(EventSyncPolicy(enabled = true, targets = null))
+                    1 -> chooseSpecificTargets(info)
+                    else -> applyPolicyChoice(EventSyncPolicy.LOCAL_ONLY)
+                }
+            }
+            .show()
+    }
+
+    private fun chooseSpecificTargets(info: SyncEngine.EventPolicyInfo) {
+        // 候选：已分配角色、未退出、且不是创建者的设备（创建者的设备永远在名单里，不用勾也不能踢出）
+        val candidates = info.devices
+        if (candidates.isEmpty()) {
+            toast("现在没有其他已分配角色的设备：只能发给全部设备或仅本机")
+            return
+        }
+        val labels = candidates.map { d ->
+            val dup = candidates.count { it.name == d.name } > 1
+            d.name.ifBlank { "设备" } + (if (dup) "（${d.deviceId.take(4)}）" else "") + " · " + d.role.label
+        }.toTypedArray()
+        val current = info.targets ?: candidates.map { it.deviceId }.toSet()
+        val checked = BooleanArray(candidates.size) { candidates[it].deviceId in current }
+        AlertDialog.Builder(this)
+            .setTitle("指定发给哪些设备")
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked -> checked[which] = isChecked }
+            .setPositiveButton("确定") { _, _ ->
+                val selected = candidates.filterIndexed { i, _ -> checked[i] }.map { it.deviceId }.toSet()
+                applyPolicyChoice(EventSyncPolicy(enabled = true, targets = selected))
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    /**
+     * 生效一条同步设置。已有事项立即落到引擎（勾选/取消勾选/名单变更都会触发一次同步）；
+     * 新建事项先记在内存里，保存成功拿到事项号后再写（默认不勾，不勾就不写任何同步版本）。
+     */
+    private fun applyPolicyChoice(next: EventSyncPolicy) {
+        syncPolicy = next
+        refreshSyncTargetsText()
+        if (eventId <= 0) return // 新事项：保存时再生效
+        val info = syncInfo ?: return
+        val todoId = info.todoId
+        SyncOps.run {
+            try {
+                syncEngine.setEventPolicy(todoId, next)
+                val fresh = syncEngine.eventPolicyInfo(todoId)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (fresh != null) {
+                        syncInfo = fresh
+                        syncPolicy = EventSyncPolicy(enabled = fresh.enabled, targets = fresh.targets)
+                    }
+                    applySyncState()
+                }
+            } catch (e: com.bellnote.sync.SyncFormatException) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    toast("没改成：" + SyncEngine.userMessage(e.code))
+                    // 回滚界面为当前真实状态
+                    val infoNow = syncInfo
+                    if (infoNow != null) syncPolicy = EventSyncPolicy(enabled = infoNow.enabled, targets = infoNow.targets)
+                    applySyncState()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        toast("没改成：" + e.javaClass.simpleName)
+                        val infoNow = syncInfo
+                        if (infoNow != null) syncPolicy = EventSyncPolicy(enabled = infoNow.enabled, targets = infoNow.targets)
+                        applySyncState()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun lockEditor() {
+        if (editorLocked) return
+        editorLocked = true
+        etTitle.isEnabled = false
+        etNote.isEnabled = false
+        etDuration.isEnabled = false
+        spRepeat.isEnabled = false
+        findViewById<Button>(R.id.btnDate).isEnabled = false
+        findViewById<Button>(R.id.btnTime).isEnabled = false
+        findViewById<Button>(R.id.btnSave).isEnabled = false
+        btnDelete.isEnabled = false
     }
 
     /**
@@ -305,6 +555,10 @@ class EditActivity : AppCompatActivity() {
     }
 
     private fun save() {
+        if (editorLocked) {
+            toast("这条事项当前只读，不能修改")
+            return
+        }
         val titleText = etTitle.text.toString().trim()
         if (titleText.isEmpty()) {
             toast("标题不能为空")
@@ -369,6 +623,17 @@ class EditActivity : AppCompatActivity() {
                         try {
                             store.record(spec, newId, SOURCE_MANUAL)
                             ok = true
+                            // 新事项默认不勾：只有用户在勾选框里勾了，才写同步设置并生成版本（不勾 = 仅本机）。
+                            if (syncFeatureOn && syncPolicy.enabled) {
+                                val todoId = store.activeByEventId(newId)?.syncId
+                                if (todoId != null) {
+                                    try {
+                                        syncEngine.setEventPolicy(todoId, syncPolicy)
+                                    } catch (e2: Exception) {
+                                        denied = if (e2 is com.bellnote.sync.SyncFormatException) e2.code else "policy-failed"
+                                    }
+                                }
+                            }
                         } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
                             // 版本写失败：把刚写的日历事件补偿删掉，别留孤儿
                             repository.deleteEvent(newId)
@@ -393,6 +658,10 @@ class EditActivity : AppCompatActivity() {
     }
 
     private fun confirmDelete() {
+        if (editorLocked) {
+            toast("这条事项当前只读，不能删除")
+            return
+        }
         AlertDialog.Builder(this)
             .setTitle("删除这条待办")
             .setMessage("日历里的这条事件和它的提醒会一起删除。")
