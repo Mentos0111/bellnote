@@ -430,6 +430,70 @@ class SyncSpaceDocTest {
         assertTrue(rotated.leftDevices.isEmpty())
         assertEquals(doc.epoch + 1, rotated.epoch) // sampleDoc epoch=2
     }
+
+    @Test
+    fun 审查B1_待分配的原创建者离线改自己事项_重连后版本被拒() {
+        val t = id(100)
+        val base = sampleDoc()
+        val demoted = base.copy(
+            devices = base.devices.map { if (it.deviceId == member) it.copy(role = SyncRole.PENDING) else it },
+            events = mapOf(t to EventMeta(t, member, EventSyncPolicy.ALL_DEVICES, rev = 2, updatedBy = owner))
+        )
+        val v = version(t, member, seq = 2)
+        assertFalse("待分配设备的版本不能因创建者身份被放行", SyncDocMergeEngine.authorAllowed(demoted, v))
+        val r = SyncDocMergeEngine.prepare(
+            demoted, emptyList(), listOf(v), demoted.copy(publisher = member),
+            member, owner, "域主手机", 5000
+        )
+        assertEquals(1, r.rejectedUnauthorized)
+        assertTrue(r.incomingVersions.isEmpty())
+    }
+
+    @Test
+    fun 审查B1_离场创建者重加入成成员_也不能再改自己旧事项() {
+        val t = id(100)
+        val base = sampleDoc()
+        val left = base.copy(
+            events = mapOf(t to EventMeta(t, member, EventSyncPolicy.ALL_DEVICES, creatorLeft = true, rev = 2, updatedBy = owner))
+        )
+        val v = version(t, member, seq = 2)
+        assertFalse(SyncDocMergeEngine.authorAllowed(left, v))
+        // 域主/管理者仍可改（接管）
+        assertTrue(SyncDocMergeEngine.authorAllowed(left, version(t, owner, seq = 3)))
+        assertTrue(SyncDocMergeEngine.authorAllowed(left, version(t, admin, seq = 3)))
+    }
+
+    @Test
+    fun 审查B3_老空间首次合并后legacyClaim清除_成员新建事项creator不被改成域主() {
+        val seedA = SpaceDocMerge.legacySeed(owner, "老手机A", 1000)
+        val seedB = SpaceDocMerge.legacySeed(member, "老手机B", 1000)
+        // 双方第一次相遇：设备号小的 owner(1) 当域主，合并结果不再保留临时 claim
+        val aDoc = SpaceDocMerge.merge(seedA, seedB.copy(publisher = member), member, owner, "老手机A", 2000)
+        val bDoc = SpaceDocMerge.merge(seedB, seedA.copy(publisher = owner), owner, member, "老手机B", 2000)
+        assertEquals(owner, aDoc.ownerDevice)
+        assertEquals(owner, bDoc.ownerDevice)
+        assertFalse("老空间合并一次后不再保留临时域主主张", aDoc.legacyClaim)
+        assertFalse("老空间合并一次后不再保留临时域主主张", bDoc.legacyClaim)
+        assertEquals(SyncRole.MEMBER, bDoc.roleOf(member))
+
+        // 老成员在自己的稳定文档里新建并勾选一条事项：creator 必须是该成员、rev>=1
+        val tNew = id(100)
+        val bWithNew = bDoc.copy(
+            events = mapOf(tNew to EventMeta(tNew, member, EventSyncPolicy.ALL_DEVICES, rev = 1, updatedBy = member)),
+            publisher = member
+        )
+        // 域主收到该成员的新事项：版本被接受、creator 保持成员，不会被归一成域主
+        val r = SyncDocMergeEngine.prepare(
+            aDoc, emptyList(), listOf(version(tNew, member, seq = 2)),
+            bWithNew, member, owner, "老手机A", 5000
+        )
+        assertEquals(member, r.doc.events.getValue(tNew).creatorDevice)
+        assertEquals(1, r.incomingVersions.size)
+        assertEquals(0, r.rejectedUnauthorized)
+        assertFalse(r.doc.legacyClaim)
+        // 成员自己收到回包后仍能改自己新事项
+        assertTrue(SyncVisibility.canEditEvent(r.doc, tNew, member))
+    }
 }
 
 /** 复用一个真正旧格式（v1）的空间数据，避免依赖 PairCode.newSpace 的随机输出。 */

@@ -287,7 +287,11 @@ object SpaceDocMerge {
         val localViaLegacy = local.device(localDevice)?.viaLegacy == true
 
         var owner = prevOwner
-        var legacyClaim = local.legacyClaim
+        // 迁移期临时自称只用于第一次相遇：任何一次合并后都锁定为确定域主，不再长期保留 claim。
+        var legacyClaim = false
+        // 本地还是老空间的临时自称，但对方已经是稳定文档（legacyClaim=false）：直接采纳对方的域主。
+        val migrationAdopt = local.legacyClaim && !incoming.legacyClaim && incOwner.isNotEmpty() &&
+            incoming.revision >= local.revision
         var name = local.name
         var epoch = maxOf(local.epoch, incoming.epoch)
         var revision = local.revision
@@ -300,8 +304,8 @@ object SpaceDocMerge {
                 incOwner != owner && bothLegacy -> {
                     legacyTie = true
                     if (incOwner < owner) owner = incOwner
-                    legacyClaim = true
                 }
+                migrationAdopt -> owner = incOwner
             }
         }
         if (owner.isEmpty()) owner = localDevice
@@ -315,15 +319,14 @@ object SpaceDocMerge {
         }
         // 老空间双方 revision 都是 0 的并列期：只并集，不整表替换（不能把本机从设备表里丢出去）。
         val legacyUnion = bothLegacy && local.revision == 0L && incoming.revision == 0L
-        val acceptProtected = trustedSender && incoming.revision >= local.revision && !legacyUnion
+        val acceptProtected = migrationAdopt ||
+            (trustedSender && incoming.revision >= local.revision && !legacyUnion)
         if (acceptProtected) {
             owner = incOwner.ifEmpty { owner }
-            legacyClaim = incoming.legacyClaim
             name = incoming.name.takeIf { SyncSpaceName.valid(it) != null } ?: name
             revision = incoming.revision
         } else if (legacyTie) {
             if (name.isBlank() && incoming.name.isNotBlank()) name = incoming.name
-            legacyClaim = true
         } else if (name.isBlank() && SyncSpaceName.valid(incoming.name) != null) {
             name = incoming.name
         }
@@ -431,8 +434,11 @@ object SpaceDocMerge {
         // 非并列迁移只把空创建者补成最终域主；真正新事项的创建者不动。
         for (id in events.keys.toList()) {
             val m = events.getValue(id)
+            // 只归一「迁移起点自动勾选」的老占位（rev=0 且没有 updatedBy）：
+            // 老空间并列期里成员新建并勾选的新事项 rev>=1，创建者必须保持该成员，不能被改成域主。
+            val legacyPlaceholder = m.rev == 0L && m.updatedBy.isEmpty()
             val fixed = when {
-                bothLegacy -> m.copy(creatorDevice = owner)
+                bothLegacy && legacyPlaceholder -> m.copy(creatorDevice = owner)
                 m.creatorDevice.isEmpty() -> m.copy(creatorDevice = owner)
                 else -> m
             }
@@ -608,10 +614,12 @@ object SyncDocMergeEngine {
      * - 成员 / 待分配 / 已不在名单里的设备改别人的事项 → 拒绝（被降级设备离线期间的越权修改在这里被拒）。
      */
     fun authorAllowed(doc: SpaceDoc, version: SyncVersion): Boolean {
-        val creator = doc.creatorOf(version.todoId)
-        if (creator.isNotEmpty() && version.deviceId == creator) return true
         val role = doc.roleOf(version.deviceId)
-        return role == SyncRole.OWNER || role == SyncRole.ADMIN
+        if (role == SyncRole.PENDING) return false
+        val meta = doc.events[version.todoId]
+        val creator = doc.creatorOf(version.todoId)
+        val creatorLeft = meta?.creatorLeft == true
+        return SyncAccessRules.canEditEvent(role, version.deviceId, creator, creatorLeft)
     }
 
     fun prepare(
