@@ -581,34 +581,29 @@ export class SpaceDocMerge {
     const mineDevice = local.device(localDevice);
     const localViaLegacy = mineDevice !== null && mineDevice.viaLegacy;
 
-    // B1-R8：迁移期曾从稳定文档得知的域主（本地或对方），按设备号取小保证确定收敛。
-    const seenStable = new Set<string>();
-    if (local.stableOwner.length > 0) {
-      seenStable.add(local.stableOwner);
+    // B1-R9：stableOwner 保留本机已记录的稳定域主（不按 min 合并冲突来源）；
+    // 本地为空时才采用 incoming 的提示，再退到这次稳定文档的 owner。
+    let stableOwnerSeen = local.stableOwner;
+    if (stableOwnerSeen.length === 0) {
+      stableOwnerSeen = incoming.stableOwner;
     }
-    if (incoming.stableOwner.length > 0) {
-      seenStable.add(incoming.stableOwner);
+    if (stableOwnerSeen.length === 0 && local.legacyClaim && !incoming.legacyClaim) {
+      stableOwnerSeen = incOwner;
     }
-    if (local.legacyClaim && !incoming.legacyClaim && incOwner.length > 0) {
-      seenStable.add(incOwner);
-    }
-    let stableOwnerSeen = '';
-    seenStable.forEach((id: string) => {
-      if (stableOwnerSeen.length === 0 || id < stableOwnerSeen) {
-        stableOwnerSeen = id;
-      }
-    });
     const stableOwnerKnown = stableOwnerSeen.length > 0;
 
     let owner = prevOwner;
     // B1-R：只有发送者就是 incoming 文档写明的域主时才采纳稳定文档；
     // 待分配新设备转发的稳定文档不能用空设备表/空水位清掉老空间的 viaLegacy 标记。
+    // B1-R9：已记录稳定域主时只采纳该域主本人的文档（旧域主旧文档重放不能回退转让）；
+    // 还没记录稳定域主时保留原来的 revision 单调前置。
     const migrationAdopt = local.legacyClaim && !incoming.legacyClaim && incOwner.length > 0 &&
-      snd === incOwner;
+      snd === incOwner && (local.stableOwner.length === 0 || incOwner === local.stableOwner) &&
+      (local.stableOwner.length > 0 || incoming.revision >= local.revision);
     // 晚升级老设备先收到「非域主转发的稳定文档」（owner 字段仍写真域主）：
     // 只在它确认本地自称域主没变时清 claim；若写的是别人，保留 claim 等真域主文档到达。
     const ownerConfirm = local.legacyClaim && !incoming.legacyClaim && incOwner.length > 0 &&
-      incOwner === prevOwner;
+      incOwner === prevOwner && prevOwner === localDevice;
     // B1-R8：已见过稳定域主文档时，两台老设备的 bothLegacy 不能按 min-id 覆盖并清 claim，等真域主本人文档。
     let legacyClaim = local.legacyClaim && !migrationAdopt && !ownerConfirm &&
       !(bothLegacy && !stableOwnerKnown);
