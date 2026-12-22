@@ -137,6 +137,8 @@ export class SpaceDoc {
   revision: number = 0;
   /** 角色降级水位（B1-R）：seq ≤ 水位的历史版本（含删除墓碑）所有设备都接受，seq > 水位按当前角色判。 */
   roleSeqCaps: Map<string, number> = new Map<string, number>();
+  /** B1-R8：迁移期曾从稳定文档得知的域主；等它本人文档到达前不让 bothLegacy 的 min-id 覆盖。 */
+  stableOwner: string = '';
 
   device(deviceId: string): SpaceDevice | null {
     for (let i = 0; i < this.devices.length; i++) {
@@ -203,7 +205,8 @@ export class SpaceDoc {
         leftSame = false;
       }
     });
-    if (!leftSame || this.roleSeqCaps.size !== other.roleSeqCaps.size) {
+    if (!leftSame || this.roleSeqCaps.size !== other.roleSeqCaps.size ||
+      this.stableOwner !== other.stableOwner) {
       return false;
     }
     let capsSame = true;
@@ -315,6 +318,7 @@ export class SpaceDocCodec {
       const cap = doc.roleSeqCaps.get(capIds[i]) as number;
       sb += 'cap=' + capIds[i] + '\t' + Math.floor(cap).toString() + '\n';
     }
+    sb += 'stable=' + doc.stableOwner + '\n';
     const ids = Array.from(doc.events.keys());
     ids.sort();
     for (let i = 0; i < ids.length; i++) {
@@ -377,6 +381,8 @@ export class SpaceDocCodec {
           if (p.length >= 2 && isHexId(p[0]) && !isNaN(cap) && cap >= 0) {
             doc.roleSeqCaps.set(p[0], cap);
           }
+        } else if (key === 'stable') {
+          doc.stableOwner = isHexId(value) ? value : '';
         } else if (key === 'dev') {
           const p = value.split('\t');
           if (p.length >= 5 && isHexId(p[0])) {
@@ -528,6 +534,7 @@ export class SpaceDocMerge {
     d.publisher = publisher;
     d.revision = base.revision;
     d.roleSeqCaps = new Map<string, number>(base.roleSeqCaps);
+    d.stableOwner = base.stableOwner;
     return d;
   }
 
@@ -574,16 +581,37 @@ export class SpaceDocMerge {
     const mineDevice = local.device(localDevice);
     const localViaLegacy = mineDevice !== null && mineDevice.viaLegacy;
 
+    // B1-R8：迁移期曾从稳定文档得知的域主（本地或对方），按设备号取小保证确定收敛。
+    const seenStable = new Set<string>();
+    if (local.stableOwner.length > 0) {
+      seenStable.add(local.stableOwner);
+    }
+    if (incoming.stableOwner.length > 0) {
+      seenStable.add(incoming.stableOwner);
+    }
+    if (local.legacyClaim && !incoming.legacyClaim && incOwner.length > 0) {
+      seenStable.add(incOwner);
+    }
+    let stableOwnerSeen = '';
+    seenStable.forEach((id: string) => {
+      if (stableOwnerSeen.length === 0 || id < stableOwnerSeen) {
+        stableOwnerSeen = id;
+      }
+    });
+    const stableOwnerKnown = stableOwnerSeen.length > 0;
+
     let owner = prevOwner;
     // B1-R：只有发送者就是 incoming 文档写明的域主时才采纳稳定文档；
     // 待分配新设备转发的稳定文档不能用空设备表/空水位清掉老空间的 viaLegacy 标记。
     const migrationAdopt = local.legacyClaim && !incoming.legacyClaim && incOwner.length > 0 &&
-      incoming.revision >= local.revision && snd === incOwner;
+      snd === incOwner;
     // 晚升级老设备先收到「非域主转发的稳定文档」（owner 字段仍写真域主）：
     // 只在它确认本地自称域主没变时清 claim；若写的是别人，保留 claim 等真域主文档到达。
     const ownerConfirm = local.legacyClaim && !incoming.legacyClaim && incOwner.length > 0 &&
-      incoming.revision >= local.revision && incOwner === prevOwner;
-    let legacyClaim = local.legacyClaim && !migrationAdopt && !bothLegacy && !ownerConfirm;
+      incOwner === prevOwner;
+    // B1-R8：已见过稳定域主文档时，两台老设备的 bothLegacy 不能按 min-id 覆盖并清 claim，等真域主本人文档。
+    let legacyClaim = local.legacyClaim && !migrationAdopt && !ownerConfirm &&
+      !(bothLegacy && !stableOwnerKnown);
     let name = local.name;
     const epoch = Math.max(local.epoch, incoming.epoch);
     let revision = local.revision;
@@ -593,9 +621,13 @@ export class SpaceDocMerge {
       if (owner.length === 0) {
         owner = incOwner;
       } else if (incOwner !== owner && bothLegacy) {
-        legacyTie = true;
-        if (incOwner < owner) {
-          owner = incOwner;
+        if (stableOwnerKnown) {
+          owner = stableOwnerSeen;
+        } else {
+          legacyTie = true;
+          if (incOwner < owner) {
+            owner = incOwner;
+          }
         }
       } else if (migrationAdopt) {
         owner = incOwner;
@@ -797,6 +829,7 @@ export class SpaceDocMerge {
     doc.publisher = '';
     doc.revision = revision;
     doc.roleSeqCaps = caps;
+    doc.stableOwner = legacyClaim ? stableOwnerSeen : '';
     // 域主在合并中吸收了别人的公告 → revision+1，这份更新后的受保护状态才会被其余设备接受。
     if (localDevice.length > 0 && localDevice === doc.ownerDevice) {
       const baseRev = Math.max(doc.revision, local.revision, acceptProtected ? incoming.revision : 0);
