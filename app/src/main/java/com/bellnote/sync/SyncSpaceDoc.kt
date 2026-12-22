@@ -457,8 +457,10 @@ object SpaceDocMerge {
             } else {
                 map[localDevice] = cur.copy(
                     role = if (localDevice == owner) SyncRole.OWNER else cur.role,
-                    // 域主文档是权威快照：域主改过我的显示名时，本机旧名不能把它盖回去。
-                    name = if (acceptProtected) cur.name.ifBlank { localName } else localName.ifBlank { cur.name },
+                    // 只有比本机更新的域主文档才能用它的名字（域主改我显示名时 revision+1）。
+                    // 同 revision 的旧快照 / 我自己刚改的名字不能互相盖掉。
+                    name = if (acceptProtected && incoming.revision > local.revision) cur.name.ifBlank { localName }
+                    else localName.ifBlank { cur.name },
                     lastSyncAt = maxOf(cur.lastSyncAt, now)
                 )
             }

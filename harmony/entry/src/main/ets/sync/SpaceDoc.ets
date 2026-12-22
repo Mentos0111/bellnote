@@ -741,8 +741,9 @@ export class SpaceDocMerge {
       } else {
         const nd = cur.clone();
         nd.role = localDevice === owner ? ROLE_OWNER : cur.role;
-        // 域主文档是权威快照：域主改过我的显示名时，本机旧名不能把它盖回去。
-        nd.name = acceptProtected ? (cur.name.trim().length > 0 ? cur.name : localName) :
+        // 只有比本机更新的域主文档才能用它的名字；同 revision 的旧快照 / 我自己刚改的名字不能互相盖掉。
+        const ownerNewer = acceptProtected && incoming.revision > local.revision;
+        nd.name = ownerNewer ? (cur.name.trim().length > 0 ? cur.name : localName) :
           (localName.trim().length > 0 ? localName : cur.name);
         nd.lastSyncAt = Math.max(cur.lastSyncAt, now);
         map.set(localDevice, nd);

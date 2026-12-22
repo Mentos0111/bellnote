@@ -331,13 +331,16 @@ class EditActivity : AppCompatActivity() {
         if (eventId > 0 && info != null && !info.isCreator) return rawNote
         val name = syncMyDeviceName.trim().ifBlank { "本机" }
         val tag = "来自${name}的待办"
-        val base = rawNote?.trim().orEmpty()
-        val combined = when {
-            base.isEmpty() -> tag
-            base == tag || base.startsWith(tag + "\n") -> base
-            else -> tag + "\n" + base
+        // 先把旧的署名行去掉（设备改过名后不能越加越多），再在开头加当前这一行。
+        var base = rawNote?.trim().orEmpty()
+        val subjectLine = Regex("^来自[^\\n]{1,24}的待办(?:\\n|$)")
+        while (true) {
+            val m = subjectLine.find(base) ?: break
+            base = base.substring(m.range.last + 1).trimStart()
         }
-        return combined.take(SyncLimits.MAX_NOTE_CHARS)
+        val combined = if (base.isEmpty()) tag else tag + "\n" + base
+        // 加不进去（备注本身就快到上限）就不加署名，绝不截断用户原文。
+        return if (combined.length <= SyncLimits.MAX_NOTE_CHARS) combined else rawNote
     }
 
     /**

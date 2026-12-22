@@ -51,5 +51,9 @@ class SyncOwnerRenameDeviceTest {
         val selfRenamed = SpaceDocMerge.renameDevice(merged, member, "我的新名字")
         assertNotNull(selfRenamed)
         assertEquals("我的新名字", selfRenamed!!.device(member)?.name)
+        // 同一 revision 的域主旧快照（名字还是旧的）不能再把成员刚改的名字盖回去
+        val staleOwnerDoc = merged.copy(publisher = owner) // rev 5，成员名仍是域主改的名字
+        val afterStale = SpaceDocMerge.merge(selfRenamed, staleOwnerDoc, owner, member, "我的新名字", 6000)
+        assertEquals("我的新名字", afterStale.device(member)?.name)
     }
 }

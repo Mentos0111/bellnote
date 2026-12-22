@@ -1216,7 +1216,7 @@ class SyncEngine(context: Context) {
                 // 远端墓碑只删「同步收到的副本」；本机自己记的原件（manual/ntfy/shot/baseline）绝不被远端删掉。
                 // 老数据创建者归域主、可能认不准时，这条保护避免把真正创建者本机那份误删。
                 // 例外：墓碑就是本机自己写的（本机亲手删的）→ 必须生效；否则原件会赖着不走、下一轮又被同步出来。
-                val mineAuthored = o.heads.any { it.deviceId == SyncPrefs.deviceId(app) }
+                val mineAuthored = o.heads.any { it.deviceId == SyncPrefs.deviceId(app) && !it.content.present }
                 if (activeRow.source != SOURCE_SYNC && !mineAuthored) continue
                 store.applyRemoteDelete(o.todoId)
                 deleted++
