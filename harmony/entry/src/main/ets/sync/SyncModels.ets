@@ -342,8 +342,15 @@ export function newSyncId(): string {
 }
 
 export function utf8Bytes(s: string): Uint8Array {
+  if (s.length === 0) {
+    return new Uint8Array(0);
+  }
   const enc = new util.TextEncoder();
-  return enc.encodeInto(s);
+  const out = enc.encodeInto(s);
+  if (out === undefined || out === null) {
+    return new Uint8Array(0);
+  }
+  return out;
 }
 
 export function utf8Length(s: string): number {

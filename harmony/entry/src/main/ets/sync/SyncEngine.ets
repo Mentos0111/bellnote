@@ -2010,6 +2010,21 @@ export class SyncEngine {
     }
   }
 
+  /** 预览/确认比较用：把 lastSyncAt 归零（prepare 每次会用新的 now 刷新它，但它不是受保护字段）。 */
+  private compareDocText(doc: SpaceDoc | null): string {
+    if (doc === null) {
+      return '';
+    }
+    const devs: SpaceDevice[] = [];
+    for (let i = 0; i < doc.devices.length; i++) {
+      const d = doc.devices[i].clone();
+      d.lastSyncAt = 0;
+      devs.push(d);
+    }
+    const copy = SpaceDocMerge.copyDoc(doc, devs, doc.events, doc.leftDevices, doc.publisher);
+    return SpaceDocCodec.encode(copy);
+  }
+
   private async applyImportLocked(inspection: ImportInspection): Promise<ApplyReport> {
     const p = await this.prefs();
     const space = await this.loadSpace(p);
@@ -2017,8 +2032,9 @@ export class SyncEngine {
       throw new SyncFormatException('not-enabled');
     }
     const fresh = await this.inspectImportLocked(inspection.bytes);
-    const freshDocText = fresh.doc === null ? '' : SpaceDocCodec.encode(fresh.doc);
-    const inspDocText = inspection.doc === null ? '' : SpaceDocCodec.encode(inspection.doc);
+    // 比较预览/确认时忽略每台设备各记各的 lastSyncAt：prepare() 每次用新的 now 刷新它，不能因此判 preview-stale。
+    const freshDocText = this.compareDocText(fresh.doc);
+    const inspDocText = this.compareDocText(inspection.doc);
     if (fresh.plan.fingerprint !== inspection.plan.fingerprint || freshDocText !== inspDocText) {
       throw new SyncFormatException('preview-stale');
     }
