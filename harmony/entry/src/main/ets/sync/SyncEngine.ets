@@ -1624,6 +1624,10 @@ export class SyncEngine {
       const entry = link === undefined ? undefined : byId.get(link.ledgerId);
       if (desired === null) {
         if (entry !== undefined) {
+          // 远端墓碑只删「同步收到的副本」；创建者本机的 manual 原件永远保留（对齐 Android applyLedgerLocked）。
+          if (entry.source !== 'sync') {
+            continue;
+          }
           const r = await deleteTodoWithLedgerCore(this.ctx, entry.eventId, false);
           if (r.ok) {
             rep.deleted++;
@@ -1654,7 +1658,8 @@ export class SyncEngine {
           baseByTodo.set(o.todoId, row);
           continue;
         }
-        const r = await updateTodoWithLedgerCore(this.ctx, entry.eventId, itemFromContent(desired), '', 'sync', entry.id);
+        // 远端更新既有行时保留它原来的 source（manual 原件不能因为收到域主/管理者编辑就变成 sync 副本）。
+        const r = await updateTodoWithLedgerCore(this.ctx, entry.eventId, itemFromContent(desired), '', entry.source, entry.id);
         if (r.ok) {
           rep.changed++;
           const row = new BaselineRow();
@@ -2198,7 +2203,8 @@ export class SyncEngine {
         return;
       }
       const creator = meta.creatorDevice.length > 0 ? meta.creatorDevice : doc.ownerDevice;
-      if (creator === deviceId) {
+      // 补版本也必须过角色门禁：creatorLeft 的旧创建者、被降级后无权改的事项不能补出别人会拒收的脏版本。
+      if (creator === deviceId && SyncVisibility.canEditEvent(doc, todoId, deviceId)) {
         missing.push(todoId);
       }
     });

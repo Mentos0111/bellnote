@@ -23,7 +23,7 @@ import {
   ledgerAfterUpdate, ledgerAttachById, LEDGER_WRITE_FAILED, LEDGER_WRITE_OK, ledgerRemoveByEventId, recordLedgerNew
 } from './TodoLedger';
 import { TodoItem } from '../model/TodoModel';
-import { syncBlockCodeForEvent } from '../sync/SyncGuard';
+import { syncBlockCodeForEvent, syncRoleBlockForAdd, syncRoleBlockForEvent } from '../sync/SyncGuard';
 import { SYNC_GATE } from '../sync/SyncGate';
 import { requestAutoSync } from '../sync/SyncAuto';
 
@@ -507,7 +507,10 @@ export async function addTodoWithLedger(ctx: common.UIAbilityContext, item: Todo
   const release = await SYNC_GATE.acquire();
   let r: TodoOpResult;
   try {
-    r = await addTodoWithLedgerCore(ctx, item, identifier, source, ledgerId);
+    // 本地入口角色门禁：待分配不能新建；SyncEngine 内部落账走 *Core 不受此限。
+    const roleCode = await syncRoleBlockForAdd(ctx);
+    r = roleCode.length > 0 ? new TodoOpResult(false, false, false, '', roleCode) :
+      await addTodoWithLedgerCore(ctx, item, identifier, source, ledgerId);
   } finally {
     release();
   }
@@ -522,7 +525,9 @@ export async function updateTodoWithLedger(ctx: common.UIAbilityContext, oldEven
   const release = await SYNC_GATE.acquire();
   let r: TodoOpResult;
   try {
-    r = await updateTodoWithLedgerCore(ctx, oldEventId, item, identifier, source, ledgerId);
+    const roleCode = await syncRoleBlockForEvent(ctx, oldEventId);
+    r = roleCode.length > 0 ? new TodoOpResult(false, false, false, '', roleCode) :
+      await updateTodoWithLedgerCore(ctx, oldEventId, item, identifier, source, ledgerId);
   } finally {
     release();
   }
@@ -537,7 +542,9 @@ export async function deleteTodoWithLedger(ctx: common.UIAbilityContext, eventId
   const release = await SYNC_GATE.acquire();
   let r: TodoOpResult;
   try {
-    r = await deleteTodoWithLedgerCore(ctx, eventId, accessible);
+    const roleCode = await syncRoleBlockForEvent(ctx, eventId);
+    r = roleCode.length > 0 ? new TodoOpResult(false, false, false, eventId, roleCode) :
+      await deleteTodoWithLedgerCore(ctx, eventId, accessible);
   } finally {
     release();
   }

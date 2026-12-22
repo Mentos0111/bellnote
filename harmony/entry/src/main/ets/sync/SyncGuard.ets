@@ -15,6 +15,7 @@ import { common } from '@kit.AbilityKit';
 import { loadLedger } from '../data/TodoLedger';
 import { SyncVersion, TodoContent, KIND_BELLNOTE } from './SyncModels';
 import { SyncLedger } from './SyncMath';
+import { SpaceDoc, SpaceDocCodec, SyncVisibility, ROLE_PENDING } from './SpaceDoc';
 
 class GuardPair {
   d: string = '';
@@ -193,4 +194,121 @@ export async function isSyncConflictForEvent(ctx: common.UIAbilityContext, event
 
 export async function isSyncConflictForLedgerId(ctx: common.UIAbilityContext, ledgerId: number): Promise<boolean> {
   return (await syncBlockCodeForLedgerId(ctx, ledgerId)).length > 0;
+}
+
+/**
+ * 角色门禁（本地编辑/删除入口用，对齐 Android EditActivity lockEditor + SyncLocalHook 写版本前拒绝）：
+ *   ''                 = 允许（未开启同步 / 本机事项 / 有权限）
+ *   'pending-role'     = 待分配：不能新建/修改/删除任何事项
+ *   'no-permission'    = 成员改别人创建的共享事项 / creatorLeft 的旧创建者改别人的事项
+ *   'sync-state-unreadable' = 已开启但空间文档/链接/账本读不出来 → 保守拒绝
+ * 只读，不写任何文件。SyncEngine 内部落账走 *Core，不经过这把门禁。
+ */
+async function loadRoleDoc(ctx: common.UIAbilityContext): Promise<SpaceDoc | null | undefined> {
+  try {
+    const p = await preferences.getPreferences(ctx, { name: 'bellnote_sync' });
+    const enabled = await p.get('enabled', false);
+    if (enabled !== true) {
+      return null;
+    }
+    const raw = await p.get('space_doc', '');
+    if (typeof raw !== 'string') {
+      return undefined;
+    }
+    if (raw.length === 0) {
+      return null;
+    }
+    const doc = SpaceDocCodec.decode(raw);
+    if (doc === null) {
+      return undefined;
+    }
+    return doc;
+  } catch (e) {
+    return undefined;
+  }
+}
+
+async function deviceIdOfSync(ctx: common.UIAbilityContext): Promise<string> {
+  try {
+    const p = await preferences.getPreferences(ctx, { name: 'bellnote_sync' });
+    const id = await p.get('device_id', '');
+    return typeof id === 'string' ? id : '';
+  } catch (e) {
+    return '';
+  }
+}
+
+/** 新建事项前的角色门禁：只有待分配会被拒（已分配角色可新建本机事项，默认不勾）。 */
+export async function syncRoleBlockForAdd(ctx: common.UIAbilityContext): Promise<string> {
+  const doc = await loadRoleDoc(ctx);
+  if (doc === null || doc === undefined) {
+    return doc === undefined ? 'sync-state-unreadable' : '';
+  }
+  const deviceId = await deviceIdOfSync(ctx);
+  if (deviceId.length === 0) {
+    return 'sync-state-unreadable';
+  }
+  return doc.roleOf(deviceId) === ROLE_PENDING ? 'pending-role' : '';
+}
+
+/** 编辑/删除某条日历事件前的角色门禁（关联到共享事项时按角色权限判；本机未同步事项只拦待分配）。 */
+export async function syncRoleBlockForEvent(ctx: common.UIAbilityContext, eventId: string): Promise<string> {
+  const doc = await loadRoleDoc(ctx);
+  if (doc === null || doc === undefined) {
+    return doc === undefined ? 'sync-state-unreadable' : '';
+  }
+  const deviceId = await deviceIdOfSync(ctx);
+  if (deviceId.length === 0) {
+    return 'sync-state-unreadable';
+  }
+  if (doc.roleOf(deviceId) === ROLE_PENDING) {
+    return 'pending-role';
+  }
+  if (eventId.length === 0 || eventId === '0') {
+    return '';
+  }
+  try {
+    const p = await preferences.getPreferences(ctx, { name: 'bellnote_sync' });
+    const linksRaw = await p.get('links_json', '');
+    if (typeof linksRaw !== 'string') {
+      return 'sync-state-unreadable';
+    }
+    if (linksRaw.length === 0) {
+      return '';
+    }
+    const links = JSON.parse(linksRaw) as GuardLink[];
+    if (!Array.isArray(links)) {
+      return 'sync-state-unreadable';
+    }
+    const ledger = await loadLedger(ctx);
+    if (ledger === null) {
+      return 'sync-state-unreadable';
+    }
+    let ledgerId = -1;
+    for (let i = 0; i < ledger.length; i++) {
+      if (ledger[i].eventId === eventId) {
+        ledgerId = ledger[i].id;
+        break;
+      }
+    }
+    if (ledgerId < 0) {
+      return '';
+    }
+    let todoId = '';
+    for (let i = 0; i < links.length; i++) {
+      if (links[i].ledgerId === ledgerId) {
+        todoId = links[i].todoId;
+        break;
+      }
+    }
+    if (todoId.length === 0) {
+      return '';
+    }
+    if (doc.events.get(todoId) === undefined) {
+      return '';
+    }
+    return SyncVisibility.canEditEvent(doc, todoId, deviceId) ? '' : 'no-permission';
+  } catch (e) {
+    return 'sync-state-unreadable';
+  }
 }
