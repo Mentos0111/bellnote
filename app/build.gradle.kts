@@ -19,14 +19,16 @@ val bellnoteDefaultVersionName = "3.22.1"
 
 fun bellnoteNormalizeVersion(raw: String): String {
     val cleaned = raw.trim().removePrefix("v")
-    require(Regex("""^\d+\.\d+(\.\d+)?$""").matches(cleaned)) {
-        "版本号必须是 X.Y 或 X.Y.Z（可带 v 前缀），收到：$raw"
+    // 正式版 X.Y[.Z] 或预发布测试版 X.Y[.Z]-rc.N（CI 的 tag 正则也认这种写法）
+    require(Regex("""^\d+\.\d+(\.\d+)?(-[0-9A-Za-z.]+)?$""").matches(cleaned)) {
+        "版本号必须是 X.Y 或 X.Y.Z（可带 -rc.N 后缀与 v 前缀），收到：$raw"
     }
     return cleaned
 }
 
 fun bellnoteVersionCode(versionName: String): Int {
-    val parts = versionName.split(".").map { it.toInt() }
+    // versionCode 只取数字主体：与 CI 的 meta job 算法一致；rc 和同号正式版同 code
+    val parts = versionName.substringBefore("-").split(".").map { it.toInt() }
     return parts[0] * 10_000 + parts.getOrElse(1) { 0 } * 100 + parts.getOrElse(2) { 0 }
 }
 

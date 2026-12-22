@@ -32,7 +32,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
-    if ($Version -notmatch '^\d+\.\d+(\.\d+)?$') {
+    if ($Version -notmatch '^\d+\.\d+(\.\d+)?(-[0-9A-Za-z.]+)?$') {
         throw "版本号格式不对：$Version（要写成 3.21.1 这样，不带 v）"
     }
 

@@ -69,7 +69,7 @@ try {
     $version = $null
     $date = $null
     for ($i = 0; $i -lt $lines.Count; $i++) {
-        if ($lines[$i] -match '^## \[(\d+\.\d+(?:\.\d+)?)\] - (\d{4}-\d{2}-\d{2})\s*$') {
+        if ($lines[$i] -match '^## \[(\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.]+)?)\] - (\d{4}-\d{2}-\d{2})\s*$') {
             $version = $Matches[1]
             $date = $Matches[2]
             $headIdx = $i
