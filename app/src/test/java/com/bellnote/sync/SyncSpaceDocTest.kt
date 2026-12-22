@@ -757,6 +757,42 @@ class SyncSpaceDocTest {
         assertEquals(owner, afterO.ownerDevice)
         assertFalse(afterO.legacyClaim)
     }
+
+    @Test
+    fun 审查B1R9_晚升级已见转让后新域主_重放旧域主稳定文档不得回退() {
+        val newOwner = id(8)
+        val seedB = SpaceDocMerge.legacySeed(member, "晚升级B", 1000)
+        // B 先收到成员 M 转发的「转让后新域主 N」的稳定文档（rev=1）
+        val stableFromM = SpaceDoc(
+            name = "空间", ownerDevice = newOwner, epoch = 0, legacyClaim = false, revision = 1,
+            devices = listOf(
+                SpaceDevice(newOwner, "N", SyncRole.OWNER),
+                SpaceDevice(admin, "M", SyncRole.MEMBER)
+            ),
+            publisher = admin
+        )
+        val afterM = SpaceDocMerge.merge(seedB, stableFromM, admin, member, "晚升级B", 2000)
+        assertTrue(afterM.legacyClaim)
+        assertEquals(newOwner, afterM.stableOwner)
+        // 重放转让前旧域主 O 的旧稳定文档（rev=0）：不能采纳、不能清 claim/回退 owner
+        val oldOwnerDoc = SpaceDoc(
+            name = "空间", ownerDevice = owner, epoch = 0, legacyClaim = false, revision = 0,
+            devices = listOf(SpaceDevice(owner, "O", SyncRole.OWNER)), publisher = owner
+        )
+        val afterOld = SpaceDocMerge.merge(afterM, oldOwnerDoc, owner, member, "晚升级B", 2500)
+        assertTrue(afterOld.legacyClaim)
+        assertEquals(newOwner, afterOld.stableOwner)
+        assertEquals(member, afterOld.ownerDevice)
+        // 当前域主 N 的 rev=2 文档到达：仍能采纳
+        val newOwnerDoc = stableFromM.copy(
+            revision = 2, publisher = newOwner,
+            devices = stableFromM.devices + SpaceDevice(member, "晚升级B", SyncRole.MEMBER, viaLegacy = true)
+        )
+        val afterN = SpaceDocMerge.merge(afterOld, newOwnerDoc, newOwner, member, "晚升级B", 3000)
+        assertEquals(newOwner, afterN.ownerDevice)
+        assertFalse(afterN.legacyClaim)
+        assertEquals("", afterN.stableOwner)
+    }
 }
 
 /** 复用一个真正旧格式（v1）的空间数据，避免依赖 PairCode.newSpace 的随机输出。 */

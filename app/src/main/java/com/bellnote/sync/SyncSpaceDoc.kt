@@ -308,11 +308,13 @@ object SpaceDocMerge {
         val bothLegacy = local.legacyClaim && incoming.legacyClaim
         val localViaLegacy = local.device(localDevice)?.viaLegacy == true
 
-        val seenStable = LinkedHashSet<String>()
-        if (local.stableOwner.isNotEmpty()) seenStable.add(local.stableOwner)
-        if (incoming.stableOwner.isNotEmpty()) seenStable.add(incoming.stableOwner)
-        if (local.legacyClaim && !incoming.legacyClaim && incOwner.isNotEmpty()) seenStable.add(incOwner)
-        val stableOwnerSeen = seenStable.minOrNull() ?: ""
+        // B1-R9: stableOwner is the first stable owner this legacy device learned about.
+        // Keep it (do NOT min-merge conflicting sources); fall back to incoming's hint only when empty.
+        var stableOwnerSeen = local.stableOwner
+        if (stableOwnerSeen.isEmpty()) stableOwnerSeen = incoming.stableOwner
+        if (stableOwnerSeen.isEmpty() && local.legacyClaim && !incoming.legacyClaim) {
+            stableOwnerSeen = incOwner
+        }
         val stableOwnerKnown = stableOwnerSeen.isNotEmpty()
 
         var owner = prevOwner
@@ -321,11 +323,15 @@ object SpaceDocMerge {
         // B1-R：只有发送者就是 incoming 文档写明的域主时才采纳它的稳定文档；
         // 新设备（待分配、刚加入）转发的稳定文档不能触发迁移采纳，否则它会用空设备表/空水位
         // 覆盖掉老空间的 viaLegacy 标记与降级水位。
+        // B1-R9: if a stable owner was already recorded, only that owner's doc can be adopted
+        // (an old-owner doc replay must not roll back a transfer); without a recorded owner keep
+        // the original monotonic revision guard.
         val migrationAdopt = local.legacyClaim && !incoming.legacyClaim && incOwner.isNotEmpty() &&
-            snd == incOwner
+            snd == incOwner && (local.stableOwner.isEmpty() || incOwner == local.stableOwner) &&
+            (local.stableOwner.isNotEmpty() || incoming.revision >= local.revision)
         // B1-R7 ownerConfirm: keep legacyClaim until the real owner doc arrives.
         val ownerConfirm = local.legacyClaim && !incoming.legacyClaim && incOwner.isNotEmpty() &&
-            incOwner == prevOwner
+            incOwner == prevOwner && prevOwner == localDevice
         // B1-R8: once any stable doc named a domain owner, a tie between two legacy claims must NOT
         // pick min-id and clear claim; keep the claim and wait for that owner's own doc.
         var legacyClaim = local.legacyClaim && !migrationAdopt && !ownerConfirm &&
