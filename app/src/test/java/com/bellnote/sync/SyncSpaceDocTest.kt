@@ -494,6 +494,46 @@ class SyncSpaceDocTest {
         // 成员自己收到回包后仍能改自己新事项
         assertTrue(SyncVisibility.canEditEvent(r.doc, tNew, member))
     }
+
+    @Test
+    fun 审查B1R_管理员任内改删成员事项的合法历史版本_降级后不被过滤掉() {
+        val t = id(100)
+        val base = sampleDoc()
+        // 管理员在任内改了成员创建的事项（版本作者=admin），并删除过（墓碑版本作者=admin）
+        val editV = version(t, admin, seq = 5, title = "管理员改后的标题")
+        val delV = version(t, admin, seq = 6, title = "管理员删除的墓碑").copy(
+            content = TodoContent.TOMBSTONE.copy(title = content("管理员删除的墓碑").title)
+        )
+        // 之后域主把 admin 降为成员
+        val demoted = base.copy(
+            devices = base.devices.map { if (it.deviceId == admin) it.copy(role = SyncRole.MEMBER) else it },
+            events = mapOf(t to EventMeta(t, member, EventSyncPolicy.ALL_DEVICES, rev = 3, updatedBy = owner))
+        )
+        assertFalse("按当前角色算 admin 已无权改别人事项", SyncDocMergeEngine.authorAllowed(demoted, editV))
+        // 已在本机历史里的版本必须保留，不能被降级擦掉（否则修改回滚/删除墓碑被擦导致复活）
+        val r = SyncDocMergeEngine.prepare(
+            demoted, listOf(editV, delV), emptyList(), demoted.copy(publisher = owner),
+            owner, owner, "域主手机", 5000
+        )
+        assertEquals(0, r.rejectedUnauthorized)
+        assertTrue(r.localVersions.any { it.key == editV.key })
+        assertTrue(r.localVersions.any { it.key == delV.key })
+        // 别的设备已经收到过的同 key 历史版本（本地版本表里也有）同样放行
+        val r2 = SyncDocMergeEngine.prepare(
+            demoted, listOf(editV), listOf(editV), demoted.copy(publisher = owner),
+            owner, owner, "域主手机", 5000
+        )
+        assertEquals(0, r2.rejectedUnauthorized)
+        assertTrue(r2.incomingVersions.any { it.key == editV.key })
+        // 降级之后新写、本地从没见过的越权版本仍要拒
+        val newBad = version(t, admin, seq = 7, title = "降级后离线乱改")
+        val r3 = SyncDocMergeEngine.prepare(
+            demoted, listOf(editV), listOf(newBad), demoted.copy(publisher = admin),
+            admin, owner, "域主手机", 5000
+        )
+        assertEquals(1, r3.rejectedUnauthorized)
+        assertTrue(r3.incomingVersions.none { it.key == newBad.key })
+    }
 }
 
 /** 复用一个真正旧格式（v1）的空间数据，避免依赖 PairCode.newSpace 的随机输出。 */

@@ -641,9 +641,12 @@ object SyncDocMergeEngine {
         // 旧版 App（v1/v2 快照、没有空间文档）在老空间迁移期不按作者过滤：那时没有角色概念。
         val legacyIncoming = incomingDoc == null && (localDoc.legacyClaim || localDoc.ownerDevice.isEmpty())
         var rejected = 0
-        val localAllowed = localVersions.filter { authorAllowed(doc, it) }
+        // B1-R：本机版本表里已经落库的版本是既成事实 —— 不能因为作者后来被降级就把合法历史版本擦掉
+        // （尤其删除墓碑被擦会导致事项复活）。只拒绝「降级之后新写、本地从未见过」的越权版本。
+        val knownKeys = localVersions.mapTo(HashSet()) { it.key }
+        val localAllowed = localVersions.toList()
         val incomingAllowed = incomingVersions.filter { v ->
-            val ok = legacyIncoming || authorAllowed(doc, v)
+            val ok = legacyIncoming || v.key in knownKeys || authorAllowed(doc, v)
             if (!ok) rejected++
             ok
         }
