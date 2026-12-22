@@ -92,6 +92,7 @@ object LocalLlm {
             appendLine("屏幕文字：明天 9:00 交实验报告 / 周五晚自习带卷子")
             appendLine("输出：[{\"title\":\"交实验报告\",\"time\":\"2026-11-14 09:00\",\"duration\":15},{\"title\":\"带卷子\",\"time\":\"2026-11-14 19:00\",\"duration\":15}]")
             appendLine("规则：time 用 yyyy-MM-dd HH:mm 且必须晚于现在；认不出时间的条目不要输出；title 不超过 20 个字；至少输出一条。")
+            appendLine("跨天时间段（如 周四20:00 待到 周五04:00）：time 用开始时间，duration 是到结束时间的总分钟数（例：480），结束时间写进 note。")
             appendLine("屏幕文字：")
             append(screenText.take(MAX_INPUT_CHARS))
             appendLine()

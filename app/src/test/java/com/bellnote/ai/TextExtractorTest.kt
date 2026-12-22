@@ -56,4 +56,12 @@ class TextExtractorTest {
         assertTrue(prompt.contains("只输出一个 JSON 数组"))
         assertTrue(prompt.contains("yyyy-MM-dd HH:mm"))
     }
+
+    @Test
+    fun `系统提示要求跨天时间段用开始时间并照实算时长`() {
+        val prompt = TextExtractor.systemPrompt(now)
+        assertTrue(prompt.contains("跨天 / 时间段"))
+        assertTrue(prompt.contains("time 用**开始**时间"))
+        assertTrue(prompt.contains("20:00 到次日 04:00 → 480"))
+    }
 }

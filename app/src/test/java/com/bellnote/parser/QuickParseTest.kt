@@ -162,6 +162,46 @@ class QuickParseTest {
     }
 
     @Test
+    fun `跨天区间 周四晚八点到周五早四点`() {
+        val text = "周四晚上八点去图书馆，待到周五早上四点"
+        val result = parsed(text)
+        assertNotNull(result)
+        assertEquals("去图书馆", result!!.title)
+        assertEquals("2026-11-12T20:00", timeOf(text))
+        assertEquals(480, result.durationMinutes)
+    }
+
+    @Test
+    fun `跨零点区间 今晚到明天早上`() {
+        val text = "今晚十点值班到明天早上六点"
+        val result = parsed(text)
+        assertNotNull(result)
+        assertEquals("值班", result!!.title)
+        assertEquals("2026-11-11T22:00", timeOf(text))
+        assertEquals(480, result.durationMinutes)
+    }
+
+    @Test
+    fun `跨天区间 周五下午到周六上午`() {
+        val text = "周五下午三点到周六上午十点开会"
+        val result = parsed(text)
+        assertNotNull(result)
+        assertEquals("开会", result!!.title)
+        assertEquals("2026-11-13T15:00", timeOf(text))
+        assertEquals(1140, result.durationMinutes)
+    }
+
+    @Test
+    fun `跨天区间 冒号加短横带星期`() {
+        val text = "周四20:00-周五04:00图书馆"
+        val result = parsed(text)
+        assertNotNull(result)
+        assertEquals("图书馆", result!!.title)
+        assertEquals("2026-11-12T20:00", timeOf(text))
+        assertEquals(480, result.durationMinutes)
+    }
+
+    @Test
     fun `明晚十点之前交作业 之前不进标题 十点是晚上`() {
         val result = parsed("明晚十点之前交数学物理方法作业")
         assertNotNull(result)

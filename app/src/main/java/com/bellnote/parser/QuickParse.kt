@@ -51,8 +51,18 @@ object QuickParse {
         "(上午|早上|早晨|凌晨|中午|下午|傍晚|晚上|夜里|晚)?\\s*(\\d{1,2})\\s*[:：点时]\\s*(半|\\d{1,2})?\\s*分?"
     )
 
-    /** 起止之间只允许出现这些连接符：「九点五十到十一点二十五」「9:50-11:25」。 */
-    private val RANGE_SEPARATOR = Regex("^(到|至|~|～|-|—|－|–)$")
+    /**
+     * 起止时间之间的「连接词 + 可选的结束日期词」：
+     * 「到 / 至 / 待到 / 直到 / -」后面可以跟 周五 / 明天 / 12月25日 / 次日 等。
+     * 连接词前面允许有标题文字（「去图书馆，待到周五」里的「去图书馆，」要留在标题里），
+     * 所以这里只匹配 between 的结尾一段，不要求整段都是连接符。
+     */
+    private val RANGE_LINK = Regex(
+        "(?:(?:一直|持续|再)?(?:待到|呆到|待至|呆至|等到|直到|到|至)|[~～\\-—－–])\\s*" +
+            "(?:(?:(下|这|本)?(?:周|星期|礼拜)([一二三四五六日天])" +
+            "|(\\d{1,2})\\s*月\\s*(\\d{1,2})\\s*[日号]?" +
+            "|(大后天|后天|明天|明日|今天|今日|次日|翌日|第二天)))?\\s*(?:的)?\\s*$"
+    )
 
     /**
      * 时间点前后紧贴的期限词：「十点之前交作业」「截止到十点」。
@@ -141,17 +151,24 @@ object QuickParse {
                 }
             }
             if (date == null) {
-                for ((word, dayWord) in DAY_WORDS) {
-                    if (rest.contains(word)) {
-                        date = nowDate.toLocalDate().plusDays(dayWord.plusDays.toLong())
-                        dateExplicit = true
-                        todayExplicit = dayWord.plusDays == 0
-                        rest = rest.replace(
-                            word,
-                            if (dayWord.period.isEmpty()) " " else " ${dayWord.period} "
-                        )
-                        break
+                // 取原文里最先出现的那个日期词，而不是字典里排前面的那个：
+                // 「今晚十点值班到明天早上六点」的起点是今晚，不能因为句尾有「明天」就先拿明天。
+                val hit = DAY_WORDS.entries
+                    .mapNotNull { (word, dayWord) ->
+                        val at = rest.indexOf(word)
+                        if (at >= 0) Triple(word, dayWord, at) else null
                     }
+                    .sortedWith(compareBy<Triple<String, DayWord, Int>> { it.third }.thenByDescending { it.first.length })
+                    .firstOrNull()
+                if (hit != null) {
+                    val (word, dayWord) = hit
+                    date = nowDate.toLocalDate().plusDays(dayWord.plusDays.toLong())
+                    dateExplicit = true
+                    todayExplicit = dayWord.plusDays == 0
+                    rest = rest.replaceFirst(
+                        word,
+                        if (dayWord.period.isEmpty()) " " else " ${dayWord.period} "
+                    )
                 }
             }
         }
@@ -173,29 +190,84 @@ object QuickParse {
 
         var startHour = times[0].hour
         var startMinute = times[0].minute
-        var timeMatch: IntRange? = times[0].match.range
+        var removeRanges = mutableListOf(times[0].match.range)
+        val startBaseDate = date ?: nowDate.toLocalDate()
         for (i in 0 until times.size - 1) {
             val from = times[i]
             val to = times[i + 1]
-            val between = rest.substring(from.match.range.last + 1, to.match.range.first).trim()
-            if (!RANGE_SEPARATOR.matches(between)) continue
+            val betweenStart = from.match.range.last + 1
+            val between = rest.substring(betweenStart, to.match.range.first)
+            val link = RANGE_LINK.find(between) ?: continue
             // 「下午两点到四点半」：终点没写上午/下午，跟着起点的下午走；
             // 但「22:00 到 01:00」这种跨零点的，加 12 小时反而更早，就不加
             val samePeriod = to.hour < 12 && from.hour >= 12 &&
                 (to.hour + 12) * 60 + to.minute > from.hour * 60 + from.minute
             val endHour = if (to.match.groupValues[1].isBlank() && samePeriod) to.hour + 12 else to.hour
             if (endHour !in 0..23) continue
-            var span = (endHour * 60 + to.minute) - (from.hour * 60 + from.minute)
-            if (span <= 0) span += 24 * 60 // 跨零点，比如 22:00 到 01:00
-            duration = span.coerceIn(5, 24 * 60)
+
+            val startDateTime = LocalDateTime.of(startBaseDate, LocalTime.of(from.hour, from.minute))
+
+            // 结束日期词。周X 相对开始那天往后找（「周四…待到周五」= 下一天）；
+            // 明天/后天按原文相对今天，次日/第二天相对开始那天。
+            var endDate: LocalDate? = null
+            val weekdayPrefix = link.groupValues[1]
+            val weekdayChar = link.groupValues[2]
+            val month = link.groupValues[3].toIntOrNull()
+            val day = link.groupValues[4].toIntOrNull()
+            val dayWord = link.groupValues[5]
+            if (weekdayChar.isNotEmpty()) {
+                WEEKDAY_MAP[weekdayChar]?.let { target ->
+                    var ahead = (target.value - startBaseDate.dayOfWeek.value + 7) % 7
+                    if (weekdayPrefix == "下") ahead += 7
+                    endDate = startBaseDate.plusDays(ahead.toLong())
+                }
+            } else if (month != null && day != null) {
+                runCatching { LocalDate.of(startBaseDate.year, month, day) }.getOrNull()?.let { d ->
+                    endDate = if (d.isBefore(startBaseDate)) d.plusYears(1) else d
+                }
+            } else if (dayWord.isNotEmpty()) {
+                endDate = when (dayWord) {
+                    "今天", "今日" -> nowDate.toLocalDate()
+                    "明天", "明日" -> nowDate.toLocalDate().plusDays(1)
+                    "后天" -> nowDate.toLocalDate().plusDays(2)
+                    "大后天" -> nowDate.toLocalDate().plusDays(3)
+                    "次日", "翌日", "第二天" -> startBaseDate.plusDays(1)
+                    else -> null
+                }
+            }
+            if (endDate == null) {
+                // 没写结束日期：终点时刻比起点晚 → 同一天；否则就是跨了零点（如 22:00 到 01:00）
+                val startClock = from.hour * 60 + from.minute
+                val endClock = endHour * 60 + to.minute
+                endDate = if (endClock > startClock) startBaseDate else startBaseDate.plusDays(1)
+            }
+            var endDateTime = LocalDateTime.of(endDate, LocalTime.of(endHour, to.minute))
+            if (!endDateTime.isAfter(startDateTime)) {
+                // 明写了日期词但结束不晚于开始：周X 顺到下一周、月日顺到明年；其余顺到次日
+                endDateTime = when {
+                    weekdayChar.isNotEmpty() -> endDateTime.plusWeeks(1)
+                    month != null -> endDateTime.plusYears(1)
+                    else -> endDateTime.plusDays(1)
+                }
+            }
+            val span = java.time.Duration.between(startDateTime, endDateTime).toMinutes()
+            if (span <= 0) continue
+            duration = span.coerceIn(5, 24 * 60).toInt()
             startHour = from.hour
             startMinute = from.minute
-            timeMatch = from.match.range.first..to.match.range.last
+            // 只剪掉两个时间点 + 中间的连接词/结束日期词，中间夹着的「去图书馆」要留在标题里
+            removeRanges = mutableListOf(
+                from.match.range,
+                (betweenStart + link.range.first)..(betweenStart + link.range.last),
+                to.match.range
+            )
             break
         }
         val h = startHour
         if (h !in 0..23 || startMinute !in 0..59) return null
-        timeMatch?.let { rest = removeTimeWithDeadline(rest, it) }
+        removeRanges.sortedByDescending { it.first }.forEach { range ->
+            rest = removeTimeWithDeadline(rest, range)
+        }
 
         val baseDate = date ?: nowDate.toLocalDate()
         var start: LocalDateTime
