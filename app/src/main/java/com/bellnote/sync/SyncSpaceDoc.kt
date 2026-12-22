@@ -305,8 +305,11 @@ object SpaceDocMerge {
         // 迁移期临时自称只用于第一次相遇：任何一次合并后都锁定为确定域主，不再长期保留 claim。
         var legacyClaim = false
         // 本地还是老空间的临时自称，但对方已经是稳定文档（legacyClaim=false）：直接采纳对方的域主。
+        // B1-R：只有发送者就是 incoming 文档写明的域主时才采纳它的稳定文档；
+        // 新设备（待分配、刚加入）转发的稳定文档不能触发迁移采纳，否则它会用空设备表/空水位
+        // 覆盖掉老空间的 viaLegacy 标记与降级水位。
         val migrationAdopt = local.legacyClaim && !incoming.legacyClaim && incOwner.isNotEmpty() &&
-            incoming.revision >= local.revision
+            incoming.revision >= local.revision && snd == incOwner
         var name = local.name
         var epoch = maxOf(local.epoch, incoming.epoch)
         var revision = local.revision
@@ -709,20 +712,33 @@ object SyncDocMergeEngine {
         // 有版本但没元数据 = 旧数据：自动已勾选、名单全部设备、创建者归域主。
         var doc = SpaceDocMerge.legacyAutoCheck(merged, ids)
         // B1-R 旧空间迁移：旧版 App 没有角色门槛，任何老设备在升级前改/删别人的事项都是合法历史。
-        // 首次确定域主时，把已知每个 viaLegacy 老设备的当前最大 seq 记为水位；
-        // 之后新设备（localVersions 为空）收到这些历史版本（含删除墓碑）也按水位接受，不因 creator 归域主而拒。
-        val legacyDevices = doc.devices.filter { it.viaLegacy }.map { it.deviceId }.toSet()
-        if (legacyDevices.isNotEmpty()) {
+        // 迁移窗口内（还有 viaLegacy 老设备 / 本地仍是 legacyClaim / 尚无域主），把所有出现在版本里的
+        // 未知作者也登记为 viaLegacy 成员，并把已知最大 seq 记成水位（只写一次，之后不抬高）：
+        //  · 老成员一直不升级、只发 v1/v2 无文档旧快照 → 也能按水位接受它的历史编辑与删除墓碑；
+        //  · 域主本机早先收到、但设备表里还没有这个作者的旧版本 → 新设备收到时同样不拒。
+        // 已有水位的作者（降级/移出/离任时写的）不重复登记、不改角色：被移出的设备不会被重新拉回。
+        val legacyWindow = localDoc.legacyClaim || localDoc.ownerDevice.isEmpty() ||
+            doc.devices.any { it.viaLegacy }
+        if (legacyWindow) {
             val caps = HashMap(doc.roleSeqCaps)
-            // 只给还没写水位的旧设备固化一次；已有的水位不能因为后来收到更多版本就抬高，
-            // 否则迁移后新写的越权版本也会被算成「历史合法」。
-            for (v in localVersions) if (v.deviceId in legacyDevices && caps[v.deviceId] == null) {
-                caps[v.deviceId] = forEachMax(localVersions, incomingVersions, v.deviceId)
+            val devices = doc.devices.toMutableList()
+            val authors = LinkedHashSet<String>()
+            for (v in localVersions) if (SyncIds.isHexId(v.deviceId)) authors.add(v.deviceId)
+            for (v in incomingVersions) if (SyncIds.isHexId(v.deviceId)) authors.add(v.deviceId)
+            for (a in authors) {
+                val d = doc.device(a)
+                if (d == null) {
+                    if (caps[a] == null) {
+                        devices.add(SpaceDevice(a, "", SyncRole.MEMBER, viaLegacy = true, lastSyncAt = now))
+                        caps[a] = forEachMax(localVersions, incomingVersions, a)
+                    }
+                } else if (d.viaLegacy && caps[a] == null) {
+                    caps[a] = forEachMax(localVersions, incomingVersions, a)
+                }
             }
-            for (v in incomingVersions) if (v.deviceId in legacyDevices && caps[v.deviceId] == null) {
-                caps[v.deviceId] = forEachMax(localVersions, incomingVersions, v.deviceId)
+            if (devices.size != doc.devices.size || caps != doc.roleSeqCaps) {
+                doc = doc.copy(devices = devices, roleSeqCaps = caps)
             }
-            if (caps != doc.roleSeqCaps) doc = doc.copy(roleSeqCaps = caps)
         }
         // 旧版 App（v1/v2 快照、没有空间文档）在老空间迁移期不按作者过滤：那时没有角色概念。
         val legacyIncoming = incomingDoc == null && (localDoc.legacyClaim || localDoc.ownerDevice.isEmpty())

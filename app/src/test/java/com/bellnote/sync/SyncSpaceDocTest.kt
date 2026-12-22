@@ -617,6 +617,66 @@ class SyncSpaceDocTest {
         )
         assertTrue(r2.incomingVersions.none { it.key == newBad.key })
     }
+
+    @Test
+    fun 审查B1R_旧快照入口_未升级老成员的历史编辑与删除墓碑也按水位接受() {
+        val c = id(7)
+        val seedA = SpaceDocMerge.legacySeed(owner, "老手机A", 1000)
+        val seedB = SpaceDocMerge.legacySeed(member, "老手机B", 1000)
+        val aDoc = SpaceDocMerge.merge(seedA, seedB.copy(publisher = member), member, owner, "老手机A", 2000)
+        val tEdit = id(102)
+        val tDel = id(103)
+        val editV = version(tEdit, c, seq = 9, title = "老成员C升级前改的标题")
+        val delV = version(tDel, c, seq = 8, title = "老成员C升级前删除墓碑").copy(
+            content = TodoContent.TOMBSTONE.copy(title = content("老成员C升级前删除墓碑").title)
+        )
+        // C 一直没升级、只发 v1/v2 无文档旧快照：迁移窗口内登记为 viaLegacy 成员并写水位
+        val r = SyncDocMergeEngine.prepare(aDoc, emptyList(), listOf(editV, delV), null, "", owner, "老手机A", 5000)
+        assertEquals(0, r.rejectedUnauthorized)
+        assertTrue(r.incomingVersions.any { it.key == editV.key })
+        assertTrue(r.incomingVersions.any { it.key == delV.key })
+        val added = r.doc.device(c)
+        assertNotNull(added)
+        assertEquals(SyncRole.MEMBER, added!!.role)
+        assertTrue(added.viaLegacy)
+        assertEquals(9L, r.doc.roleSeqCaps[c])
+        // 新设备 D 收到迁移后的完整快照：C 的编辑与墓碑同样接受
+        val fresh = id(6)
+        val ownerDoc = r.doc.copy(
+            devices = r.doc.devices + SpaceDevice(fresh, "新手机", SyncRole.MEMBER),
+            revision = r.doc.revision + 1
+        )
+        val r2 = SyncDocMergeEngine.prepare(
+            ownerDoc, emptyList(), listOf(editV, delV), ownerDoc.copy(publisher = owner),
+            owner, fresh, "新手机", 6000
+        )
+        assertEquals(0, r2.rejectedUnauthorized)
+        assertTrue(r2.incomingVersions.any { it.key == editV.key })
+        assertTrue(r2.incomingVersions.any { it.key == delV.key })
+    }
+
+    @Test
+    fun 审查B1R_新设备抢先发v3文档_不得清掉旧空间viaLegacy与水位() {
+        val fresh = id(6)
+        val seedO = SpaceDocMerge.legacySeed(owner, "老手机O", 1000)
+        val dDoc = SpaceDoc(
+            name = "我的空间", ownerDevice = owner, epoch = 0, legacyClaim = false,
+            devices = listOf(SpaceDevice(fresh, "新手机", SyncRole.PENDING)),
+            publisher = fresh
+        )
+        // 新设备 D 用旧空间的 v3 码加入后先发来稳定空文档（rev=0）——不能触发 migrationAdopt
+        val merged = SpaceDocMerge.merge(seedO, dDoc, fresh, owner, "老手机O", 2000)
+        assertEquals(owner, merged.ownerDevice)
+        assertTrue(merged.device(owner)!!.viaLegacy)
+        assertEquals(SyncRole.PENDING, merged.device(fresh)!!.role)
+        // 老成员 B 的旧快照仍被接受，并登记 viaLegacy+水位
+        val oldV = version(id(104), member, seq = 4, title = "B 升级前的旧编辑")
+        val r = SyncDocMergeEngine.prepare(merged, emptyList(), listOf(oldV), null, "", owner, "老手机O", 3000)
+        assertEquals(0, r.rejectedUnauthorized)
+        assertTrue(r.incomingVersions.any { it.key == oldV.key })
+        assertTrue(r.doc.device(member)!!.viaLegacy)
+        assertEquals(4L, r.doc.roleSeqCaps[member])
+    }
 }
 
 /** 复用一个真正旧格式（v1）的空间数据，避免依赖 PairCode.newSpace 的随机输出。 */
