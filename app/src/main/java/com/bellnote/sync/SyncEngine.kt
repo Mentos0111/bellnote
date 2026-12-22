@@ -811,10 +811,15 @@ class SyncEngine(context: Context) {
      * 一致 → 版本表 + rekey + todos 增改删在同一个 SQLite 事务里提交（H4），
      * 然后把系统日历的写入按待重试队列处理；写失败的条数如实返回。
      */
+    /** Compare docs ignoring lastSyncAt: prepare() stamps it with a new now on every preview/confirm call. */
+    private fun applyCompareDoc(doc: SpaceDoc?): String? = doc?.let {
+        SpaceDocCodec.encode(it.copy(devices = it.devices.map { d -> d.copy(lastSyncAt = 0L) }))
+    }
+
     fun applyImport(inspection: ImportInspection, requestAutoSync: Boolean = true): ApplyReport = SyncGate.withLock {
         val fresh = inspectImportLocked(inspection.bytes)
         if (fresh.plan.fingerprint != inspection.plan.fingerprint ||
-            fresh.doc?.let { SpaceDocCodec.encode(it) } != inspection.doc?.let { SpaceDocCodec.encode(it) }
+            applyCompareDoc(fresh.doc) != applyCompareDoc(inspection.doc)
         ) {
             throw SyncFormatException("preview-stale")
         }
