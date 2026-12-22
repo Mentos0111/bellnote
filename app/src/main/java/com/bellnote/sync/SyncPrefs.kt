@@ -39,6 +39,7 @@ object SyncPrefs {
     private const val KEY_SPACE_NAME = "space_name"
     private const val KEY_OWNER = "owner_device"
     private const val KEY_EPOCH = "space_epoch"
+    private const val KEY_SPACE_REV = "space_revision"
     private const val KEY_LEGACY_MIGRATED = "legacy_migrated_v1"
 
     private fun sp(context: Context): SharedPreferences =
@@ -59,7 +60,8 @@ object SyncPrefs {
         )?.copy(
             spaceName = s.getString(KEY_SPACE_NAME, null),
             ownerDevice = s.getString(KEY_OWNER, "") ?: "",
-            epoch = s.getInt(KEY_EPOCH, 0)
+            epoch = s.getInt(KEY_EPOCH, 0),
+            revision = s.getLong(KEY_SPACE_REV, 0L)
         )
     }
 
@@ -78,11 +80,12 @@ object SyncPrefs {
     }
 
     /** 只更新空间名的拷贝字段（不碰游标/摘要/钥匙）。 */
-    fun updateSpaceMeta(context: Context, name: String?, owner: String, epoch: Int) {
+    fun updateSpaceMeta(context: Context, name: String?, owner: String, epoch: Int, revision: Long = 0L) {
         sp(context).edit()
             .putString(KEY_SPACE_NAME, name)
             .putString(KEY_OWNER, owner)
             .putInt(KEY_EPOCH, epoch)
+            .putLong(KEY_SPACE_REV, revision)
             .apply()
     }
 
@@ -133,6 +136,7 @@ object SyncPrefs {
             .putString(KEY_SPACE_NAME, space.spaceName)
             .putString(KEY_OWNER, space.ownerDevice)
             .putInt(KEY_EPOCH, space.epoch)
+            .putLong(KEY_SPACE_REV, space.revision)
             .apply()
     }
 
@@ -150,6 +154,7 @@ object SyncPrefs {
             .putString(KEY_SPACE_NAME, space.spaceName)
             .putString(KEY_OWNER, space.ownerDevice)
             .putInt(KEY_EPOCH, space.epoch)
+            .putLong(KEY_SPACE_REV, space.revision)
             .remove(KEY_PUBLISHED_DIGEST)
             .remove(KEY_LAST_PUBLISHED_AT)
             .remove(KEY_LAST_FETCH_SECONDS)

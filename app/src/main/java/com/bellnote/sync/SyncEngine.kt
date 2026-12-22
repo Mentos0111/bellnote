@@ -71,15 +71,22 @@ class SyncEngine(context: Context) {
         val conflicts: Int = 0,
         val received: Int = 0,
         val sent: Int = 0,
-        val error: String? = null
+        val error: String? = null,
+        /** 按最新角色表被拒绝的越权版本数（B1；界面显示）。 */
+        val rejectedUnauthorized: Int = 0
     )
 
     data class ExportResult(val bytes: ByteArray, val versionCount: Int)
 
     /** 预览结果：只保留原始包 + 当时算出的计划（含状态摘要 fingerprint）+ 合并后的空间文档。 */
-    data class ImportInspection(val bytes: ByteArray, val plan: ImportPlan, val doc: SpaceDoc? = null)
+    data class ImportInspection(
+        val bytes: ByteArray,
+        val plan: ImportPlan,
+        val doc: SpaceDoc? = null,
+        val rejectedUnauthorized: Int = 0
+    )
 
-    data class ApplyReport(val diff: ImportDiff, val calendarFailures: Int)
+    data class ApplyReport(val diff: ImportDiff, val calendarFailures: Int, val rejectedUnauthorized: Int = 0)
 
     data class MaterializeReport(
         val added: Int,
@@ -94,7 +101,9 @@ class SyncEngine(context: Context) {
         val doc = SyncPrefs.spaceDoc(app)
         val deviceId = SyncPrefs.deviceId(app)
         val versions = repo.loadVersions()
-        val visibleVersions = SyncVisibility.filterLocalVersions(doc, versions, deviceId)
+        val role = doc?.roleOf(deviceId) ?: SyncRole.PENDING
+        val pending = space != null && role == SyncRole.PENDING
+        val visibleVersions = if (pending) emptyList() else SyncVisibility.filterLocalVersions(doc, versions, deviceId)
         val conflicts = SyncLedger(visibleVersions).conflicts().size
         Status(
             enabled = space != null,
@@ -114,14 +123,15 @@ class SyncEngine(context: Context) {
             skippedSystemEvents = SyncPrefs.skippedSystemEvents(app),
             pendingSystemEvents = SyncDb.pendingEventIds(repo.database()).size,
             calendarUnavailable = SyncPrefs.calendarUnavailable(app),
-            spaceName = doc?.name ?: space?.spaceName ?: "",
-            role = doc?.roleOf(deviceId) ?: SyncRole.PENDING,
+            // B6：待分配设备什么都不暴露：空间名 / 设备列表 / 退出设备一律清空。
+            spaceName = SyncStatusPrivacy.spaceName(doc, deviceId),
+            role = role,
             myDeviceId = deviceId,
-            myDeviceName = doc?.device(deviceId)?.name ?: SyncPrefs.deviceName(app),
-            devices = doc?.devices ?: emptyList(),
-            leftDevices = doc?.leftDevices ?: emptySet(),
-            epoch = doc?.epoch ?: space?.epoch ?: 0,
-            legacyClaim = doc?.legacyClaim ?: false
+            myDeviceName = SyncPrefs.deviceName(app),
+            devices = SyncStatusPrivacy.devices(doc, deviceId),
+            leftDevices = SyncStatusPrivacy.leftDevices(doc, deviceId),
+            epoch = if (pending) 0 else (doc?.epoch ?: space?.epoch ?: 0),
+            legacyClaim = if (pending) false else (doc?.legacyClaim ?: false)
         )
     }
 
@@ -148,10 +158,10 @@ class SyncEngine(context: Context) {
             val old = SyncPrefs.space(app)
             if (old != null && !old.hasV3Meta()) {
                 val updated = old.copy(
-                    spaceName = doc.name, ownerDevice = doc.ownerDevice, epoch = doc.epoch
+                    spaceName = doc.name, ownerDevice = doc.ownerDevice, epoch = doc.epoch, revision = doc.revision
                 )
                 // 只更新 meta 字段，保留游标/摘要（不触发重发）
-                SyncPrefs.updateSpaceMeta(app, updated.spaceName, updated.ownerDevice, updated.epoch)
+                SyncPrefs.updateSpaceMeta(app, updated.spaceName, updated.ownerDevice, updated.epoch, updated.revision)
             }
         } catch (e: Exception) {
         }
@@ -166,7 +176,11 @@ class SyncEngine(context: Context) {
     }
 
     fun conflictOutcomes(): List<TodoOutcome> = SyncGate.withLock {
-        SyncLedger(repo.loadVersions()).conflicts()
+        ensureMigratedLocked()
+        val doc = SyncPrefs.spaceDoc(app)
+        val deviceId = SyncPrefs.deviceId(app)
+        // B4：只有本机当前可见的版本才能出现在冲突页；被隐藏的事项不泄露、不显示。
+        SyncLedger(SyncVisibility.filterLocalVersions(doc, repo.loadVersions(), deviceId)).conflicts()
     }
 
     fun space(): SyncSpace? = SyncPrefs.space(app)
@@ -184,7 +198,8 @@ class SyncEngine(context: Context) {
                 val full = space.copy(
                     spaceName = doc?.name ?: space.spaceName ?: SyncSpaceName.DEFAULT_OLD_SPACE,
                     ownerDevice = doc?.ownerDevice ?: space.ownerDevice,
-                    epoch = doc?.epoch ?: space.epoch
+                    epoch = doc?.epoch ?: space.epoch,
+                    revision = doc?.revision ?: space.revision
                 )
                 PairCode.encode(full)
             }
@@ -287,15 +302,26 @@ class SyncEngine(context: Context) {
             epoch = space.epoch,
             legacyClaim = legacyCode,
             devices = listOf(
-                SpaceDevice(deviceId, deviceName, SyncRole.PENDING, viaLegacy = legacyCode)
-            )
+                // B8：新码加入先「待分配」；用 v1/v2 旧配对码进来的老设备直接先当成员（规则 G），
+                // 否则旧域主只会发无空间文档的旧快照时，它永远是待分配、一个事项都收不到。
+                SpaceDevice(
+                    deviceId, deviceName,
+                    if (legacyCode) SyncRole.MEMBER else SyncRole.PENDING,
+                    viaLegacy = legacyCode
+                )
+            ),
+            revision = space.revision
         )
         SyncPrefs.saveSpaceDoc(app, doc)
         // 加入时本机已有事项全部默认不勾（从零开始勾）；只有旧快照导入时才按老数据迁移。
         bootstrapVersions()
         if (space.scope == SyncScope.ALL_CALENDAR) captureCalendarLocked()
         refreshSummaryCacheLocked()
-        SyncPrefs.setLastResult(app, "已加入同步空间「$displayName」（待分配）")
+        SyncPrefs.setLastResult(
+            app,
+            if (legacyCode) "已用旧配对码加入同步空间「$displayName」（老设备先当成员）"
+            else "已加入同步空间「$displayName」（待分配）"
+        )
         SyncAutoSync.request(app)
         space
     }
@@ -341,8 +367,8 @@ class SyncEngine(context: Context) {
         val doc = SyncPrefs.spaceDoc(app) ?: return@withLock null
         val deviceId = SyncPrefs.deviceId(app)
         val meta = doc.metaOf(todoId)
-        // 没元数据 = 从未同步过的本机事项，创建者就是本机。
-        val creator = meta?.creatorDevice?.takeIf { it.isNotEmpty() } ?: deviceId
+        // 没元数据 = 从未同步过的本机事项，创建者就是本机；有元数据则用统一口径（空创建者归域主）。
+        val creator = if (meta == null) deviceId else doc.creatorOf(todoId)
         val role = doc.roleOf(deviceId)
         EventPolicyInfo(
             todoId = todoId,
@@ -355,9 +381,10 @@ class SyncEngine(context: Context) {
             canDeleteEverywhere = SyncVisibility.canDeleteEverywhere(doc, todoId, deviceId),
             canManageTargets = SyncAccessRules.canEditEvent(role, deviceId, creator, meta?.creatorLeft == true),
             creatorLeft = meta?.creatorLeft == true,
-            devices = doc.devices.filter { it.role != SyncRole.PENDING && it.deviceId != creator },
+            devices = if (role == SyncRole.PENDING) emptyList()
+            else doc.devices.filter { it.role != SyncRole.PENDING && it.deviceId != creator && it.deviceId !in doc.leftDevices },
             myDeviceId = deviceId,
-            spaceName = doc.name
+            spaceName = if (role == SyncRole.PENDING) "" else doc.name
         )
     }
 
@@ -367,52 +394,75 @@ class SyncEngine(context: Context) {
      * 勾上：若还没有版本，用本机当前内容补一条（别人才会收到）。
      */
     fun setEventPolicy(todoId: String, policy: EventSyncPolicy): Boolean = SyncGate.withLock<Boolean> {
-        val space = SyncPrefs.space(app) ?: throw SyncFormatException("not-enabled")
+        SyncPrefs.space(app) ?: throw SyncFormatException("not-enabled")
         ensureMigratedLocked()
         val deviceId = SyncPrefs.deviceId(app)
         val doc = SyncPrefs.spaceDoc(app) ?: throw SyncFormatException("not-enabled")
         val role = doc.roleOf(deviceId)
         if (role == SyncRole.PENDING) throw SyncFormatException("pending-role")
         val meta = doc.metaOf(todoId)
-        val creator = meta?.creatorDevice?.takeIf { it.isNotEmpty() } ?: deviceId
+        val creator = if (meta == null) deviceId else doc.creatorOf(todoId)
         if (!SyncVisibility.canEditEvent(doc, todoId, deviceId)) throw SyncFormatException("no-permission")
         val allowed = doc.assignedDevices() + creator + deviceId
         val cleanedTargets = policy.targets?.filter { it in allowed }?.toSet()
         val cleaned = EventSyncPolicy(enabled = policy.enabled, targets = if (policy.enabled) cleanedTargets else null)
         val nextDoc = SpaceDocMerge.withEventPolicy(doc, todoId, creator, cleaned, deviceId)
+
+        // B5：先把「勾选」写进文档是为了让底层写版本的门禁放行；但任何一步失败都必须回滚文档、抛错，
+        // 绝不能显示已勾选却没有同步版本（写一半）。
         SyncPrefs.saveSpaceDoc(app, nextDoc)
         var wrote = false
+        var failure: String? = null
         if (cleaned.enabled) {
-            val row = store.findBySyncId(todoId)?.takeIf { it.status == STATUS_ACTIVE }
-            if (row != null) {
-                wrote = try {
-                    SyncLocalHook.onUpsert(app, repo.database(), todoId, contentOf(row))
-                } catch (e: SyncWriteRejectedException) {
-                    false
-                }
-            } else {
-                val db = repo.database()
-                val map = SyncDb.loadCalendarMaps(db).firstOrNull { it.todoId == todoId }
-                val head = outcomeOfLocked(db, todoId)?.content
-                var content: TodoContent? = head?.takeIf { it.present }
-                if (content == null && map != null && map.eventId > 0) {
-                    try {
-                        val lk = calendars.lookupExternalEvent(map.eventId)
-                        if (lk is CalendarRepository.EventLookup.Found) {
-                            content = CalendarScope.toContent(lk.event, deviceId)
+            val db = repo.database()
+            try {
+                val row = store.findBySyncId(todoId)?.takeIf { it.status == STATUS_ACTIVE }
+                if (row != null) {
+                    wrote = SyncLocalHook.onUpsert(app, db, todoId, contentOf(row))
+                } else {
+                    val map = SyncDb.loadCalendarMaps(db).firstOrNull { it.todoId == todoId }
+                    val head = outcomeOfLocked(db, todoId)?.content
+                    var content: TodoContent? = head?.takeIf { it.present }
+                    if (content == null && map != null && map.eventId > 0) {
+                        try {
+                            val lk = calendars.lookupExternalEvent(map.eventId)
+                            if (lk is CalendarRepository.EventLookup.Found) {
+                                content = CalendarScope.toContent(lk.event, deviceId)
+                            }
+                        } catch (e: Exception) {
                         }
-                    } catch (e: Exception) {
+                    }
+                    if (content != null) wrote = emitCalendarIfChangedLocked(db, todoId, content)
+                    else failure = "invalid-content"
+                }
+                // 写完后必须真的存在一条「存在」的可见 head，且不在冲突里；否则算失败。
+                val outcome = outcomeOfLocked(db, todoId)
+                if (failure == null) {
+                    when {
+                        outcome == null || outcome.heads.isEmpty() -> failure = "version-write-failed"
+                        outcome.conflict -> failure = "conflict-pending"
+                        outcome.content == null -> failure = "invalid-content"
                     }
                 }
-                if (content != null) wrote = emitCalendarIfChangedLocked(db, todoId, content)
+            } catch (e: SyncWriteRejectedException) {
+                failure = e.code
+            } catch (e: Exception) {
+                Log.w(TAG, "写同步版本失败：${e.javaClass.simpleName}")
+                failure = "version-write-failed"
             }
         }
-        // 本机被调出自己不是创建者的事项名单 → 立即删本机同步副本（不动自己记的原件）。
+        if (failure != null) {
+            // 回滚文档（rev 不前进）；调用方收到异常后界面必须仍显示未勾选。
+            SyncPrefs.saveSpaceDoc(app, doc)
+            throw SyncWriteRejectedException(failure)
+        }
+        // 本机被调出自己不是创建者的事项名单 → 立即删本机同步副本 + 隐藏版本（不动自己记的原件）。
         if (!SyncVisibility.localVisible(nextDoc, todoId, deviceId) && creator != deviceId) {
             val db = repo.database()
             db.beginTransaction()
             try {
                 cleanupInvisibleLocked(db, setOf(todoId))
+                SyncDb.replaceAll(db, SyncDb.loadAll(db).filterNot { it.todoId == todoId })
                 db.setTransactionSuccessful()
             } finally {
                 db.endTransaction()
@@ -434,7 +484,7 @@ class SyncEngine(context: Context) {
         val next = SpaceDocMerge.rename(doc, SyncPrefs.deviceId(app), valid)
             ?: throw SyncFormatException("not-owner")
         SyncPrefs.saveSpaceDoc(app, next)
-        SyncPrefs.updateSpaceMeta(app, next.name, next.ownerDevice, next.epoch)
+        SyncPrefs.updateSpaceMeta(app, next.name, next.ownerDevice, next.epoch, next.revision)
         SyncPrefs.setLastResult(app, "已改空间名为「${next.name}」")
         SyncAutoSync.request(app)
         true
@@ -478,7 +528,7 @@ class SyncEngine(context: Context) {
         val next = SpaceDocMerge.transferOwner(doc, SyncPrefs.deviceId(app), newOwnerDevice)
             ?: throw SyncFormatException("transfer-failed")
         SyncPrefs.saveSpaceDoc(app, next)
-        SyncPrefs.updateSpaceMeta(app, next.name, next.ownerDevice, next.epoch)
+        SyncPrefs.updateSpaceMeta(app, next.name, next.ownerDevice, next.epoch, next.revision)
         SyncPrefs.setLastResult(app, "已转让域主；原域主现在是管理者")
         SyncAutoSync.request(app)
         true
@@ -525,11 +575,14 @@ class SyncEngine(context: Context) {
         val withMeta = oldSpace.copy(
             spaceName = nextDoc.name,
             ownerDevice = nextDoc.ownerDevice,
-            epoch = maxOf(0, nextDoc.epoch - 1)
+            epoch = maxOf(0, nextDoc.epoch - 1),
+            revision = nextDoc.revision
         )
         val rotated = PairCode.rotate(withMeta, receiveTopics())
-        SyncPrefs.saveRotatedSpace(app, rotated.copy(epoch = nextDoc.epoch))
+        SyncPrefs.saveRotatedSpace(app, rotated.copy(epoch = nextDoc.epoch, revision = nextDoc.revision))
         SyncPrefs.saveSpaceDoc(app, nextDoc.copy(publisher = ""))
+        // 换锁后马上触发一次自动同步：把新的受保护文档发布到新主题（不等域主手动点同步/重开 App）。
+        SyncAutoSync.request(app)
     }
 
     /**
@@ -549,14 +602,22 @@ class SyncEngine(context: Context) {
         val deviceId = SyncPrefs.deviceId(app)
         val name = decoded.spaceName?.takeIf { SyncSpaceName.valid(it) != null } ?: doc.name
         val owner = decoded.ownerDevice.ifEmpty { doc.ownerDevice }
-        val devices = doc.devices.map {
-            if (it.deviceId == deviceId) it.copy(role = if (deviceId == owner) SyncRole.OWNER else SyncRole.PENDING) else it
-        }
+        // B7：重新配对后不再保留旧设备名单（被移出/旧角色会残留）。只留本机（先待分配/域主自己），
+        // 收到域主的新文档（revision 相同或更高）时按它的权威设备表整体替换。
+        val devices = listOf(
+            SpaceDevice(deviceId, SyncPrefs.deviceName(app), if (deviceId == owner) SyncRole.OWNER else SyncRole.PENDING)
+        )
         val nextDoc = doc.copy(
             name = name, ownerDevice = owner, epoch = decoded.epoch, legacyClaim = false,
-            devices = devices, publisher = ""
+            devices = devices, publisher = "", revision = decoded.revision
         )
-        SyncPrefs.saveRotatedSpace(app, decoded.copy(spaceName = name, ownerDevice = owner, epoch = decoded.epoch))
+        SyncPrefs.saveRotatedSpace(
+            app,
+            decoded.copy(
+                spaceName = name, ownerDevice = owner, epoch = decoded.epoch,
+                revision = decoded.revision
+            )
+        )
         SyncPrefs.saveSpaceDoc(app, nextDoc)
         SyncPrefs.setLastResult(app, "已用新配对码重新加入「$name」（本机数据保留）")
         SyncAutoSync.request(app)
@@ -736,7 +797,7 @@ class SyncEngine(context: Context) {
         val plan = ImportPlanner.plan(
             localVersions, active.entries.map { it.key to it.value }, incoming, deviceId
         )
-        return ImportInspection(packageBytes.copyOf(), plan, doc)
+        return ImportInspection(packageBytes.copyOf(), plan, doc, prepared.rejectedUnauthorized)
     }
 
     /**
@@ -778,7 +839,8 @@ class SyncEngine(context: Context) {
         refreshSummaryCacheLocked()
         // 报告口径用与预览同一份 diff（含系统日历记录；applyLedgerLocked 只落 Bellnote 账本）
         val reportDiff = fresh.plan.diff
-        val text = "导入：新增 ${reportDiff.added} / 修改 ${reportDiff.changed} / 删除 ${reportDiff.deleted} / 冲突 ${reportDiff.conflicts}"
+        val text = "导入：新增 ${reportDiff.added} / 修改 ${reportDiff.changed} / 删除 ${reportDiff.deleted} / 冲突 ${reportDiff.conflicts}" +
+            if (fresh.rejectedUnauthorized > 0) " / 拒绝越权版本 ${fresh.rejectedUnauthorized}" else ""
         SyncPrefs.setLastResult(app, text)
         // 同步把数据落进日历/账本后，通知正开着的首页重查列表（以前安卓要切走再回来才看得到新事项）
         if (reportDiff.added > 0 || reportDiff.changed > 0 || reportDiff.deleted > 0) {
@@ -789,7 +851,8 @@ class SyncEngine(context: Context) {
         if (requestAutoSync) SyncAutoSync.request(app)
         ApplyReport(
             diff = ImportDiff(reportDiff.added, reportDiff.changed, reportDiff.deleted, reportDiff.conflicts, reportDiff.conflictIds),
-            calendarFailures = calendarFailures
+            calendarFailures = calendarFailures,
+            rejectedUnauthorized = fresh.rejectedUnauthorized
         )
     }
 
@@ -810,8 +873,14 @@ class SyncEngine(context: Context) {
             val hiddenIds = all.map { it.todoId }.distinct()
                 .filter { !SyncVisibility.localVisible(doc, it, deviceId) }.toSet()
             val visible = SyncVisibility.filterLocalVersions(doc, all, deviceId)
-            if (hiddenIds.isNotEmpty()) cleanupInvisibleLocked(db, hiddenIds)
-            val outcomes = SyncLedger(visible).outcomes()
+            if (hiddenIds.isNotEmpty()) {
+                // B4：隐藏事项的版本必须一起从暂存表删掉，否则后面的对账/物化会把已移出名单的副本又写回来。
+                SyncDb.replaceAll(db, visible)
+                cleanupInvisibleLocked(db, hiddenIds)
+            }
+            // B5：已勾选但本机缺版本的旧待办（例如上次写一半）在这里补写；失败下次再试。
+            repairMissingVersionsLocked(db)
+            val outcomes = SyncLedger(SyncVisibility.filterLocalVersions(doc, SyncDb.loadAll(db), deviceId)).outcomes()
             val applied = applyLedgerLocked(db, outcomes)
             added = applied.added
             changed = applied.changed
@@ -937,6 +1006,7 @@ class SyncEngine(context: Context) {
         var deleted = 0
         var received = 0
         var ignored = 0
+        var rejected = 0
         var publishLines: List<String>? = null
         var publishDigest = ""
         var publishSnapshotId = ""
@@ -975,6 +1045,7 @@ class SyncEngine(context: Context) {
                     added += report.diff.added
                     changed += report.diff.changed
                     deleted += report.diff.deleted
+                    rejected += report.rejectedUnauthorized
                     received++
                     tracker.markSeen(snapId)
                     tracker.onIncomingApplied(snapDigest, stateDigestLocked())
@@ -1045,7 +1116,11 @@ class SyncEngine(context: Context) {
             }
         }
         val conflicts = try {
-            SyncGate.withLock { SyncLedger(repo.loadVersions()).conflicts().size }
+            SyncGate.withLock {
+                val doc = SyncPrefs.spaceDoc(app)
+                val deviceId = SyncPrefs.deviceId(app)
+                SyncLedger(SyncVisibility.filterLocalVersions(doc, repo.loadVersions(), deviceId)).conflicts().size
+            }
         } catch (e: Exception) {
             0
         }
@@ -1054,6 +1129,7 @@ class SyncEngine(context: Context) {
             SyncPrefs.setLastNetSuccessAt(app, System.currentTimeMillis())
             SyncPrefs.setLastNetError(app, "")
             val summary = StringBuilder("新增 $added / 修改 $changed / 删除 $deleted / 冲突 $conflicts")
+            if (rejected > 0) summary.append(" · 拒绝越权版本 $rejected")
             if (sent > 0) summary.append(" · 已发送")
             if (received > 0) summary.append(" · 收到 $received 份")
             if (ignored > 0) summary.append(" · 忽略 $ignored 份坏/旧包")
@@ -1062,7 +1138,7 @@ class SyncEngine(context: Context) {
             SyncPrefs.setLastNetError(app, error ?: "unknown")
             SyncPrefs.setLastNetErrorAt(app, System.currentTimeMillis())
         }
-        return NetSyncResult(ok, added, changed, deleted, conflicts, received, sent, error)
+        return NetSyncResult(ok, added, changed, deleted, conflicts, received, sent, error, rejected)
     }
 
     // ---------------- 账本（纯 DB，事务内） ----------------
@@ -1135,6 +1211,38 @@ class SyncEngine(context: Context) {
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "清理不可见副本失败：${e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    /**
+     * B5 自动补写：某条已勾选、本机是创建者、账本里还有原件，但同步版本表里一条版本都没有
+     * （例如上一次「勾选写版本」失败留下的半截状态）→ 用当前本机内容补一条版本。幂等。
+     */
+    private fun repairMissingVersionsLocked(db: SQLiteDatabase) {
+        val doc = SyncPrefs.spaceDoc(app) ?: return
+        val deviceId = SyncPrefs.deviceId(app)
+        if (!SyncIds.isHexId(deviceId)) return
+        if (doc.roleOf(deviceId) == SyncRole.PENDING) return
+        val present = try {
+            SyncDb.loadAll(db).map { it.todoId }.toSet()
+        } catch (e: Exception) {
+            return
+        }
+        for ((todoId, meta) in doc.events) {
+            if (!meta.policy.enabled) continue
+            val creator = meta.creatorDevice.takeIf { it.isNotEmpty() } ?: doc.ownerDevice
+            if (creator != deviceId) continue
+            if (todoId in present) continue
+            val row = try {
+                store.findBySyncId(todoId)?.takeIf { it.status == STATUS_ACTIVE }
+            } catch (e: Exception) {
+                null
+            } ?: continue
+            try {
+                SyncLocalHook.onUpsert(app, db, todoId, contentOf(row))
+            } catch (e: Exception) {
+                Log.w(TAG, "补写缺失同步版本失败：${e.javaClass.simpleName}")
             }
         }
     }
@@ -1618,10 +1726,12 @@ class SyncEngine(context: Context) {
         if (SyncPrefs.space(app) == null) return 0
         val deviceId = SyncPrefs.deviceId(app)
         if (!SyncIds.isHexId(deviceId)) return 0
+        val docNow = SyncPrefs.spaceDoc(app)
         if (!Prefs.hasCalendarPermission(app)) {
             // 没日历写权限：把有日历需求的标进 pending（可见提示），下次有权限再重试
             val db0 = repo.database()
-            val ledger0 = SyncLedger(SyncDb.loadAll(db0))
+            // B4：只按本机可见版本算；被隐藏/移出名单的事项不得进 pending 或日历。
+            val ledger0 = SyncLedger(SyncVisibility.filterLocalVersions(docNow, SyncDb.loadAll(db0), deviceId))
             var pending = 0
             for (o in ledger0.outcomes()) {
                 if (o.heads.none { it.content.isCalendar }) continue
@@ -1632,7 +1742,8 @@ class SyncEngine(context: Context) {
             return pending
         }
         val db = repo.database()
-        val ledger = SyncLedger(SyncDb.loadAll(db))
+        // B4：对账/物化也必须只看本机当前可见的版本，否则已移出名单的旧版本会把日历镜像重新写回来。
+        val ledger = SyncLedger(SyncVisibility.filterLocalVersions(docNow, SyncDb.loadAll(db), deviceId))
         val calendarOutcomes = ledger.outcomes().filter { o -> o.heads.any { it.content.isCalendar } }
         val maps = SyncDb.loadCalendarMaps(db).associateBy { it.todoId }
         val boundMirrorEvents = maps.values.filter { !it.ownerLocal && it.eventId > 0 }.map { it.eventId }.toMutableSet()
@@ -1729,8 +1840,7 @@ class SyncEngine(context: Context) {
                 }
                 CalendarApplyPolicy.Action.DELETE_ORIGINAL -> {
                     // 创建者本机的原件不因远端墓碑被删（域主/管理者删的是别的设备上的副本）。
-                    val meta = SyncPrefs.spaceDoc(app)?.metaOf(o.todoId)
-                    val creator = meta?.creatorDevice?.takeIf { it.isNotEmpty() } ?: SyncPrefs.spaceDoc(app)?.ownerDevice
+                    val creator = SyncPrefs.spaceDoc(app)?.creatorOf(o.todoId) ?: ""
                     if (creator == deviceId) {
                         ok = true
                     } else {
@@ -1864,7 +1974,10 @@ class SyncEngine(context: Context) {
     /** 冲突数缓存（设置页摘要读它，主线程不再全表读 5 万版本）。 */
     private fun refreshSummaryCacheLocked() {
         try {
-            val versions = SyncDb.loadAll(repo.database())
+            // B4：摘要里的冲突数也只算本机可见的版本（与冲突页/同步页一致）。
+            val doc = SyncPrefs.spaceDoc(app)
+            val deviceId = SyncPrefs.deviceId(app)
+            val versions = SyncVisibility.filterLocalVersions(doc, SyncDb.loadAll(repo.database()), deviceId)
             SyncPrefs.setCachedConflictCount(app, SyncLedger(versions).conflicts().size)
         } catch (e: Exception) {
             Log.w(TAG, "刷新同步摘要失败：${e.javaClass.simpleName}")

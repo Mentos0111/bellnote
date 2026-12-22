@@ -25,7 +25,9 @@ data class SyncSpace(
     /** 域主设备号（v3 配对码携带）；空 = 旧码。 */
     val ownerDevice: String = "",
     /** 换锁代数：每换一次钥匙 +1；旧钥匙解不开新内容。 */
-    val epoch: Int = 0
+    val epoch: Int = 0,
+    /** 空间文档受保护字段的 revision（新码带着走，重新加入后不会被旧文档回退）。 */
+    val revision: Long = 0
 ) {
     fun keyBytes(): ByteArray = Base64.getUrlDecoder().decode(keyBase64)
 
@@ -90,7 +92,7 @@ object PairCode {
             server = space.server, avoidTopics = avoidTopics + space.topic, random = random,
             scope = space.scope, spaceName = space.spaceName, ownerDevice = space.ownerDevice, epoch = space.epoch + 1
         )
-        return fresh.copy(spaceId = space.spaceId)
+        return fresh.copy(spaceId = space.spaceId, revision = space.revision)
     }
 
     fun encode(space: SyncSpace): String {
@@ -132,6 +134,8 @@ object PairCode {
             body.write((e ushr 16) and 0xFF)
             body.write((e ushr 8) and 0xFF)
             body.write(e and 0xFF)
+            val r = space.revision
+            for (shift in intArrayOf(56, 48, 40, 32, 24, 16, 8, 0)) body.write(((r ushr shift) and 0xFF).toInt())
         }
         val payload = body.toByteArray()
         val crc = CRC32().apply { update(payload) }.value
@@ -190,6 +194,7 @@ object PairCode {
         var spaceName: String? = null
         var ownerDevice = ""
         var epoch = 0
+        var revision = 0L
         if (version == FORMAT_VERSION_V3) {
             val rawName = src.str(MAX_SERVER_BYTES)
             spaceName = if (rawName.isEmpty()) null else SyncSpaceName.valid(rawName) ?: throw SyncFormatException("bad-space-name")
@@ -197,6 +202,8 @@ object PairCode {
             if (ownerDevice.isNotEmpty() && !SyncIds.isHexId(ownerDevice)) throw SyncFormatException("bad-pair-code")
             epoch = (src.u8() shl 24) or (src.u8() shl 16) or (src.u8() shl 8) or src.u8()
             if (epoch < 0) throw SyncFormatException("bad-version")
+            // 早期 v3 码没有 revision；为兼容，剩余 8 字节时才读（新码总是带）。
+            if (src.remaining() == 8) revision = src.i64()
         }
         if (src.remaining() != 0) throw SyncFormatException("bad-pair-code")
         val check = NtfyEndpoint.check(server)
@@ -206,7 +213,7 @@ object PairCode {
         if (!TOPIC_RE.matches(topic)) throw SyncFormatException("bad-topic")
         return SyncSpace(
             server, spaceId, topic, Base64.getUrlEncoder().withoutPadding().encodeToString(key), scope,
-            spaceName = spaceName, ownerDevice = ownerDevice, epoch = epoch
+            spaceName = spaceName, ownerDevice = ownerDevice, epoch = epoch, revision = revision
         )
     }
 
@@ -233,6 +240,12 @@ object PairCode {
             return out
         }
         fun u8(): Int = raw(1)[0].toInt() and 0xFF
+        fun i64(): Long {
+            val b = raw(8)
+            var v = 0L
+            for (i in 0 until 8) v = (v shl 8) or (b[i].toLong() and 0xFF)
+            return v
+        }
         fun str(maxBytes: Int): String {
             val n = (u8() shl 8) or u8()
             if (n > maxBytes) throw SyncFormatException("bad-pair-code")

@@ -62,7 +62,13 @@ data class SpaceDoc(
     /** 已主动退出的设备（退出方在停用前把这条公告发出去）；域主看到后应换锁。 */
     val leftDevices: Set<String> = emptySet(),
     /** 仅随快照传输：发布这份快照的设备号（用来判断它是不是域主）；合并后的本地文档清空。 */
-    val publisher: String = ""
+    val publisher: String = "",
+    /**
+     * 受保护字段（空间名 / 域主 / 设备角色表 / 已退出名单 / legacyClaim）的单调版本号。
+     * 域主每次改这些字段 +1；只有可信域主（或本地认可的前任域主）发布、且 revision 不低于本地的文档，
+     * 才能改受保护字段。旧包/乱序重放因此不会把角色或空间名回退。
+     */
+    val revision: Long = 0
 ) {
     fun device(deviceId: String): SpaceDevice? = devices.firstOrNull { it.deviceId == deviceId }
 
@@ -85,6 +91,20 @@ data class SpaceDoc(
     }
 
     fun metaOf(todoId: String): EventMeta? = events[todoId]
+
+    /** 事项的生效创建者：元数据为空（老数据未定）时归域主。 */
+    fun creatorOf(todoId: String): String =
+        events[todoId]?.creatorDevice?.takeIf { it.isNotEmpty() } ?: ownerDevice
+
+    /** 受保护字段是否等价（忽略 lastSyncAt 这类每台设备各记各的、非受保护数据）。 */
+    fun protectedEquivalent(other: SpaceDoc): Boolean {
+        fun norm(d: SpaceDevice) = d.copy(lastSyncAt = 0L)
+        return name == other.name &&
+            ownerDevice == other.ownerDevice &&
+            legacyClaim == other.legacyClaim &&
+            leftDevices == other.leftDevices &&
+            devices.map(::norm).sortedBy { it.deviceId } == other.devices.map(::norm).sortedBy { it.deviceId }
+    }
 
     /** 把本机的名字/最近同步时间刷进文档，供发布快照使用。 */
     fun touchLocal(localDevice: String, localName: String, now: Long): SpaceDoc {
@@ -116,6 +136,7 @@ object SpaceDocCodec {
         sb.append("owner=").append(doc.ownerDevice).append('\n')
         sb.append("epoch=").append(doc.epoch).append('\n')
         sb.append("claim=").append(if (doc.legacyClaim) "1" else "0").append('\n')
+        sb.append("rev=").append(doc.revision).append('\n')
         sb.append("pub=").append(doc.publisher).append('\n')
         for (d in doc.devices.sortedBy { it.deviceId }) {
             sb.append("dev=").append(listOf(
@@ -142,6 +163,7 @@ object SpaceDocCodec {
         var owner = ""
         var epoch = 0
         var claim = false
+        var revision = 0L
         var publisher = ""
         val devices = ArrayList<SpaceDevice>()
         val events = LinkedHashMap<String, EventMeta>()
@@ -159,6 +181,7 @@ object SpaceDocCodec {
                     "owner" -> owner = value
                     "epoch" -> epoch = value.toIntOrNull() ?: 0
                     "claim" -> claim = value == "1"
+                    "rev" -> revision = (value.toLongOrNull() ?: 0L).coerceAtLeast(0L)
                     "pub" -> publisher = if (SyncIds.isHexId(value)) value else ""
                     "left" -> if (SyncIds.isHexId(value)) left.add(value)
                     "dev" -> {
@@ -206,7 +229,8 @@ object SpaceDocCodec {
             devices = devices,
             events = events,
             leftDevices = left,
-            publisher = publisher
+            publisher = publisher,
+            revision = revision
         )
     }
 
@@ -256,86 +280,91 @@ object SpaceDocMerge {
         now: Long
     ): SpaceDoc {
         if (incoming == null) return local.touchLocal(localDevice, localName, now).copy(publisher = "")
-        // 发布者：随包文档自报的设备号（可信度仅用于「它是不是现任/前任域主」）
-        val snd = if (incoming.publisher.isNotEmpty() && SyncIds.isHexId(incoming.publisher)) incoming.publisher else sender
-        var owner = local.ownerDevice
+        val snd = if (SyncIds.isHexId(incoming.publisher)) incoming.publisher else sender
+        val prevOwner = local.ownerDevice
+        val incOwner = incoming.ownerDevice.takeIf { SyncIds.isHexId(it) } ?: ""
+        val bothLegacy = local.legacyClaim && incoming.legacyClaim
+        val localViaLegacy = local.device(localDevice)?.viaLegacy == true
+
+        var owner = prevOwner
         var legacyClaim = local.legacyClaim
         var name = local.name
         var epoch = maxOf(local.epoch, incoming.epoch)
+        var revision = local.revision
 
-        // 1) 域主：本地没有 → 采纳来件；老空间并列主张 → 设备号小的赢；现任域主宣布转让 → 采纳。
-        val incOwner = incoming.ownerDevice
-        if (incOwner.isNotEmpty() && SyncIds.isHexId(incOwner)) {
+        // 1) 老空间并列主张：只有迁移期（双方 legacyClaim）才允许按设备号最小者重新定域主。
+        var legacyTie = false
+        if (incOwner.isNotEmpty()) {
             when {
-                owner.isEmpty() -> {
-                    owner = incOwner
-                    legacyClaim = incoming.legacyClaim
-                }
-                incOwner != owner -> {
-                    if (legacyClaim && incoming.legacyClaim) {
-                        if (incOwner < owner) {
-                            owner = incOwner
-                            legacyClaim = true
-                        }
-                    } else if (snd == local.ownerDevice || local.ownerDevice.isEmpty()) {
-                        owner = incOwner
-                        legacyClaim = incoming.legacyClaim
-                    }
-                }
-                else -> {
-                    // 同一域主：收到现任域主带 epoch 的正式文档后，迁移期主张可以落定
-                    if (legacyClaim && !incoming.legacyClaim && snd == owner) legacyClaim = false
+                owner.isEmpty() -> owner = incOwner
+                incOwner != owner && bothLegacy -> {
+                    legacyTie = true
+                    if (incOwner < owner) owner = incOwner
+                    legacyClaim = true
                 }
             }
         }
         if (owner.isEmpty()) owner = localDevice
 
-        // 2) 空间名：只有域主（或刚被宣布为域主的人）能改。
-        if (incoming.name.isNotBlank() && SyncSpaceName.valid(incoming.name) != null) {
-            if (name.isBlank()) name = incoming.name
-            else if (incoming.name != name && (snd == owner || snd == local.ownerDevice || local.ownerDevice.isEmpty())) {
-                name = incoming.name
-            }
+        // 2) 受保护字段（空间名/域主/设备角色表/退出名单）：只接受可信来源且 revision 不低于本地的文档。
+        //    可信来源 = 本地已知的现任域主，或本地已知的前任域主（它宣布「转让给谁」）。
+        val trustedSender = snd.isNotEmpty() && when {
+            prevOwner.isEmpty() -> incOwner.isNotEmpty() && snd == incOwner
+            snd == owner || snd == prevOwner -> true
+            else -> false
+        }
+        // 老空间双方 revision 都是 0 的并列期：只并集，不整表替换（不能把本机从设备表里丢出去）。
+        val legacyUnion = bothLegacy && local.revision == 0L && incoming.revision == 0L
+        val acceptProtected = trustedSender && incoming.revision >= local.revision && !legacyUnion
+        if (acceptProtected) {
+            owner = incOwner.ifEmpty { owner }
+            legacyClaim = incoming.legacyClaim
+            name = incoming.name.takeIf { SyncSpaceName.valid(it) != null } ?: name
+            revision = incoming.revision
+        } else if (legacyTie) {
+            if (name.isBlank() && incoming.name.isNotBlank()) name = incoming.name
+            legacyClaim = true
+        } else if (name.isBlank() && SyncSpaceName.valid(incoming.name) != null) {
+            name = incoming.name
         }
         if (name.isBlank()) name = SyncSpaceName.DEFAULT_OLD_SPACE
 
-        // 信任判定：现任域主，或本地记录的前任域主（转让宣布者）。
-        val senderTrusted = snd.isNotEmpty() && (snd == owner || snd == local.ownerDevice || local.ownerDevice.isEmpty())
-
-        // 3) 设备
+        // 3) 设备表
         val map = LinkedHashMap<String, SpaceDevice>()
-        for (d in local.devices) map[d.deviceId] = d
-        for (d in incoming.devices) {
-            if (!SyncIds.isHexId(d.deviceId)) continue
-            val mine = map[d.deviceId]
-            if (mine == null) {
-                val role = when {
-                    d.deviceId == owner -> SyncRole.OWNER
-                    senderTrusted && d.role != SyncRole.OWNER -> d.role
-                    d.viaLegacy && !senderTrusted -> SyncRole.MEMBER
-                    d.role == SyncRole.MEMBER && d.viaLegacy -> SyncRole.MEMBER
-                    else -> SyncRole.PENDING
-                }
+        if (acceptProtected) {
+            // B7：可信域主的新文档是设备表的权威快照 → 不在文档里的设备（被移出/换锁后残留）移除。
+            for (d in incoming.devices) {
+                if (!SyncIds.isHexId(d.deviceId)) continue
                 map[d.deviceId] = d.copy(
-                    role = role,
                     lastSyncAt = if (d.deviceId == snd) maxOf(d.lastSyncAt, now) else d.lastSyncAt
                 )
-            } else {
-                var merged = mine
-                if (senderTrusted) {
-                    merged = merged.copy(role = d.role, viaLegacy = mine.viaLegacy || d.viaLegacy)
-                    if (d.name.isNotEmpty()) merged = merged.copy(name = d.name)
-                    merged = merged.copy(lastSyncAt = maxOf(mine.lastSyncAt, d.lastSyncAt))
+            }
+        } else {
+            for (d in local.devices) map[d.deviceId] = d
+            for (d in incoming.devices) {
+                if (!SyncIds.isHexId(d.deviceId)) continue
+                val mine = map[d.deviceId]
+                if (mine == null) {
+                    // 非可信来源只能公告新设备：老的按成员、新的先待分配；不能自己指定角色。
+                    val role = if (d.viaLegacy) SyncRole.MEMBER else SyncRole.PENDING
+                    map[d.deviceId] = d.copy(
+                        role = role,
+                        lastSyncAt = if (d.deviceId == snd) maxOf(d.lastSyncAt, now) else d.lastSyncAt
+                    )
                 } else {
-                    if (d.deviceId == snd && d.name.isNotEmpty()) merged = merged.copy(name = d.name)
+                    var merged = mine
+                    if (d.deviceId == snd) {
+                        // 发布者只能改自己的名字 / 最近同步时间；角色来自域主文档。
+                        if (d.name.isNotEmpty()) merged = merged.copy(name = d.name)
+                        merged = merged.copy(lastSyncAt = maxOf(mine.lastSyncAt, now))
+                    }
                     if (d.viaLegacy) merged = merged.copy(viaLegacy = true)
-                    merged = merged.copy(lastSyncAt = maxOf(mine.lastSyncAt, d.lastSyncAt))
+                    map[d.deviceId] = merged
                 }
-                if (d.deviceId == snd) merged = merged.copy(lastSyncAt = maxOf(merged.lastSyncAt, now))
-                map[d.deviceId] = merged
             }
         }
-        // 域主 / 本机必须在名单里
+
+        // 域主 / 本机必须在设备表里；本机从不因别人的文档被删掉，失配时先待分配（等域主确认角色）。
         if (owner.isNotEmpty()) {
             val cur = map[owner]
             map[owner] = (cur ?: SpaceDevice(owner)).copy(role = SyncRole.OWNER)
@@ -344,7 +373,13 @@ object SpaceDocMerge {
             val cur = map[localDevice]
             if (cur == null) {
                 map[localDevice] = SpaceDevice(
-                    localDevice, localName, if (localDevice == owner) SyncRole.OWNER else SyncRole.PENDING,
+                    localDevice, localName,
+                    when {
+                        localDevice == owner -> SyncRole.OWNER
+                        localViaLegacy -> SyncRole.MEMBER
+                        else -> SyncRole.PENDING
+                    },
+                    viaLegacy = localViaLegacy,
                     lastSyncAt = now
                 )
             } else {
@@ -355,43 +390,56 @@ object SpaceDocMerge {
                 )
             }
         }
-        // 角色唯一域主：非 owner 的 OWNER 一律降成管理者
         val devices = map.values.map {
             if (it.deviceId == owner) it.copy(role = SyncRole.OWNER)
             else if (it.role == SyncRole.OWNER) it.copy(role = if (it.viaLegacy) SyncRole.MEMBER else SyncRole.ADMIN)
             else it
         }
 
-        // 4) 已退出的设备
+        // 4) 已退出设备
         val left = LinkedHashSet<String>()
-        left.addAll(local.leftDevices)
-        left.addAll(incoming.leftDevices)
-        left.remove(owner) // 域主不能靠公告退出
+        if (acceptProtected) {
+            left.addAll(incoming.leftDevices)
+        } else {
+            left.addAll(local.leftDevices)
+            left.addAll(incoming.leftDevices)
+        }
+        left.remove(owner)
 
-        // 5) 事项设置
+        // 5) 事项设置（不属于受保护字段：按角色各自可改，按 (rev, updatedBy) 取新并确定性收敛）
         val events = LinkedHashMap<String, EventMeta>()
         events.putAll(local.events)
-        for (id in incoming.events.keys) {
-            val inc = incoming.events.getValue(id)
+        for ((id, inc) in incoming.events) {
             val mine = events[id]
             if (mine == null) {
-                events[id] = inc.copy(creatorDevice = if (SyncIds.isHexId(inc.creatorDevice)) inc.creatorDevice else owner)
+                events[id] = inc.copy(
+                    creatorDevice = if (SyncIds.isHexId(inc.creatorDevice)) inc.creatorDevice else ""
+                )
                 continue
             }
             val mineUpdated = mine.rev > inc.rev ||
                 (mine.rev == inc.rev && (inc.updatedBy.isEmpty() || mine.updatedBy >= inc.updatedBy))
             val base = if (mineUpdated) mine else inc
-            val creator = when {
-                mine.creatorDevice.isNotEmpty() -> mine.creatorDevice
-                else -> inc.creatorDevice
-            }
+            val creator = if (mine.creatorDevice.isNotEmpty()) mine.creatorDevice else inc.creatorDevice
             events[id] = base.copy(
-                creatorDevice = creator.ifEmpty { owner },
+                creatorDevice = creator,
                 creatorLeft = mine.creatorLeft || inc.creatorLeft,
                 rev = maxOf(mine.rev, inc.rev)
             )
         }
-        return SpaceDoc(
+        // B3：老空间并列期（双方 legacyClaim）里各写各的老事项创建者，统一改为最终域主（设备号最小者）。
+        // 非并列迁移只把空创建者补成最终域主；真正新事项的创建者不动。
+        for (id in events.keys.toList()) {
+            val m = events.getValue(id)
+            val fixed = when {
+                bothLegacy -> m.copy(creatorDevice = owner)
+                m.creatorDevice.isEmpty() -> m.copy(creatorDevice = owner)
+                else -> m
+            }
+            events[id] = fixed
+        }
+
+        var result = SpaceDoc(
             name = name,
             ownerDevice = owner,
             epoch = epoch,
@@ -399,10 +447,21 @@ object SpaceDocMerge {
             devices = devices,
             events = events,
             leftDevices = left,
-            publisher = ""
+            publisher = "",
+            revision = revision
         )
+        // 域主在合并中吸收了别人的公告（新设备加入、成员改名、退出公告、迁移并列）→ revision+1，
+        // 这份更新后的受保护状态才会被其余设备接受；无变化时只保留收到的新 revision。
+        if (localDevice.isNotEmpty() && localDevice == result.ownerDevice) {
+            val baseRev = maxOf(result.revision, local.revision, if (acceptProtected) incoming.revision else 0L)
+            result = if (result.protectedEquivalent(local)) {
+                result.copy(revision = baseRev)
+            } else {
+                result.copy(revision = baseRev + 1L)
+            }
+        }
+        return result
     }
-
     /** 修改某条事项的同步设置（调用方已校验权限）。返回新文档。 */
     fun withEventPolicy(
         doc: SpaceDoc,
@@ -412,7 +471,8 @@ object SpaceDocMerge {
         actorDevice: String
     ): SpaceDoc {
         val old = doc.events[todoId]
-        val creator = old?.creatorDevice?.takeIf { it.isNotEmpty() } ?: creatorDevice
+        // 已有元数据（含老数据迁移里 creator 为空占位）→ 创建者不因改名单而变；只有全新事项才用传入的创建者。
+        val creator = old?.creatorDevice ?: creatorDevice
         val meta = EventMeta(
             todoId = todoId,
             creatorDevice = creator,
@@ -455,7 +515,10 @@ object SpaceDocMerge {
                 else -> it
             }
         }
-        return doc.copy(ownerDevice = newOwner, devices = devices, legacyClaim = false)
+        return doc.copy(
+            ownerDevice = newOwner, devices = devices, legacyClaim = false,
+            revision = doc.revision + 1L
+        )
     }
 
     /** 域主分配/升降角色（不能直接造第二个域主，转让走 transferOwner）。 */
@@ -466,7 +529,7 @@ object SpaceDocMerge {
         if (target.role == SyncRole.PENDING && role == SyncRole.PENDING) return null
         if (deviceId in doc.leftDevices) return null
         val devices = doc.devices.map { if (it.deviceId == deviceId) it.copy(role = role) else it }
-        return doc.copy(devices = devices)
+        return doc.copy(devices = devices, revision = doc.revision + 1L)
     }
 
     /**
@@ -487,7 +550,8 @@ object SpaceDocMerge {
             events = events,
             leftDevices = left,
             epoch = doc.epoch + 1,
-            legacyClaim = false
+            legacyClaim = false,
+            revision = doc.revision + 1L
         )
     }
 
@@ -504,20 +568,23 @@ object SpaceDocMerge {
             events = events,
             leftDevices = doc.leftDevices - targets,
             epoch = doc.epoch + 1,
-            legacyClaim = false
+            legacyClaim = false,
+            revision = doc.revision + 1L
         )
     }
 
     fun rename(doc: SpaceDoc, actor: String, rawName: String): SpaceDoc? {
         if (actor != doc.ownerDevice) return null
         val valid = SyncSpaceName.valid(rawName) ?: return null
-        return doc.copy(name = valid)
+        return doc.copy(name = valid, revision = doc.revision + 1L)
     }
 
     fun renameDevice(doc: SpaceDoc, actor: String, rawName: String): SpaceDoc? {
         val valid = SyncDeviceName.valid(rawName) ?: return null
         val devices = doc.devices.map { if (it.deviceId == actor) it.copy(name = valid) else it }
-        return doc.copy(devices = devices)
+        // 域主改本机名属于受保护字段（域主设备名），bump revision；普通成员只发布自己的公告，不 bump。
+        val bump = if (actor == doc.ownerDevice) doc.revision + 1L else doc.revision
+        return doc.copy(devices = devices, revision = bump)
     }
 }
 
@@ -529,8 +596,23 @@ object SyncDocMergeEngine {
     data class Result(
         val doc: SpaceDoc,
         val localVersions: List<SyncVersion>,
-        val incomingVersions: List<SyncVersion>
+        val incomingVersions: List<SyncVersion>,
+        /** 被最新角色表拒绝的越权版本数（界面显示，不含正文）。 */
+        val rejectedUnauthorized: Int = 0
     )
+
+    /**
+     * 版本作者的改动是否仍被最新角色表允许（B1）：
+     * - 创建者自己的版本永远有效（含被移出/离场的创建者：它留在空间的事项由域主接管，内容版本不能丢）；
+     * - 现任域主 / 管理者可以改任何事项；
+     * - 成员 / 待分配 / 已不在名单里的设备改别人的事项 → 拒绝（被降级设备离线期间的越权修改在这里被拒）。
+     */
+    fun authorAllowed(doc: SpaceDoc, version: SyncVersion): Boolean {
+        val creator = doc.creatorOf(version.todoId)
+        if (creator.isNotEmpty() && version.deviceId == creator) return true
+        val role = doc.roleOf(version.deviceId)
+        return role == SyncRole.OWNER || role == SyncRole.ADMIN
+    }
 
     fun prepare(
         localDoc: SpaceDoc,
@@ -548,10 +630,31 @@ object SyncDocMergeEngine {
         for (v in incomingVersions) ids.add(v.todoId)
         // 有版本但没元数据 = 旧数据：自动已勾选、名单全部设备、创建者归域主。
         val doc = SpaceDocMerge.legacyAutoCheck(merged, ids)
-        val local = SyncVisibility.filterLocalVersions(doc, localVersions.toList(), localDevice)
-        val incoming = SyncVisibility.filterLocalVersions(doc, incomingVersions.toList(), localDevice)
-        return Result(doc, local, incoming)
+        // 旧版 App（v1/v2 快照、没有空间文档）在老空间迁移期不按作者过滤：那时没有角色概念。
+        val legacyIncoming = incomingDoc == null && (localDoc.legacyClaim || localDoc.ownerDevice.isEmpty())
+        var rejected = 0
+        val localAllowed = localVersions.filter { authorAllowed(doc, it) }
+        val incomingAllowed = incomingVersions.filter { v ->
+            val ok = legacyIncoming || authorAllowed(doc, v)
+            if (!ok) rejected++
+            ok
+        }
+        val local = SyncVisibility.filterLocalVersions(doc, localAllowed, localDevice)
+        val incoming = SyncVisibility.filterLocalVersions(doc, incomingAllowed, localDevice)
+        return Result(doc, local, incoming, rejected)
     }
+}
+
+/** 待分配设备的「可见范围」净化：设备列表 / 退出设备 / 空间名一律不暴露（B6）。 */
+object SyncStatusPrivacy {
+    fun devices(doc: SpaceDoc?, deviceId: String): List<SpaceDevice> =
+        if (doc == null || doc.roleOf(deviceId) == SyncRole.PENDING) emptyList() else doc.devices
+
+    fun leftDevices(doc: SpaceDoc?, deviceId: String): Set<String> =
+        if (doc == null || doc.roleOf(deviceId) == SyncRole.PENDING) emptySet() else doc.leftDevices
+
+    fun spaceName(doc: SpaceDoc?, deviceId: String): String =
+        if (doc == null || doc.roleOf(deviceId) == SyncRole.PENDING) "" else doc.name
 }
 
 /**
@@ -567,7 +670,7 @@ object SyncVisibility {
         if (doc == null) return true // 没有空间文档的旧逻辑：保持旧行为（迁移由调用方先做）
         if (doc.roleOf(localDevice) == SyncRole.PENDING) return false
         val meta = doc.events[todoId] ?: return true // 老事项还没迁移元数据时不偷偷删
-        val creator = meta.creatorDevice.ifEmpty { doc.ownerDevice }
+        val creator = doc.creatorOf(todoId)
         if (creator == localDevice) return true
         if (!meta.policy.enabled) return false
         return SyncAccessRules.recipients(meta.policy, doc.assignedDevices(), creator).contains(localDevice)
@@ -596,8 +699,7 @@ object SyncVisibility {
         val role = doc.roleOf(actorDevice)
         if (role == SyncRole.PENDING) return false
         val meta = doc.events[todoId] ?: return true // 从未同步的本机事项：谁的本机谁可改
-        val creator = meta.creatorDevice.takeIf { it.isNotEmpty() } ?: doc.ownerDevice
-        return SyncAccessRules.canEditEvent(role, actorDevice, creator, meta.creatorLeft)
+        return SyncAccessRules.canEditEvent(role, actorDevice, doc.creatorOf(todoId), meta.creatorLeft)
     }
 
     /** actor 能不能把这条从空间彻底删除（创建者自己，或创建者离场后域主/管理者）。 */
@@ -606,7 +708,6 @@ object SyncVisibility {
         val role = doc.roleOf(actorDevice)
         if (role == SyncRole.PENDING) return false
         val meta = doc.events[todoId] ?: return true
-        val creator = meta.creatorDevice.takeIf { it.isNotEmpty() } ?: doc.ownerDevice
-        return SyncAccessRules.canDeleteEventEverywhere(role, actorDevice, creator, meta.creatorLeft)
+        return SyncAccessRules.canDeleteEventEverywhere(role, actorDevice, doc.creatorOf(todoId), meta.creatorLeft)
     }
 }

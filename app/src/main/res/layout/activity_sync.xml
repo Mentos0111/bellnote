@@ -73,6 +73,16 @@
             android:orientation="vertical"
             android:visibility="gone">
 
+            <!-- 待分配设备只看到这一条等待提示（其余内容在 render 里全部隐藏） -->
+            <TextView
+                android:id="@+id/tvPendingWait"
+                style="@style/HintText"
+                android:layout_marginTop="18dp"
+                android:gravity="center"
+                android:text="已加入，等域主分配角色"
+                android:textSize="16sp"
+                android:visibility="gone" />
+
             <TextView
                 style="@style/SectionLabel"
                 android:text="同步状态" />

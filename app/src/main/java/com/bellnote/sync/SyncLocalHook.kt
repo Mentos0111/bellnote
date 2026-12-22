@@ -48,10 +48,13 @@ object SyncLocalHook {
             val role = doc.roleOf(deviceId)
             if (role == SyncRole.PENDING) throw SyncWriteRejectedException("pending-role")
             if (meta == null || !meta.policy.enabled) return false
-            val creator = meta.creatorDevice.ifEmpty { doc.ownerDevice }
+            // 与合并/可见性同一口径：老数据里为空的创建者归域主。
+            val creator = doc.creatorOf(todoId)
             if (!SyncAccessRules.canEditEvent(role, deviceId, creator, meta.creatorLeft)) {
                 throw SyncWriteRejectedException("no-permission")
             }
+            // 老空间里还没定域主（owner 为空）或本机是并列期临时自称的域主时，仍按 legacyClaim 放行；
+            // 但真正被降级/不在名单的设备已经在上面的角色判断里被拒。
         }
 
         val versions = try {

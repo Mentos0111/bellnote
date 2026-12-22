@@ -205,15 +205,15 @@ class SyncCryptoTest {
         expectCode("bad-pair-code") { PairCode.decode("BNSYNC1.") }
         expectCode("bad-pair-code") { PairCode.decode("hello") }
         expectCode("bad-pair-code") { PairCode.decode(code.dropLast(4)) }
-        val last = code.last()
-        val typo = code.dropLast(1) + (if (last == 'A') 'B' else 'A')
+        // 改 payload 中间一个字节（保持 Base64 合法）：CRC 必须不对而拒绝。
+        // 不能只改末尾字符：Base64 末尾几位的未用位可能解出同一串字节（v3 变长后就会撞上）。
+        val typo = rewritePairCode(code) { it[it.size / 2] = (it[it.size / 2].toInt() xor 1).toByte() }
         val ex = try {
             PairCode.decode(typo)
             null
         } catch (e: SyncFormatException) {
             e
         }
-        // 改一个字符：要么 Base64 解出来 CRC 不对，要么编码本身不合法
         assertTrue(ex != null)
 
         // 2 现在是带范围的合法格式；未知版本用 9

@@ -334,6 +334,15 @@ class EditActivity : AppCompatActivity() {
                     }
                     applySyncState()
                 }
+            } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
+                // B5：写版本失败时引擎已把文档回滚；界面必须退回未勾选，并用清楚的原因提示。
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    toast("没改成：" + com.bellnote.sync.SyncWriteGuard.describe(e.code))
+                    val infoNow = syncInfo
+                    if (infoNow != null) syncPolicy = EventSyncPolicy(enabled = infoNow.enabled, targets = infoNow.targets)
+                    applySyncState()
+                }
             } catch (e: com.bellnote.sync.SyncFormatException) {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
@@ -594,6 +603,7 @@ class EditActivity : AppCompatActivity() {
             val store = TodoStore(this)
             var ok = false
             var denied: String? = null
+            var syncWarn: String? = null
             com.bellnote.sync.SyncGate.withLock {
                 // B1：改日历之前先在同一 SyncGate 下判定这次同步能不能写（冲突 / 无效数据 / 写表前预检）
                 val content = com.bellnote.sync.SyncWriteGuard.contentOf(spec)
@@ -630,7 +640,12 @@ class EditActivity : AppCompatActivity() {
                                     try {
                                         syncEngine.setEventPolicy(todoId, syncPolicy)
                                     } catch (e2: Exception) {
-                                        denied = if (e2 is com.bellnote.sync.SyncFormatException) e2.code else "policy-failed"
+                                        // B5：事项本身已保存；同步勾选没写成时引擎已回滚成未勾选，这里如实提示。
+                                        syncWarn = when (e2) {
+                                            is com.bellnote.sync.SyncWriteRejectedException -> e2.code
+                                            is com.bellnote.sync.SyncFormatException -> e2.code
+                                            else -> "version-write-failed"
+                                        }
                                     }
                                 }
                             }
@@ -648,7 +663,12 @@ class EditActivity : AppCompatActivity() {
                 if (why != null) {
                     toast("没保存：" + com.bellnote.sync.SyncWriteGuard.describe(why))
                 } else if (ok) {
-                    toast(if (eventId > 0) "已更新" else "已写入日历，双提醒已设置")
+                    val warn = syncWarn
+                    if (warn != null) {
+                        toast("已保存；但同步勾选没生效：" + com.bellnote.sync.SyncWriteGuard.describe(warn))
+                    } else {
+                        toast(if (eventId > 0) "已更新" else "已写入日历，双提醒已设置")
+                    }
                     finish()
                 } else {
                     toast("写入失败：换个目标日历再试")

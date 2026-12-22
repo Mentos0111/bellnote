@@ -390,6 +390,18 @@ class SyncActivity : AppCompatActivity() {
         findViewById<View>(R.id.groupDisabled).visibility = if (st.enabled) View.GONE else View.VISIBLE
         findViewById<View>(R.id.groupEnabled).visibility = if (st.enabled) View.VISIBLE else View.GONE
         if (!st.enabled) return
+        val group = findViewById<android.view.ViewGroup>(R.id.groupEnabled)
+        if (st.role == SyncRole.PENDING) {
+            // B6：待分配只显示等待提示（+ 退出本机同步的入口），不渲染空间名 / 设备列表 / 冲突 / 配对码。
+            for (i in 0 until group.childCount) {
+                val child = group.getChildAt(i)
+                child.visibility = if (child.id == R.id.tvPendingWait || child.id == R.id.btnExitSpace) View.VISIBLE else View.GONE
+            }
+            findViewById<TextView>(R.id.tvPendingWait).text = "已加入，等域主分配角色"
+            return
+        }
+        for (i in 0 until group.childCount) group.getChildAt(i).visibility = View.VISIBLE
+        findViewById<View>(R.id.tvPendingWait).visibility = View.GONE
         findViewById<TextView>(R.id.tvSyncScope).text = buildString {
             append("同步规则：每条事项在编辑页单独勾选是否同步（新建默认不勾；不勾 = 仅本机，不进入任何同步包）。")
             append("勾上后可选发给全部设备或指定设备；创建者的设备永远保留原件。")
@@ -539,7 +551,8 @@ class SyncActivity : AppCompatActivity() {
                     toast("同步失败：内部错误（本机数据没动）")
                 } else if (result.ok) {
                     toast(
-                        "同步完成：新增 ${result.added} / 修改 ${result.changed} / 删除 ${result.deleted} / 冲突 ${result.conflicts}"
+                        "同步完成：新增 ${result.added} / 修改 ${result.changed} / 删除 ${result.deleted} / 冲突 ${result.conflicts}" +
+                            if (result.rejectedUnauthorized > 0) " · 按最新角色表拒绝越权版本 ${result.rejectedUnauthorized} 条" else ""
                     )
                 } else {
                     toast("同步失败：" + com.bellnote.sync.SyncNetErrors.describe(result.error))
@@ -794,6 +807,9 @@ class SyncActivity : AppCompatActivity() {
         val message = StringBuilder()
             .append("新增 ${d.added} 条 / 修改 ${d.changed} 条 / 删除 ${d.deleted} 条 / 冲突 ${d.conflicts} 条\n")
             .apply {
+                if (inspection.rejectedUnauthorized > 0) {
+                    append("按合并后的最新角色表，有 ${inspection.rejectedUnauthorized} 条版本来自已降级/无权的设备，已拒绝（不会生效）。\n")
+                }
                 if (d.conflicts > 0) append("冲突的待办不会自动选一方，也不会丢任何一份；导入后在「处理冲突」里逐个选。\n")
                 append("确认时还会再核对一次本机状态；如果预览之后本机又变了，会拒绝并请你重新预览。")
             }.toString()
