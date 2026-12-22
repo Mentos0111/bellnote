@@ -949,6 +949,8 @@ class SyncEngine(context: Context) {
         var seq = SyncPrefs.allocateSeq(app)
         while (seq <= floor) seq = SyncPrefs.allocateSeq(app)
         ledger.resolve(todoId, chosenKey, deviceId, seq)
+        // 冲突页明确选了「还活着」的那版 → 解除「本机删过就不许复活」的拦截。
+        if (ledger.outcome(todoId).content?.present == true) SyncPrefs.unmarkDeletedForever(app, todoId)
         val db = repo.database()
         db.beginTransaction()
         try {
@@ -1199,6 +1201,8 @@ class SyncEngine(context: Context) {
             val activeRow = activeById[o.todoId]
             val current = activeRow?.let { contentOf(it) }
             if (desired != null) {
+                // 本机亲手删过（墓碑删除是最终的）：别的设备再发来“还活着”的旧内容也不许复活。
+                if (SyncPrefs.isDeletedForever(app, o.todoId)) continue
                 if (current != null && current == desired) continue
                 if (activeRow == null) {
                     val stale = store.findBySyncId(o.todoId)
@@ -1801,6 +1805,8 @@ class SyncEngine(context: Context) {
         for (o in calendarOutcomes) {
             // B2：冲突未选（有 base / 无 base 都一样）→ 绝不改/删任何原件与镜像；等 resolveConflict 后再来
             if (o.conflict) continue
+            // 本机亲手删过的事项：系统日历类也不许被同步回来的旧内容复活。
+            if (SyncPrefs.isDeletedForever(app, o.todoId)) continue
             val desired = o.content
             val row = maps[o.todoId]
             val desiredReadOnly = desired?.readOnly == true ||

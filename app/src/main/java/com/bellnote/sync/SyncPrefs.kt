@@ -94,6 +94,28 @@ object SyncPrefs {
         sp(context).edit().putString(KEY_DEVICE_NAME, name).apply()
     }
 
+    private const val KEY_DELETED_FOREVER = "deleted_forever"
+
+    /**
+     * 本机亲手删过的事项：同步再收到「还活着」的内容也不许它复活。
+     * 删除是最终的（只有用户自己重新新建才会有新 todoId）；冲突页明确选了活着的那版时才解除。
+     */
+    fun markDeletedForever(context: Context, todoId: String) {
+        if (todoId.isBlank()) return
+        val cur = sp(context).getStringSet(KEY_DELETED_FOREVER, emptySet()) ?: emptySet()
+        if (todoId in cur) return
+        sp(context).edit().putStringSet(KEY_DELETED_FOREVER, HashSet(cur) + todoId).apply()
+    }
+
+    fun isDeletedForever(context: Context, todoId: String): Boolean =
+        sp(context).getStringSet(KEY_DELETED_FOREVER, emptySet())?.contains(todoId) == true
+
+    fun unmarkDeletedForever(context: Context, todoId: String) {
+        val cur = sp(context).getStringSet(KEY_DELETED_FOREVER, emptySet()) ?: return
+        if (todoId !in cur) return
+        sp(context).edit().putStringSet(KEY_DELETED_FOREVER, cur - todoId).apply()
+    }
+
 
     fun deviceId(context: Context): String = sp(context).getString(KEY_DEVICE, "") ?: ""
 

@@ -300,6 +300,7 @@ class TodoStore(context: Context) {
                 for (row in rows) {
                     val syncId = ensureSyncId(db, row.id, row.syncId)
                     wroteVersion = SyncLocalHook.onDelete(appContext, db, syncId, contentOf(row)) || wroteVersion
+                    com.bellnote.sync.SyncPrefs.markDeletedForever(appContext, syncId)
                 }
                 db.setTransactionSuccessful()
             } finally {
@@ -338,6 +339,7 @@ class TodoStore(context: Context) {
                 for (row in rows) {
                     val syncId = ensureSyncId(db, row.id, row.syncId)
                     wroteVersion = SyncLocalHook.onDelete(appContext, db, syncId, contentOf(row)) || wroteVersion
+                    com.bellnote.sync.SyncPrefs.markDeletedForever(appContext, syncId)
                 }
                 db.setTransactionSuccessful()
             } finally {
@@ -390,6 +392,7 @@ class TodoStore(context: Context) {
                 for (row in rows) {
                     val syncId = ensureSyncId(db, row.id, row.syncId)
                     wroteVersion = SyncLocalHook.onDelete(appContext, db, syncId, contentOf(row)) || wroteVersion
+                    com.bellnote.sync.SyncPrefs.markDeletedForever(appContext, syncId)
                 }
                 db.setTransactionSuccessful()
             } finally {
