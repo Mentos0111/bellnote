@@ -1665,9 +1665,16 @@ export class SyncEngine {
       const entry = link === undefined ? undefined : byId.get(link.ledgerId);
       if (desired === null) {
         if (entry !== undefined) {
-          // 远端墓碑只删「同步收到的副本」；创建者本机的 manual 原件永远保留（对齐 Android applyLedgerLocked）。
+          // 同步收到的副本总是删。manual 行：本机不是创建者 → 跟着创建者的删除一起删；
+          // 本机是创建者 → 保留自己的原件（只有创建者自己能彻底删），对齐 Android shouldApplyRemoteTombstone。
           if (entry.source !== 'sync') {
-            continue;
+            const docNow = await this.loadDoc(p);
+            const localDeviceNow = await this.getStr(p, 'device_id', '');
+            const creatorNow = docNow === null ? '' : docNow.creatorOf(o.todoId);
+            const keepCreatorOriginal = creatorNow.length === 0 || creatorNow === localDeviceNow;
+            if (keepCreatorOriginal) {
+              continue;
+            }
           }
           const r = await deleteTodoWithLedgerCore(this.ctx, entry.eventId, false);
           if (r.ok) {

@@ -1221,7 +1221,13 @@ class SyncEngine(context: Context) {
                 // 老数据创建者归域主、可能认不准时，这条保护避免把真正创建者本机那份误删。
                 // 例外：墓碑就是本机自己写的（本机亲手删的）→ 必须生效；否则原件会赖着不走、下一轮又被同步出来。
                 val mineAuthored = o.heads.any { it.deviceId == SyncPrefs.deviceId(app) && !it.content.present }
-                if (activeRow.source != SOURCE_SYNC && !mineAuthored) continue
+                val localDeviceNow = SyncPrefs.deviceId(app)
+                val creatorNow = SyncPrefs.spaceDoc(app)?.creatorOf(o.todoId).orEmpty()
+                // 不是创建者的设备：创建者删了，自己那条 manual 同名件也要删；创建者的原件仍受保护。
+                val shouldDelete = SyncAccessRules.shouldApplyRemoteTombstone(
+                    activeRow.source == SOURCE_SYNC, localDeviceNow, creatorNow, mineAuthored
+                )
+                if (!shouldDelete) continue
                 store.applyRemoteDelete(o.todoId)
                 deleted++
                 SyncDb.addPending(db, o.todoId)

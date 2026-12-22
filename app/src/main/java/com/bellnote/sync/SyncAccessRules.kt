@@ -85,6 +85,25 @@ object SyncAccessRules {
     fun canExit(role: SyncRole, ownerIsLastDevice: Boolean = false): Boolean =
         role != SyncRole.OWNER
 
+    /**
+     * 合并结果是「删除墓碑」（无冲突）时，本机账本里的 active 行要不要跟着删。
+     * - 同步收到的副本（source=sync）总是删；
+     * - 本机自己写的墓碑（mineAuthored）：删——本机亲手删的必须生效；
+     * - 不是创建者的设备：删——创建者删了，别的设备上的副本 / 自己那条同源记录也要删掉；
+     * - 创建者设备 + 墓碑不是自己写的（别人代删）：留着原件（只有创建者自己能彻底删）。
+     */
+    fun shouldApplyRemoteTombstone(
+        activeIsSyncCopy: Boolean,
+        localDevice: String,
+        creatorDevice: String,
+        mineAuthored: Boolean
+    ): Boolean {
+        if (activeIsSyncCopy) return true
+        if (mineAuthored) return true
+        if (creatorDevice.isEmpty()) return false
+        return localDevice != creatorDevice
+    }
+
     /** 域主转让后，原域主变管理者。 */
     fun roleAfterTransfer(role: SyncRole): SyncRole = if (role == SyncRole.OWNER) SyncRole.ADMIN else role
 
