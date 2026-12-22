@@ -1754,6 +1754,10 @@ export class SyncEngine {
     await this.saveLinks(p, cap.links);
     await this.saveBaseline(p, cap.baseline);
     await p.put('next_seq', cap.nextSeq);
+    // B5：角色恢复（或被降级后重新分配）时，为本机创建者仍勾选、账本原件还在但版本被清掉的事项补回版本。
+    if (doc !== null) {
+      await this.repairMissingVersionsLocked(p, doc, deviceId, cap.links, cap.baseline);
+    }
     const sl = new SyncLedger(visible);
     await this.recoverPending();
     const rep = await this.materialize(p, sl.outcomes(), cap.links, cap.baseline);
@@ -2043,6 +2047,9 @@ export class SyncEngine {
     }
     await this.saveLinks(p, links);
     await p.put('next_seq', cap.nextSeq);
+    if (fresh.doc !== null) {
+      await this.repairMissingVersionsLocked(p, fresh.doc, deviceId, links, baseline);
+    }
     await p.flush();
     const merged = new SyncLedger(plan.mergedVersions);
     await this.recoverPending();
@@ -2102,12 +2109,12 @@ export class SyncEngine {
           break;
         }
       }
-      for (let i = baseline.length - 1; i >= 0; i--) {
-        if (baseline[i].todoId === todoId) {
-          baseline.splice(i, 1);
-        }
-      }
       if (linkIdx < 0) {
+        for (let i = baseline.length - 1; i >= 0; i--) {
+          if (baseline[i].todoId === todoId) {
+            baseline.splice(i, 1);
+          }
+        }
         continue;
       }
       const ledgerId = links[linkIdx].ledgerId;
@@ -2120,12 +2127,27 @@ export class SyncEngine {
       }
       if (entry === null) {
         links.splice(linkIdx, 1);
+        for (let i = baseline.length - 1; i >= 0; i--) {
+          if (baseline[i].todoId === todoId) {
+            baseline.splice(i, 1);
+          }
+        }
+        continue;
+      }
+      // B1：只删「收到的同步副本」（source=sync）；用户本机自己记的原件（manual）绝不动，
+      // 链接与基线也保留 —— 待分配解除后还能凭账本原件补回版本（repairMissingVersionsLocked）。
+      if (entry.source !== 'sync') {
         continue;
       }
       try {
         const r = await deleteTodoWithLedgerCore(this.ctx, entry.eventId, false);
         if (r.ok) {
           links.splice(linkIdx, 1);
+          for (let i = baseline.length - 1; i >= 0; i--) {
+            if (baseline[i].todoId === todoId) {
+              baseline.splice(i, 1);
+            }
+          }
         } else {
           failed++;
         }
@@ -2137,6 +2159,87 @@ export class SyncEngine {
     await this.saveBaseline(p, baseline);
     await p.flush();
     return failed;
+  }
+
+  /**
+   * B5 自动补写（对齐 Android repairMissingVersionsLocked）：某条已勾选、本机是创建者、账本原件还在，
+   * 但版本表里一条版本都没有（待分配期间被清掉 / 上次写一半）→ 用当前本机内容补一条版本。
+   * 待分配不补；不合法内容不补；失败下次 recover/导入再试。
+   */
+  private async repairMissingVersionsLocked(p: preferences.Preferences, doc: SpaceDoc, deviceId: string,
+    links: SyncLink[], baseline: BaselineRow[]): Promise<void> {
+    if (!isHexId(deviceId) || doc.roleOf(deviceId) === ROLE_PENDING) {
+      return;
+    }
+    const versions = await this.loadVersions(p);
+    const present = new Set<string>();
+    for (let i = 0; i < versions.length; i++) {
+      present.add(versions[i].todoId);
+    }
+    const ledger = await loadLedger(this.ctx);
+    if (ledger === null) {
+      return;
+    }
+    const ledgerById = new Map<number, LedgerEntry>();
+    for (let i = 0; i < ledger.length; i++) {
+      ledgerById.set(ledger[i].id, ledger[i]);
+    }
+    const linkByTodo = new Map<string, SyncLink>();
+    for (let i = 0; i < links.length; i++) {
+      linkByTodo.set(links[i].todoId, links[i]);
+    }
+    const baseByTodo = new Map<string, BaselineRow>();
+    for (let i = 0; i < baseline.length; i++) {
+      baseByTodo.set(baseline[i].todoId, baseline[i]);
+    }
+    const missing: string[] = [];
+    doc.events.forEach((meta: EventMeta, todoId: string) => {
+      if (!meta.policy.enabled || present.has(todoId)) {
+        return;
+      }
+      const creator = meta.creatorDevice.length > 0 ? meta.creatorDevice : doc.ownerDevice;
+      if (creator === deviceId) {
+        missing.push(todoId);
+      }
+    });
+    if (missing.length === 0) {
+      return;
+    }
+    const sl = new SyncLedger(versions);
+    let nextSeq = Math.floor(await this.getNum(p, 'next_seq', 0));
+    let changed = false;
+    for (let i = 0; i < missing.length; i++) {
+      const todoId = missing[i];
+      const link = linkByTodo.get(todoId);
+      if (link === undefined) {
+        continue;
+      }
+      const entry = ledgerById.get(link.ledgerId);
+      if (entry === undefined) {
+        continue;
+      }
+      const current = contentFromLedger(entry);
+      if (validateContent(current).length > 0) {
+        continue;
+      }
+      nextSeq++;
+      sl.localVersion(todoId, current, deviceId, nextSeq);
+      const baseRow = baseByTodo.get(todoId);
+      if (baseRow !== undefined) {
+        baseRow.content = contentToStored(current);
+      } else {
+        const row = new BaselineRow();
+        row.todoId = todoId;
+        row.content = contentToStored(current);
+        baseline.push(row);
+      }
+      changed = true;
+    }
+    if (changed) {
+      await this.saveVersions(p, sl.all());
+      await p.put('next_seq', nextSeq);
+      await this.saveBaseline(p, baseline);
+    }
   }
 
   /**

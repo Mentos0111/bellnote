@@ -1235,48 +1235,260 @@ export struct SyncPage {
   @Builder
   enabledGroup() {
     Column() {
-      this.sectionLabel('同步状态', 2)
-      this.dynHint(1, 4)
-      this.dynHint(2, 0)
-      this.dynHint(3, 6)
-      if (this.warningText().length > 0) {
-        Text(this.warningText())
+      if (this.role === ROLE_PENDING) {
+        this.sectionLabel('同步状态', 2)
+        Text('已加入，等域主分配角色')
+          .width('100%')
+          .fontSize(16)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(T.textPrimary)
+          .margin({ top: 8 })
+        this.hint('待分配期间看不到空间里的待办，也不能新建/修改/删除/改勾选或生成配对码。域主在设备列表里把你设为成员或管理者后，才会收到历史事项。', 8)
+        this.hint('退出后本机待办和日历全部保留；要再回来得让域主用新配对码重新邀请。', 8)
+        Button('退出同步空间', { type: ButtonType.Normal })
+          .width('100%')
+          .height(44)
+          .fontSize(15)
+          .fontColor(T.danger)
+          .backgroundColor(T.surface)
+          .borderRadius(16)
+          .border({ width: 1, color: T.cardStroke })
+          .margin({ top: 16 })
+          .opacity((this.busy || this.syncing) ? 0.45 : 1)
+          .enabled(!this.busy && !this.syncing)
+          .onClick(() => {
+            this.confirmExit();
+          })
+      } else {
+        this.sectionLabel('同步状态', 2)
+        this.dynHint(1, 4)
+        this.dynHint(2, 0)
+        this.dynHint(3, 6)
+        if (this.warningText().length > 0) {
+          Text(this.warningText())
+            .width('100%')
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor(T.danger)
+            .margin({ top: 6 })
+        }
+        this.dynHint(4, 6)
+        this.syncNowButton()
+        this.dynHint(5, 6)
+        this.tonalButton('处理冲突', 10, 6)
+
+        this.sectionLabel('配对码（就是钥匙）', 14)
+        Text(this.pairCodeText())
           .width('100%')
           .fontSize(12)
           .lineHeight(18)
-          .fontColor(T.danger)
+          .fontFamily('monospace')
+          .fontColor(T.textPrimary)
+          .backgroundColor(T.surface)
+          .borderRadius(14)
+          .border({ width: 1, color: T.cardStroke })
+          .padding(14)
           .margin({ top: 6 })
-      }
-      this.dynHint(4, 6)
-      this.syncNowButton()
-      this.dynHint(5, 6)
-      this.tonalButton('处理冲突', 10, 6)
+          .copyOption(CopyOptions.LocalDevice)
+        this.hint(PAIR_HINT, 6)
+        this.tonalButton('复制配对码', 10, 2)
+        this.tonalButton('分享配对码', 10, 3)
 
-      this.sectionLabel('配对码（就是钥匙）', 14)
-      Text(this.pairCodeText())
+        this.sectionLabel('空间名（1～20 字；只有域主能改）', 14)
+        if (this.role === ROLE_OWNER) {
+          Row() {
+            TextInput({ text: this.spaceNameText, placeholder: '空间名（1～20 字）' })
+              .layoutWeight(1)
+              .height(44)
+              .fontSize(15)
+              .fontColor(T.textPrimary)
+              .placeholderColor(T.textSecondary)
+              .backgroundColor(T.surface)
+              .borderRadius(14)
+              .border({ width: 1, color: T.cardStroke })
+              .padding({ left: 12, right: 12 })
+              .onChange((value: string) => {
+                this.spaceNameText = value;
+              })
+            Button('保存', { type: ButtonType.Normal })
+              .width(76)
+              .height(44)
+              .fontSize(14)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(T.primary)
+              .backgroundColor(T.surface)
+              .borderRadius(14)
+              .border({ width: 1, color: T.cardStroke })
+              .margin({ left: 8 })
+              .opacity((this.busy || this.syncing) ? 0.45 : 1)
+              .enabled(!this.busy && !this.syncing)
+              .onClick(() => {
+                this.saveSpaceName();
+              })
+          }
+          .width('100%')
+          .margin({ top: 6 })
+          .alignItems(VerticalAlign.Center)
+        } else {
+          Text(this.spaceName.length > 0 ? this.spaceName : '未命名空间')
+            .width('100%')
+            .fontSize(15)
+            .fontColor(T.textPrimary)
+            .margin({ top: 6 })
+        }
+
+        this.sectionLabel('本机设备名（1～24 字，改完同步到别处）', 14)
+        Row() {
+          TextInput({ text: this.deviceNameText, placeholder: '设备名' })
+            .layoutWeight(1)
+            .height(44)
+            .fontSize(15)
+            .fontColor(T.textPrimary)
+            .placeholderColor(T.textSecondary)
+            .backgroundColor(T.surface)
+            .borderRadius(14)
+            .border({ width: 1, color: T.cardStroke })
+            .padding({ left: 12, right: 12 })
+            .onChange((value: string) => {
+              this.deviceNameText = value;
+            })
+          Button('保存', { type: ButtonType.Normal })
+            .width(76)
+            .height(44)
+            .fontSize(14)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(T.primary)
+            .backgroundColor(T.surface)
+            .borderRadius(14)
+            .border({ width: 1, color: T.cardStroke })
+            .margin({ left: 8 })
+            .opacity((this.busy || this.syncing) ? 0.45 : 1)
+            .enabled(!this.busy && !this.syncing)
+            .onClick(() => {
+              this.saveDeviceName();
+            })
+        }
         .width('100%')
-        .fontSize(12)
-        .lineHeight(18)
-        .fontFamily('monospace')
-        .fontColor(T.textPrimary)
-        .backgroundColor(T.surface)
-        .borderRadius(14)
-        .border({ width: 1, color: T.cardStroke })
-        .padding(14)
         .margin({ top: 6 })
-        .copyOption(CopyOptions.LocalDevice)
-      this.hint(PAIR_HINT, 6)
-      this.tonalButton('复制配对码', 10, 2)
-      this.tonalButton('分享配对码', 10, 3)
+        .alignItems(VerticalAlign.Center)
 
-      this.sectionLabel('离线同步包', 14)
-      this.tonalButton('导出同步包（.bnsync）', 6, 4)
-      this.tonalButton('导入同步包（.bnsync）', 10, 5)
-      this.hint(OFFLINE_HINT, 8)
+        this.sectionLabel('设备列表（' + this.devices.length.toString() + ' 台）', 14)
+        this.hint(this.role === ROLE_OWNER ?
+          '点某台其他设备可设为管理者/成员、转让域主或移出并换锁；域主只能转让后才能退出。' :
+          '已分配角色的设备都能看；只有域主能操作设备。', 4)
+        ForEach(this.devices, (d: SpaceDevice) => {
+          Row() {
+            Column() {
+              Text((d.name.length > 0 ? d.name : ('设备 ' + d.deviceId.substring(0, 6))) +
+                (d.deviceId === this.myDeviceId ? '（本机）' : ''))
+                .width('100%')
+                .fontSize(15)
+                .fontColor(T.textPrimary)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(roleLabel(d.role) + ' · ' + this.lastSyncLabel(d.lastSyncAt))
+                .width('100%')
+                .fontSize(12)
+                .fontColor(T.textSecondary)
+                .margin({ top: 2 })
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
 
-      this.sectionLabel('停用', 14)
-      this.dangerButton('停用同步', 6)
-      this.hint(DISABLE_HINT, 4)
+            if (this.role === ROLE_OWNER && d.deviceId !== this.myDeviceId) {
+              Text('管理 ›')
+                .fontSize(13)
+                .fontColor(T.primary)
+                .margin({ left: 8 })
+            }
+          }
+          .width('100%')
+          .padding({ top: 8, bottom: 8, left: 12, right: 12 })
+          .margin({ top: 6 })
+          .backgroundColor(T.surface)
+          .borderRadius(14)
+          .border({ width: 1, color: T.cardStroke })
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            this.openDeviceActions(d);
+          })
+        }, (d: SpaceDevice) => d.deviceId)
+
+        this.sectionLabel('换锁后重新加入', 14)
+        this.hint('域主换锁后旧配对码作废：本机数据保留，粘贴域主给的新配对码重新加入即可恢复同步（角色等收到域主快照后确认）。', 4)
+        Button(this.rejoinOpen ? '收起重新加入' : '用新配对码重新加入', { type: ButtonType.Normal })
+          .width('100%')
+          .height(44)
+          .fontSize(15)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(T.primary)
+          .backgroundColor(T.surface)
+          .borderRadius(16)
+          .border({ width: 1, color: T.cardStroke })
+          .margin({ top: 8 })
+          .opacity((this.busy || this.syncing) ? 0.45 : 1)
+          .enabled(!this.busy && !this.syncing)
+          .onClick(() => {
+            this.rejoinOpen = !this.rejoinOpen;
+          })
+        if (this.rejoinOpen) {
+          TextArea({ text: this.rejoinCode, placeholder: '粘贴域主给的新配对码（BNSYNC1. 开头）' })
+            .width('100%')
+            .height(96)
+            .fontSize(13)
+            .fontColor(T.textPrimary)
+            .placeholderColor(T.textSecondary)
+            .backgroundColor(T.surface)
+            .borderRadius(12)
+            .border({ width: 1, color: T.cardStroke })
+            .margin({ top: 8 })
+            .onChange((value: string) => {
+              this.rejoinCode = value;
+            })
+          Button('重新加入', { type: ButtonType.Normal })
+            .width('100%')
+            .height(40)
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(T.onPrimary)
+            .backgroundColor(T.primary)
+            .borderRadius(16)
+            .margin({ top: 8 })
+            .opacity((this.busy || this.syncing) ? 0.45 : 1)
+            .enabled(!this.busy && !this.syncing)
+            .onClick(() => {
+              this.doRejoin();
+            })
+        }
+
+        this.sectionLabel('离线同步包', 14)
+        this.tonalButton('导出同步包（.bnsync）', 6, 4)
+        this.tonalButton('导入同步包（.bnsync）', 10, 5)
+        this.hint(OFFLINE_HINT, 8)
+
+        if (this.role !== ROLE_OWNER) {
+          this.sectionLabel('退出', 14)
+          Button('退出同步空间', { type: ButtonType.Normal })
+            .width('100%')
+            .height(44)
+            .fontSize(15)
+            .fontColor(T.danger)
+            .backgroundColor(T.surface)
+            .borderRadius(16)
+            .border({ width: 1, color: T.cardStroke })
+            .margin({ top: 6 })
+            .opacity((this.busy || this.syncing) ? 0.45 : 1)
+            .enabled(!this.busy && !this.syncing)
+            .onClick(() => {
+              this.confirmExit();
+            })
+          this.hint('退出后本机待办和日历全部保留；域主确认换锁后其余设备用新配对码重新加入。', 6)
+        }
+
+        this.sectionLabel('停用', 14)
+        this.dangerButton('停用同步', 6)
+        this.hint(DISABLE_HINT, 4)
+      }
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
