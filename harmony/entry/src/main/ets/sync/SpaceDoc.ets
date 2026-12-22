@@ -133,6 +133,10 @@ export class SpaceDoc {
   events: Map<string, EventMeta> = new Map<string, EventMeta>();
   leftDevices: Set<string> = new Set<string>();
   publisher: string = '';
+  /** 受保护字段（空间名/域主/角色表/退出名单/legacyClaim/水位）的单调版本号（对齐 Android）。 */
+  revision: number = 0;
+  /** 角色降级水位（B1-R）：seq ≤ 水位的历史版本（含删除墓碑）所有设备都接受，seq > 水位按当前角色判。 */
+  roleSeqCaps: Map<string, number> = new Map<string, number>();
 
   device(deviceId: string): SpaceDevice | null {
     for (let i = 0; i < this.devices.length; i++) {
@@ -173,6 +177,63 @@ export class SpaceDoc {
   metaOf(todoId: string): EventMeta | null {
     const m = this.events.get(todoId);
     return m === undefined ? null : m;
+  }
+
+  /** 事项的生效创建者：元数据为空（老数据未定）时归域主。 */
+  creatorOf(todoId: string): string {
+    const m = this.events.get(todoId);
+    if (m !== undefined && m.creatorDevice.length > 0) {
+      return m.creatorDevice;
+    }
+    return this.ownerDevice;
+  }
+
+  /** 受保护字段是否等价（忽略 lastSyncAt 这种每台设备各记各的、非受保护数据）。 */
+  protectedEquivalent(other: SpaceDoc): boolean {
+    if (this.name !== other.name || this.ownerDevice !== other.ownerDevice ||
+      this.legacyClaim !== other.legacyClaim) {
+      return false;
+    }
+    if (this.leftDevices.size !== other.leftDevices.size) {
+      return false;
+    }
+    let leftSame = true;
+    this.leftDevices.forEach((id: string) => {
+      if (!other.leftDevices.has(id)) {
+        leftSame = false;
+      }
+    });
+    if (!leftSame || this.roleSeqCaps.size !== other.roleSeqCaps.size) {
+      return false;
+    }
+    let capsSame = true;
+    this.roleSeqCaps.forEach((c: number, id: string) => {
+      const o = other.roleSeqCaps.get(id);
+      if (o === undefined || o !== c) {
+        capsSame = false;
+      }
+    });
+    if (!capsSame || this.devices.length !== other.devices.length) {
+      return false;
+    }
+    const a: string[] = [];
+    for (let i = 0; i < this.devices.length; i++) {
+      const d = this.devices[i];
+      a.push(d.deviceId + '|' + d.name + '|' + d.role + '|' + (d.viaLegacy ? '1' : '0'));
+    }
+    const b: string[] = [];
+    for (let i = 0; i < other.devices.length; i++) {
+      const d = other.devices[i];
+      b.push(d.deviceId + '|' + d.name + '|' + d.role + '|' + (d.viaLegacy ? '1' : '0'));
+    }
+    a.sort();
+    b.sort();
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) {
+        return false;
+      }
+    }
+    return true;
   }
 
   touchLocal(localDevice: string, localName: string, now: number): SpaceDoc {
@@ -234,6 +295,7 @@ export class SpaceDocCodec {
     sb += 'owner=' + doc.ownerDevice + '\n';
     sb += 'epoch=' + Math.floor(doc.epoch).toString() + '\n';
     sb += 'claim=' + (doc.legacyClaim ? '1' : '0') + '\n';
+    sb += 'rev=' + Math.floor(doc.revision).toString() + '\n';
     sb += 'pub=' + doc.publisher + '\n';
     const devs = doc.devices.slice();
     devs.sort((a: SpaceDevice, b: SpaceDevice) => a.deviceId < b.deviceId ? -1 : (a.deviceId > b.deviceId ? 1 : 0));
@@ -246,6 +308,12 @@ export class SpaceDocCodec {
     left.sort();
     for (let i = 0; i < left.length; i++) {
       sb += 'left=' + left[i] + '\n';
+    }
+    const capIds = Array.from(doc.roleSeqCaps.keys());
+    capIds.sort();
+    for (let i = 0; i < capIds.length; i++) {
+      const cap = doc.roleSeqCaps.get(capIds[i]) as number;
+      sb += 'cap=' + capIds[i] + '\t' + Math.floor(cap).toString() + '\n';
     }
     const ids = Array.from(doc.events.keys());
     ids.sort();
@@ -294,11 +362,20 @@ export class SpaceDocCodec {
           doc.epoch = isNaN(n) ? 0 : n;
         } else if (key === 'claim') {
           doc.legacyClaim = value === '1';
+        } else if (key === 'rev') {
+          const rv = parseInt(value, 10);
+          doc.revision = isNaN(rv) || rv < 0 ? 0 : rv;
         } else if (key === 'pub') {
           doc.publisher = isHexId(value) ? value : '';
         } else if (key === 'left') {
           if (isHexId(value)) {
             doc.leftDevices.add(value);
+          }
+        } else if (key === 'cap') {
+          const p = value.split('\t');
+          const cap = parseInt(p[1], 10);
+          if (p.length >= 2 && isHexId(p[0]) && !isNaN(cap) && cap >= 0) {
+            doc.roleSeqCaps.set(p[0], cap);
           }
         } else if (key === 'dev') {
           const p = value.split('\t');
@@ -449,7 +526,20 @@ export class SpaceDocMerge {
     d.events = events;
     d.leftDevices = left;
     d.publisher = publisher;
+    d.revision = base.revision;
+    d.roleSeqCaps = new Map<string, number>(base.roleSeqCaps);
     return d;
+  }
+
+  static cloneMeta(m: EventMeta): EventMeta {
+    const nm = new EventMeta();
+    nm.todoId = m.todoId;
+    nm.creatorDevice = m.creatorDevice;
+    nm.policy = m.policy.clone();
+    nm.creatorLeft = m.creatorLeft;
+    nm.rev = m.rev;
+    nm.updatedBy = m.updatedBy;
+    return nm;
   }
 
   static legacySeed(localDevice: string, localName: string, now: number): SpaceDoc {
@@ -473,102 +563,115 @@ export class SpaceDocMerge {
   static merge(local: SpaceDoc, incoming: SpaceDoc | null, sender: string, localDevice: string,
     localName: string, now: number): SpaceDoc {
     if (incoming === null) {
-      return local.touchLocal(localDevice, localName, now);
+      const touched = local.touchLocal(localDevice, localName, now);
+      touched.publisher = '';
+      return touched;
     }
     const snd = (incoming.publisher.length > 0 && isHexId(incoming.publisher)) ? incoming.publisher : sender;
-    let owner = local.ownerDevice;
-    let legacyClaim = local.legacyClaim;
+    const prevOwner = local.ownerDevice;
+    const incOwner = isHexId(incoming.ownerDevice) ? incoming.ownerDevice : '';
+    const bothLegacy = local.legacyClaim && incoming.legacyClaim;
+    const mineDevice = local.device(localDevice);
+    const localViaLegacy = mineDevice !== null && mineDevice.viaLegacy;
+
+    let owner = prevOwner;
+    let legacyClaim = false;
+    const migrationAdopt = local.legacyClaim && !incoming.legacyClaim && incOwner.length > 0 &&
+      incoming.revision >= local.revision;
     let name = local.name;
     const epoch = Math.max(local.epoch, incoming.epoch);
+    let revision = local.revision;
 
-    const incOwner = incoming.ownerDevice;
-    if (incOwner.length > 0 && isHexId(incOwner)) {
+    let legacyTie = false;
+    if (incOwner.length > 0) {
       if (owner.length === 0) {
         owner = incOwner;
-        legacyClaim = incoming.legacyClaim;
-      } else if (incOwner !== owner) {
-        if (legacyClaim && incoming.legacyClaim) {
-          if (incOwner < owner) {
-            owner = incOwner;
-            legacyClaim = true;
-          }
-        } else if (snd === local.ownerDevice || local.ownerDevice.length === 0) {
+      } else if (incOwner !== owner && bothLegacy) {
+        legacyTie = true;
+        if (incOwner < owner) {
           owner = incOwner;
-          legacyClaim = incoming.legacyClaim;
         }
-      } else {
-        if (legacyClaim && !incoming.legacyClaim && snd === owner) {
-          legacyClaim = false;
-        }
+      } else if (migrationAdopt) {
+        owner = incOwner;
       }
     }
     if (owner.length === 0) {
       owner = localDevice;
     }
 
-    if (incoming.name.trim().length > 0 && SyncSpaceName.valid(incoming.name) !== null) {
-      if (name.trim().length === 0) {
-        name = incoming.name;
-      } else if (incoming.name !== name &&
-        (snd === owner || snd === local.ownerDevice || local.ownerDevice.length === 0)) {
+    let senderTrusted = false;
+    if (snd.length > 0) {
+      if (prevOwner.length === 0) {
+        senderTrusted = incOwner.length > 0 && snd === incOwner;
+      } else {
+        senderTrusted = snd === owner || snd === prevOwner;
+      }
+    }
+    const legacyUnion = bothLegacy && local.revision === 0 && incoming.revision === 0;
+    const acceptProtected = migrationAdopt ||
+      (senderTrusted && incoming.revision >= local.revision && !legacyUnion);
+    if (acceptProtected) {
+      if (incOwner.length > 0) {
+        owner = incOwner;
+      }
+      if (SyncSpaceName.valid(incoming.name) !== null) {
         name = incoming.name;
       }
+      revision = incoming.revision;
+    } else if (legacyTie) {
+      if (name.trim().length === 0 && incoming.name.trim().length > 0) {
+        name = incoming.name;
+      }
+    } else if (name.trim().length === 0 && SyncSpaceName.valid(incoming.name) !== null) {
+      name = incoming.name;
     }
     if (name.trim().length === 0) {
       name = SyncSpaceName.DEFAULT_OLD_SPACE;
     }
 
-    const senderTrusted = snd.length > 0 && (snd === owner || snd === local.ownerDevice || local.ownerDevice.length === 0);
-
+    // 3) 设备表：可信域主的新文档是权威快照（被移出/换锁后的残留会被移除）；否则只并集+公告。
     const map = new Map<string, SpaceDevice>();
-    for (let i = 0; i < local.devices.length; i++) {
-      map.set(local.devices[i].deviceId, local.devices[i].clone());
-    }
-    for (let i = 0; i < incoming.devices.length; i++) {
-      const d = incoming.devices[i];
-      if (!isHexId(d.deviceId)) {
-        continue;
-      }
-      const mine = map.get(d.deviceId);
-      if (mine === undefined) {
-        let role = ROLE_PENDING;
-        if (d.deviceId === owner) {
-          role = ROLE_OWNER;
-        } else if (senderTrusted && d.role !== ROLE_OWNER) {
-          role = d.role;
-        } else if (d.viaLegacy && !senderTrusted) {
-          role = ROLE_MEMBER;
-        } else if (d.role === ROLE_MEMBER && d.viaLegacy) {
-          role = ROLE_MEMBER;
+    if (acceptProtected) {
+      for (let i = 0; i < incoming.devices.length; i++) {
+        const d = incoming.devices[i];
+        if (!isHexId(d.deviceId)) {
+          continue;
         }
         const nd = d.clone();
-        nd.role = role;
         nd.lastSyncAt = d.deviceId === snd ? Math.max(d.lastSyncAt, now) : d.lastSyncAt;
         map.set(d.deviceId, nd);
-      } else {
-        let merged = mine.clone();
-        if (senderTrusted) {
-          merged.role = d.role;
-          merged.viaLegacy = mine.viaLegacy || d.viaLegacy;
-          if (d.name.length > 0) {
-            merged.name = d.name;
-          }
-          merged.lastSyncAt = Math.max(mine.lastSyncAt, d.lastSyncAt);
+      }
+    } else {
+      for (let i = 0; i < local.devices.length; i++) {
+        map.set(local.devices[i].deviceId, local.devices[i].clone());
+      }
+      for (let i = 0; i < incoming.devices.length; i++) {
+        const d = incoming.devices[i];
+        if (!isHexId(d.deviceId)) {
+          continue;
+        }
+        const existing = map.get(d.deviceId);
+        if (existing === undefined) {
+          const nd = d.clone();
+          nd.role = d.viaLegacy ? ROLE_MEMBER : ROLE_PENDING;
+          nd.lastSyncAt = d.deviceId === snd ? Math.max(d.lastSyncAt, now) : d.lastSyncAt;
+          map.set(d.deviceId, nd);
         } else {
-          if (d.deviceId === snd && d.name.length > 0) {
-            merged.name = d.name;
+          const merged = existing.clone();
+          if (d.deviceId === snd) {
+            if (d.name.length > 0) {
+              merged.name = d.name;
+            }
+            merged.lastSyncAt = Math.max(existing.lastSyncAt, now);
           }
           if (d.viaLegacy) {
             merged.viaLegacy = true;
           }
-          merged.lastSyncAt = Math.max(mine.lastSyncAt, d.lastSyncAt);
+          map.set(d.deviceId, merged);
         }
-        if (d.deviceId === snd) {
-          merged.lastSyncAt = Math.max(merged.lastSyncAt, now);
-        }
-        map.set(d.deviceId, merged);
       }
     }
+
     if (owner.length > 0) {
       const cur = map.get(owner);
       const o = cur === undefined ? new SpaceDevice() : cur.clone();
@@ -582,7 +685,8 @@ export class SpaceDocMerge {
         const nd = new SpaceDevice();
         nd.deviceId = localDevice;
         nd.name = localName;
-        nd.role = localDevice === owner ? ROLE_OWNER : ROLE_PENDING;
+        nd.role = localDevice === owner ? ROLE_OWNER : (localViaLegacy ? ROLE_MEMBER : ROLE_PENDING);
+        nd.viaLegacy = localViaLegacy;
         nd.lastSyncAt = now;
         map.set(localDevice, nd);
       } else {
@@ -605,14 +709,39 @@ export class SpaceDocMerge {
     });
 
     const left = new Set<string>();
-    local.leftDevices.forEach((id: string) => {
-      left.add(id);
-    });
-    incoming.leftDevices.forEach((id: string) => {
-      left.add(id);
-    });
+    if (acceptProtected) {
+      incoming.leftDevices.forEach((id: string) => {
+        left.add(id);
+      });
+    } else {
+      local.leftDevices.forEach((id: string) => {
+        left.add(id);
+      });
+      incoming.leftDevices.forEach((id: string) => {
+        left.add(id);
+      });
+    }
     left.delete(owner);
 
+    // 4.5) 角色降级水位：权威文档整体接管；并列期按设备取较高水位（历史合法版本只增不减）。
+    const caps = new Map<string, number>();
+    if (acceptProtected) {
+      incoming.roleSeqCaps.forEach((c: number, id: string) => {
+        caps.set(id, c);
+      });
+    } else {
+      local.roleSeqCaps.forEach((c: number, id: string) => {
+        caps.set(id, c);
+      });
+      incoming.roleSeqCaps.forEach((c: number, id: string) => {
+        const old = caps.get(id);
+        if (old === undefined || c > old) {
+          caps.set(id, c);
+        }
+      });
+    }
+
+    // 5) 事项设置（不属于受保护字段：按 (rev, updatedBy) 取新并确定性收敛）
     const events = new Map<string, EventMeta>();
     local.events.forEach((m: EventMeta, id: string) => {
       events.set(id, m);
@@ -620,32 +749,36 @@ export class SpaceDocMerge {
     incoming.events.forEach((inc: EventMeta, id: string) => {
       const mine = events.get(id);
       if (mine === undefined) {
-        const nm = new EventMeta();
-        nm.todoId = inc.todoId;
-        nm.creatorDevice = isHexId(inc.creatorDevice) ? inc.creatorDevice : owner;
-        nm.policy = inc.policy.clone();
-        nm.creatorLeft = inc.creatorLeft;
-        nm.rev = inc.rev;
-        nm.updatedBy = inc.updatedBy;
+        const nm = SpaceDocMerge.cloneMeta(inc);
+        nm.creatorDevice = isHexId(inc.creatorDevice) ? inc.creatorDevice : '';
         events.set(id, nm);
         return;
       }
       const mineUpdated = mine.rev > inc.rev ||
         (mine.rev === inc.rev && (inc.updatedBy.length === 0 || mine.updatedBy >= inc.updatedBy));
       const base = mineUpdated ? mine : inc;
-      let creator = mine.creatorDevice.length > 0 ? mine.creatorDevice : inc.creatorDevice;
-      if (creator.length === 0) {
-        creator = owner;
-      }
-      const nm = new EventMeta();
+      const nm = SpaceDocMerge.cloneMeta(base);
       nm.todoId = id;
-      nm.creatorDevice = creator;
-      nm.policy = base.policy.clone();
+      nm.creatorDevice = mine.creatorDevice.length > 0 ? mine.creatorDevice : inc.creatorDevice;
       nm.creatorLeft = mine.creatorLeft || inc.creatorLeft;
       nm.rev = Math.max(mine.rev, inc.rev);
-      nm.updatedBy = base.updatedBy;
       events.set(id, nm);
     });
+    // B3：老空间并列期只归一「迁移起点自动勾选」的老占位；成员新事项创建者保持该成员。
+    const evIds = Array.from(events.keys());
+    for (let i = 0; i < evIds.length; i++) {
+      const m = events.get(evIds[i]) as EventMeta;
+      const legacyPlaceholder = m.rev === 0 && m.updatedBy.length === 0;
+      if (bothLegacy && legacyPlaceholder) {
+        const nm = SpaceDocMerge.cloneMeta(m);
+        nm.creatorDevice = owner;
+        events.set(evIds[i], nm);
+      } else if (m.creatorDevice.length === 0) {
+        const nm = SpaceDocMerge.cloneMeta(m);
+        nm.creatorDevice = owner;
+        events.set(evIds[i], nm);
+      }
+    }
 
     const doc = new SpaceDoc();
     doc.name = name;
@@ -656,6 +789,17 @@ export class SpaceDocMerge {
     doc.events = events;
     doc.leftDevices = left;
     doc.publisher = '';
+    doc.revision = revision;
+    doc.roleSeqCaps = caps;
+    // 域主在合并中吸收了别人的公告 → revision+1，这份更新后的受保护状态才会被其余设备接受。
+    if (localDevice.length > 0 && localDevice === doc.ownerDevice) {
+      const baseRev = Math.max(doc.revision, local.revision, acceptProtected ? incoming.revision : 0);
+      if (doc.protectedEquivalent(local)) {
+        doc.revision = baseRev;
+      } else {
+        doc.revision = baseRev + 1;
+      }
+    }
     return doc;
   }
 
@@ -723,21 +867,27 @@ export class SpaceDocMerge {
     const nd = SpaceDocMerge.copyDoc(doc, devices, doc.events, doc.leftDevices, '');
     nd.ownerDevice = newOwner;
     nd.legacyClaim = false;
+    nd.revision = doc.revision + 1;
     return nd;
   }
 
-  static assignRole(doc: SpaceDoc, actor: string, deviceId: string, role: string): SpaceDoc | null {
+  /** 域主分配/升降角色；权限调低时把已见该设备最大 seq 写进水位（B1-R）。 */
+  static assignRole(doc: SpaceDoc, actor: string, deviceId: string, role: string,
+    maxSeqForDevice: number = 0): SpaceDoc | null {
     if (actor !== doc.ownerDevice) {
       return null;
     }
     if (deviceId === doc.ownerDevice || role === ROLE_OWNER) {
       return null;
     }
-    if (role !== ROLE_ADMIN && role !== ROLE_MEMBER) {
+    if (role !== ROLE_ADMIN && role !== ROLE_MEMBER && role !== ROLE_PENDING) {
       return null;
     }
     const target = doc.device(deviceId);
     if (target === null || doc.leftDevices.has(deviceId)) {
+      return null;
+    }
+    if (target.role === ROLE_PENDING && role === ROLE_PENDING) {
       return null;
     }
     const devices: SpaceDevice[] = [];
@@ -748,11 +898,21 @@ export class SpaceDocMerge {
       }
       devices.push(d);
     }
-    return SpaceDocMerge.copyDoc(doc, devices, doc.events, doc.leftDevices, '');
+    const nd = SpaceDocMerge.copyDoc(doc, devices, doc.events, doc.leftDevices, '');
+    nd.revision = doc.revision + 1;
+    // 任何权限调低都写水位：管理者→成员/待分配，成员→待分配。
+    const downgraded = (target.role === ROLE_ADMIN && role !== ROLE_ADMIN) ||
+      (target.role === ROLE_MEMBER && role === ROLE_PENDING);
+    if (downgraded) {
+      const old = nd.roleSeqCaps.get(deviceId);
+      nd.roleSeqCaps.set(deviceId, Math.max(old === undefined ? 0 : old, maxSeqForDevice));
+    }
+    return nd;
   }
 
-  /** 换锁（移出）：移除设备、其创建的事项标 leftover；epoch+1。 */
-  static rotate(doc: SpaceDoc, actor: string, remove: Set<string>): SpaceDoc | null {
+  /** 换锁（移出）：移除设备、其创建的事项标 leftover；epoch+1；已见该设备最大 seq 写进水位。 */
+  static rotate(doc: SpaceDoc, actor: string, remove: Set<string>,
+    maxSeqByDevice: Map<string, number> | null = null): SpaceDoc | null {
     if (actor !== doc.ownerDevice) {
       return null;
     }
@@ -795,10 +955,17 @@ export class SpaceDocMerge {
     const nd = SpaceDocMerge.copyDoc(doc, devices, events, left, '');
     nd.epoch = doc.epoch + 1;
     nd.legacyClaim = false;
+    nd.revision = doc.revision + 1;
+    targets.forEach((t: string) => {
+      const seen = maxSeqByDevice !== null ? maxSeqByDevice.get(t) : undefined;
+      const old = nd.roleSeqCaps.get(t);
+      nd.roleSeqCaps.set(t, Math.max(old === undefined ? 0 : old, seen === undefined ? 0 : seen));
+    });
     return nd;
   }
 
-  static rotateAll(doc: SpaceDoc, actor: string, extraRemoved: Set<string>): SpaceDoc | null {
+  static rotateAll(doc: SpaceDoc, actor: string, extraRemoved: Set<string>,
+    maxSeqByDevice: Map<string, number> | null = null): SpaceDoc | null {
     if (actor !== doc.ownerDevice) {
       return null;
     }
@@ -838,6 +1005,12 @@ export class SpaceDocMerge {
     const nd = SpaceDocMerge.copyDoc(doc, devices, events, left, '');
     nd.epoch = doc.epoch + 1;
     nd.legacyClaim = false;
+    nd.revision = doc.revision + 1;
+    targets.forEach((t: string) => {
+      const seen = maxSeqByDevice !== null ? maxSeqByDevice.get(t) : undefined;
+      const old = nd.roleSeqCaps.get(t);
+      nd.roleSeqCaps.set(t, Math.max(old === undefined ? 0 : old, seen === undefined ? 0 : seen));
+    });
     return nd;
   }
 
@@ -851,6 +1024,7 @@ export class SpaceDocMerge {
     }
     const nd = SpaceDocMerge.copyDoc(doc, doc.devices, doc.events, doc.leftDevices, '');
     nd.name = valid;
+    nd.revision = doc.revision + 1;
     return nd;
   }
 
@@ -867,7 +1041,9 @@ export class SpaceDocMerge {
       }
       devices.push(d);
     }
-    return SpaceDocMerge.copyDoc(doc, devices, doc.events, doc.leftDevices, '');
+    const nd = SpaceDocMerge.copyDoc(doc, devices, doc.events, doc.leftDevices, '');
+    nd.revision = actor === doc.ownerDevice ? doc.revision + 1 : doc.revision;
+    return nd;
   }
 }
 
@@ -970,14 +1146,46 @@ export class SyncVisibility {
   }
 }
 
-/** 一次「收到快照」的纯计划：合并文档 + 老数据自动已勾选 + 过滤出本机可见版本。 */
+/** 一次「收到快照」的纯计划：合并文档 + 老数据自动已勾选 + 按角色水位过滤版本。 */
 export class DocPrepareResult {
   doc: SpaceDoc = new SpaceDoc();
   localVersions: SyncVersion[] = [];
   incomingVersions: SyncVersion[] = [];
+  rejectedUnauthorized: number = 0;
 }
 
 export class SyncDocMergeEngine {
+  /** 版本作者的改动是否仍被最新角色表/降级水位允许（对齐 Android B1/B1-R）。 */
+  static authorAllowed(doc: SpaceDoc, version: SyncVersion): boolean {
+    const cap = doc.roleSeqCaps.get(version.deviceId);
+    if (cap !== undefined && version.seq <= cap) {
+      return true;
+    }
+    const role = doc.roleOf(version.deviceId);
+    if (role === ROLE_PENDING) {
+      return false;
+    }
+    const meta = doc.events.get(version.todoId);
+    const creator = doc.creatorOf(version.todoId);
+    const creatorLeft = meta !== undefined && meta.creatorLeft;
+    return SyncAccessRules.canEditEvent(role, version.deviceId, creator, creatorLeft);
+  }
+
+  private static maxSeq(a: SyncVersion[], b: SyncVersion[], device: string): number {
+    let out = 0;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i].deviceId === device && a[i].seq > out) {
+        out = a[i].seq;
+      }
+    }
+    for (let i = 0; i < b.length; i++) {
+      if (b[i].deviceId === device && b[i].seq > out) {
+        out = b[i].seq;
+      }
+    }
+    return out;
+  }
+
   static prepare(localDoc: SpaceDoc, localVersions: SyncVersion[], incomingVersions: SyncVersion[],
     incomingDoc: SpaceDoc | null, sender: string, localDevice: string, localName: string,
     now: number): DocPrepareResult {
@@ -996,11 +1204,54 @@ export class SyncDocMergeEngine {
         ids.push(incomingVersions[i].todoId);
       }
     }
-    const doc = SpaceDocMerge.legacyAutoCheck(merged, ids);
+    let doc = SpaceDocMerge.legacyAutoCheck(merged, ids);
+    // B1-R 旧空间迁移：首次确定域主时，给每个已知老设备（viaLegacy）各写一次水位；
+    // 已有水位不能再抬高，否则迁移后新写的越权版本也会被当成历史合法。
+    let hasLegacyDevice = false;
+    for (let i = 0; i < doc.devices.length; i++) {
+      if (doc.devices[i].viaLegacy) {
+        hasLegacyDevice = true;
+        break;
+      }
+    }
+    if (hasLegacyDevice) {
+      const caps = new Map<string, number>();
+      doc.roleSeqCaps.forEach((c: number, id: string) => {
+        caps.set(id, c);
+      });
+      for (let i = 0; i < doc.devices.length; i++) {
+        const d = doc.devices[i];
+        if (!d.viaLegacy || caps.has(d.deviceId)) {
+          continue;
+        }
+        caps.set(d.deviceId, SyncDocMergeEngine.maxSeq(localVersions, incomingVersions, d.deviceId));
+      }
+      doc.roleSeqCaps = caps;
+    }
+    // 旧版 App（v1/v2 快照、没有空间文档）在老空间迁移期不按作者过滤：那时没有角色概念。
+    const legacyIncoming = incomingDoc === null && (localDoc.legacyClaim || localDoc.ownerDevice.length === 0);
+    const knownKeys = new Set<string>();
+    for (let i = 0; i < localVersions.length; i++) {
+      knownKeys.add(localVersions[i].key());
+    }
+    let rejected = 0;
+    // 本机已落库的版本是既成事实，不因作者后来被降级而擦掉（删除墓碑被擦会让事项复活）。
+    const localAllowed: SyncVersion[] = localVersions.slice();
+    const incomingAllowed: SyncVersion[] = [];
+    for (let i = 0; i < incomingVersions.length; i++) {
+      const v = incomingVersions[i];
+      const ok = legacyIncoming || knownKeys.has(v.key()) || SyncDocMergeEngine.authorAllowed(doc, v);
+      if (!ok) {
+        rejected++;
+      } else {
+        incomingAllowed.push(v);
+      }
+    }
     const r = new DocPrepareResult();
     r.doc = doc;
-    r.localVersions = SyncVisibility.filterLocalVersions(doc, localVersions, localDevice);
-    r.incomingVersions = SyncVisibility.filterLocalVersions(doc, incomingVersions, localDevice);
+    r.localVersions = SyncVisibility.filterLocalVersions(doc, localAllowed, localDevice);
+    r.incomingVersions = SyncVisibility.filterLocalVersions(doc, incomingAllowed, localDevice);
+    r.rejectedUnauthorized = rejected;
     return r;
   }
 }

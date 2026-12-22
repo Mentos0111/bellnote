@@ -34,7 +34,7 @@ import {
 import {
   SpaceDoc, SpaceDevice, EventMeta, EventSyncPolicy, SpaceDocCodec, SpaceDocMerge, SyncAccessRules,
   SyncVisibility, SyncDocMergeEngine, SyncSpaceName, SyncDeviceName, ROLE_OWNER, ROLE_ADMIN, ROLE_PENDING,
-  roleLabel, allDevicesPolicy
+  ROLE_MEMBER, roleLabel, allDevicesPolicy
 } from './SpaceDoc';
 import { decryptPackage, encryptPackage } from './SyncCrypto';
 import {
@@ -479,6 +479,7 @@ export class SyncEngine {
     s.spaceName = sn.length > 0 ? sn : null;
     s.ownerDevice = await this.getStr(p, 'owner_device', '');
     s.epoch = Math.floor(await this.getNum(p, 'epoch', 0));
+    s.revision = Math.max(0, Math.floor(await this.getNum(p, 'space_rev', 0)));
     return s;
   }
 
@@ -510,6 +511,10 @@ export class SyncEngine {
     }
     let doc = await this.loadDoc(p);
     if (doc !== null) {
+      const storedRev = Math.floor(await this.getNum(p, 'space_rev', -1));
+      if (storedRev !== doc.revision) {
+        await p.put('space_rev', doc.revision);
+      }
       return doc;
     }
     const deviceId = await this.getStr(p, 'device_id', '');
@@ -537,6 +542,7 @@ export class SyncEngine {
     await p.put('space_name', doc.name);
     await p.put('owner_device', doc.ownerDevice);
     await p.put('epoch', doc.epoch);
+    await p.put('space_rev', doc.revision);
     await p.flush();
     return doc;
   }
@@ -606,10 +612,12 @@ export class SyncEngine {
         full.spaceName = doc.name.length > 0 ? doc.name : SyncSpaceName.DEFAULT_OLD_SPACE;
         full.ownerDevice = doc.ownerDevice;
         full.epoch = doc.epoch;
+        full.revision = doc.revision;
       } else {
         full.spaceName = space.spaceName;
         full.ownerDevice = space.ownerDevice;
         full.epoch = space.epoch;
+        full.revision = space.revision;
       }
       return encodePairCode(full);
     } catch (e) {
@@ -666,10 +674,13 @@ export class SyncEngine {
     const my = doc === null ? null : doc.device(deviceId);
     const savedName = await this.getStr(p, 'device_name', '');
     st.myDeviceName = my !== null ? my.name : savedName;
-    st.spaceName = doc !== null ? doc.name : (space !== null && space.spaceName !== null ? space.spaceName : '');
-    st.epoch = doc !== null ? doc.epoch : (space === null ? 0 : space.epoch);
-    st.legacyClaim = doc !== null ? doc.legacyClaim : false;
-    if (doc !== null) {
+    // B6：待分配设备什么都不暴露：空间名 / 设备列表 / 退出设备 / 代数一律清空（对齐 Android）。
+    const pending = space !== null && st.role === ROLE_PENDING;
+    st.spaceName = pending ? '' :
+      (doc !== null ? doc.name : (space !== null && space.spaceName !== null ? space.spaceName : ''));
+    st.epoch = pending ? 0 : (doc !== null ? doc.epoch : (space === null ? 0 : space.epoch));
+    st.legacyClaim = pending ? false : (doc !== null ? doc.legacyClaim : false);
+    if (doc !== null && !pending) {
       for (let i = 0; i < doc.devices.length; i++) {
         st.devices.push(doc.devices[i].clone());
       }
@@ -813,6 +824,7 @@ export class SyncEngine {
     await p.put('space_name', validName);
     await p.put('owner_device', deviceId);
     await p.put('epoch', 0);
+    await p.put('space_rev', 0);
     const doc = new SpaceDoc();
     doc.name = validName;
     doc.ownerDevice = deviceId;
@@ -865,15 +877,18 @@ export class SyncEngine {
     await p.put('space_name', displayName);
     await p.put('owner_device', space.ownerDevice);
     await p.put('epoch', space.epoch);
+    await p.put('space_rev', space.revision);
     const doc = new SpaceDoc();
     doc.name = displayName;
     doc.ownerDevice = space.ownerDevice;
     doc.epoch = space.epoch;
     doc.legacyClaim = legacyCode;
+    doc.revision = space.revision;
     const me = new SpaceDevice();
     me.deviceId = deviceId;
     me.name = '我的设备';
-    me.role = ROLE_PENDING;
+    // 规则 G：用旧配对码进来的老设备先当成员（等域主分配）；新码加入先待分配。
+    me.role = legacyCode ? ROLE_MEMBER : ROLE_PENDING;
     me.viaLegacy = legacyCode;
     doc.devices.push(me);
     await this.saveDoc(p, doc);
@@ -923,6 +938,7 @@ export class SyncEngine {
       }
       await this.saveDoc(p, next);
       await p.put('space_name', next.name);
+      await p.put('space_rev', next.revision);
       await this.setLastResult(p, '已改空间名为「' + next.name + '」', Date.now());
       await p.flush();
       return true;
@@ -974,7 +990,15 @@ export class SyncEngine {
         return false;
       }
       const actor = await this.getStr(p, 'device_id', '');
-      const next = SpaceDocMerge.assignRole(doc, actor, deviceId, role);
+      // 权限调低时把已见该设备最大 seq 写进水位（B1-R）：水位内的历史版本/墓碑所有设备都接受。
+      const versions = await this.loadVersions(p);
+      let maxSeq = 0;
+      for (let i = 0; i < versions.length; i++) {
+        if (versions[i].deviceId === deviceId && versions[i].seq > maxSeq) {
+          maxSeq = versions[i].seq;
+        }
+      }
+      const next = SpaceDocMerge.assignRole(doc, actor, deviceId, role, maxSeq);
       if (next === null) {
         throw new SyncFormatException(role === ROLE_OWNER ? 'use-transfer' : 'not-owner');
       }
@@ -1007,6 +1031,7 @@ export class SyncEngine {
       await p.put('space_name', next.name);
       await p.put('owner_device', next.ownerDevice);
       await p.put('epoch', next.epoch);
+      await p.put('space_rev', next.revision);
       await this.setLastResult(p, '已转让域主；原域主现在是管理者', Date.now());
       await p.flush();
       return true;
@@ -1031,6 +1056,7 @@ export class SyncEngine {
     rotated.epoch = nextDoc.epoch;
     rotated.spaceName = nextDoc.name;
     rotated.ownerDevice = nextDoc.ownerDevice;
+    rotated.revision = nextDoc.revision;
     await p.put('server', rotated.server);
     await p.put('space_id', rotated.spaceId);
     await p.put('topic', rotated.topic);
@@ -1039,21 +1065,14 @@ export class SyncEngine {
     await p.put('space_name', rotated.spaceName === null ? '' : rotated.spaceName);
     await p.put('owner_device', rotated.ownerDevice);
     await p.put('epoch', rotated.epoch);
+    await p.put('space_rev', rotated.revision);
     // 换锁后其余设备要用新配对码重新加入：清空旧的已见快照/摘要/游标，避免旧主题的游标挡住新内容。
     await p.put('published_digest', '');
     await p.put('seen_snapshots', '');
     await p.put('last_fetch_seconds', 0);
     await p.put('backfill_pending', true);
     await p.put('last_published_at', 0);
-    const savedDoc = new SpaceDoc();
-    savedDoc.name = nextDoc.name;
-    savedDoc.ownerDevice = nextDoc.ownerDevice;
-    savedDoc.epoch = nextDoc.epoch;
-    savedDoc.legacyClaim = nextDoc.legacyClaim;
-    savedDoc.devices = nextDoc.devices;
-    savedDoc.events = nextDoc.events;
-    savedDoc.leftDevices = nextDoc.leftDevices;
-    savedDoc.publisher = '';
+    const savedDoc = SpaceDocMerge.copyDoc(nextDoc, nextDoc.devices, nextDoc.events, nextDoc.leftDevices, '');
     await this.saveDoc(p, savedDoc);
     return rotated;
   }
@@ -1083,7 +1102,16 @@ export class SyncEngine {
       }
       const remove = new Set<string>();
       remove.add(targetDeviceId);
-      const next = SpaceDocMerge.rotate(doc, actor, remove);
+      const versions = await this.loadVersions(p);
+      const maxByDevice = new Map<string, number>();
+      let seenMax = 0;
+      for (let i = 0; i < versions.length; i++) {
+        if (versions[i].deviceId === targetDeviceId && versions[i].seq > seenMax) {
+          seenMax = versions[i].seq;
+        }
+      }
+      maxByDevice.set(targetDeviceId, seenMax);
+      const next = SpaceDocMerge.rotate(doc, actor, remove, maxByDevice);
       if (next === null) {
         throw new SyncFormatException('bad-device');
       }
@@ -1117,7 +1145,18 @@ export class SyncEngine {
         return 0;
       }
       const count = doc.leftDevices.size;
-      const next = SpaceDocMerge.rotateAll(doc, actor, doc.leftDevices);
+      const versions = await this.loadVersions(p);
+      const maxByDevice = new Map<string, number>();
+      doc.leftDevices.forEach((d: string) => {
+        let seenMax = 0;
+        for (let i = 0; i < versions.length; i++) {
+          if (versions[i].deviceId === d && versions[i].seq > seenMax) {
+            seenMax = versions[i].seq;
+          }
+        }
+        maxByDevice.set(d, seenMax);
+      });
+      const next = SpaceDocMerge.rotateAll(doc, actor, doc.leftDevices, maxByDevice);
       if (next === null) {
         throw new SyncFormatException('not-owner');
       }
@@ -1157,14 +1196,15 @@ export class SyncEngine {
       const name = (decoded.spaceName !== null && SyncSpaceName.valid(decoded.spaceName) !== null) ?
         decoded.spaceName : doc.name;
       const owner = decoded.ownerDevice.length > 0 ? decoded.ownerDevice : doc.ownerDevice;
+      // B7：重新配对后不再保留旧设备名单（被移出/旧角色会残留）；只留本机，收到域主新文档时再按权威表替换。
       const devices: SpaceDevice[] = [];
-      for (let i = 0; i < doc.devices.length; i++) {
-        const d = doc.devices[i].clone();
-        if (d.deviceId === deviceId) {
-          d.role = deviceId === owner ? ROLE_OWNER : ROLE_PENDING;
-        }
-        devices.push(d);
-      }
+      const me = new SpaceDevice();
+      me.deviceId = deviceId;
+      me.name = await this.getStr(p, 'device_name', '我的设备');
+      me.role = deviceId === owner ? ROLE_OWNER : ROLE_PENDING;
+      me.viaLegacy = false;
+      me.lastSyncAt = 0;
+      devices.push(me);
       await p.put('server', decoded.server);
       await p.put('space_id', decoded.spaceId);
       await p.put('topic', decoded.topic);
@@ -1173,12 +1213,14 @@ export class SyncEngine {
       await p.put('space_name', name);
       await p.put('owner_device', owner);
       await p.put('epoch', decoded.epoch);
+      await p.put('space_rev', decoded.revision);
       doc.name = name;
       doc.ownerDevice = owner;
       doc.epoch = decoded.epoch;
       doc.legacyClaim = false;
       doc.devices = devices;
       doc.publisher = '';
+      doc.revision = decoded.revision;
       await this.saveDoc(p, doc);
       // 新主题：旧游标/摘要不该挡住新内容。
       await p.put('published_digest', '');

@@ -367,6 +367,8 @@ export class SyncSpace {
   ownerDevice: string = '';
   /** 换锁代数；每换一次钥匙 +1。 */
   epoch: number = 0;
+  /** 空间文档受保护字段的 revision（v3 配对码末尾 8 字节；旧码没有=0）。 */
+  revision: number = 0;
 
   keyBytes(): Uint8Array {
     return base64UrlDecode(this.keyBase64);
@@ -444,6 +446,7 @@ export function newSpace(server: string, scope: string, spaceName: string | null
 export function rotateSpace(space: SyncSpace): SyncSpace {
   const fresh = newSpace(space.server, space.scope, space.spaceName, space.ownerDevice, space.epoch + 1);
   fresh.spaceId = space.spaceId;
+  fresh.revision = space.revision;
   return fresh;
 }
 
@@ -499,6 +502,13 @@ export function encodePairCode(space: SyncSpace): string {
     body.push((e >>> 16) & 0xff);
     body.push((e >>> 8) & 0xff);
     body.push(e & 0xff);
+    // 新版 v3 码末尾带 8 字节 revision（对齐 Android PairCode；旧 v3 码没有这 8 字节）。
+    let r = Math.max(0, Math.floor(space.revision));
+    for (let i = 7; i >= 0; i--) {
+      const part = r % 256;
+      body.push(part);
+      r = Math.floor(r / 256);
+    }
   }
   const payload = new Uint8Array(body);
   const crc = crc32(payload);
@@ -623,6 +633,15 @@ export function decodePairCode(raw: string): SyncSpace {
       throw new SyncFormatException('bad-version');
     }
     space.epoch = epoch;
+    // 早期 v3 码没有 revision；为兼容，剩余正好 8 字节时才读（新码总是带）。
+    if (src.remaining() === 8) {
+      const rb = src.raw(8);
+      let rev = 0;
+      for (let i = 0; i < 8; i++) {
+        rev = rev * 256 + (rb[i] & 0xff);
+      }
+      space.revision = rev;
+    }
   }
   if (src.remaining() !== 0) {
     hilog.warn(0x0001, 'BellnoteSync', 'pair decode trailing remaining=%{public}d', src.remaining());
