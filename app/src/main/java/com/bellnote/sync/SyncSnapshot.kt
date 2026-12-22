@@ -22,11 +22,20 @@ object SyncSnapshot {
     private val MAGIC = "BNSNAP01".toByteArray(Charsets.US_ASCII)
     const val FORMAT_VERSION = 1
     const val FORMAT_VERSION_V2 = 2
+    /** v3 = v2 的版本记录 + 末尾一个「空间文档」字符串（设备/角色/空间名/每条事项同步设置），不含待办正文。 */
+    const val FORMAT_VERSION_V3 = 3
 
-    fun encode(versions: List<SyncVersion>): ByteArray {
+    /**
+     * 旧签名（不带空间文档）：保持 v1/v2 逐字节兼容。
+     * 带 [doc] 时只在新格式需要（有空间文档）才编 v3。
+     */
+    fun encode(versions: List<SyncVersion>, doc: SpaceDoc? = null): ByteArray {
         val sorted = versions.sortedWith(compareBy({ it.todoId }, { it.deviceId }, { it.seq }))
         SyncValidate.versions(sorted)?.let { throw SyncFormatException(it, "invalid snapshot: $it") }
-        val format = if (sorted.all { isV1Content(it.content) }) FORMAT_VERSION else FORMAT_VERSION_V2
+        val format = when {
+            doc == null -> if (sorted.all { isV1Content(it.content) }) FORMAT_VERSION else FORMAT_VERSION_V2
+            else -> FORMAT_VERSION_V3
+        }
         val sink = Sink()
         sink.raw(MAGIC)
         sink.u8(format)
@@ -40,29 +49,30 @@ object SyncSnapshot {
             writeVersion(sink, v, format)
             prev = v
         }
+        if (format == FORMAT_VERSION_V3) sink.str(SpaceDocCodec.encode(doc!!))
         val out = sink.toByteArray()
         if (out.size > SyncLimits.MAX_SNAPSHOT_BYTES) throw SyncFormatException("too-large")
         return out
     }
 
-    private fun isV1Content(c: TodoContent): Boolean =
-        c.kind == TodoContent.KIND_BELLNOTE && !c.allDay && c.location == null && c.rrule == null &&
-            c.durationRaw == null && !c.readOnly && c.ownerDevice.isEmpty()
-
-    fun decode(bytes: ByteArray): List<SyncVersion> {
+    /** 解出「版本 + 随包空间文档」；v1/v2 的文档为 null。 */
+    fun decodeWithDoc(bytes: ByteArray): Pair<List<SyncVersion>, SpaceDoc?> {
         if (bytes.size > SyncLimits.MAX_SNAPSHOT_BYTES) throw SyncFormatException("too-large")
         val src = Source(bytes)
         val magic = src.raw(MAGIC.size)
         if (!magic.contentEquals(MAGIC)) throw SyncFormatException("bad-magic")
         val version = src.u8()
-        if (version != FORMAT_VERSION && version != FORMAT_VERSION_V2) throw SyncFormatException("bad-version")
+        if (version != FORMAT_VERSION && version != FORMAT_VERSION_V2 && version != FORMAT_VERSION_V3) {
+            throw SyncFormatException("bad-version")
+        }
         val count = src.i32()
         if (count < 0 || count > SyncLimits.MAX_VERSIONS) throw SyncFormatException("bad-count")
         val out = ArrayList<SyncVersion>(minOf(count, 4096))
         val keys = HashSet<String>()
         var prev: SyncVersion? = null
+        val versionFormat = if (version == FORMAT_VERSION_V3) FORMAT_VERSION_V2 else version
         for (i in 0 until count) {
-            val v = readVersion(src, version)
+            val v = readVersion(src, versionFormat)
             SyncValidate.version(v)?.let { throw SyncFormatException(it, "invalid version: $it") }
             val p = prev
             if (p != null && compareVersion(p, v) >= 0) throw SyncFormatException("bad-order")
@@ -70,9 +80,24 @@ object SyncSnapshot {
             out.add(v)
             prev = v
         }
+        var doc: SpaceDoc? = null
+        if (version == FORMAT_VERSION_V3) {
+            val raw = src.str()
+            doc = SpaceDocCodec.decode(raw) ?: throw SyncFormatException("bad-space-doc")
+            if (doc.ownerDevice.isNotEmpty() && !SyncIds.isHexId(doc.ownerDevice)) throw SyncFormatException("bad-space-doc")
+            for (d in doc.devices) if (!SyncIds.isHexId(d.deviceId)) throw SyncFormatException("bad-space-doc")
+            for (id in doc.events.keys) if (!SyncIds.isHexId(id)) throw SyncFormatException("bad-space-doc")
+        }
         if (src.remaining() != 0) throw SyncFormatException("trailing-bytes")
-        return out
+        return out to doc
     }
+
+    private fun isV1Content(c: TodoContent): Boolean =
+        c.kind == TodoContent.KIND_BELLNOTE && !c.allDay && c.location == null && c.rrule == null &&
+            c.durationRaw == null && !c.readOnly && c.ownerDevice.isEmpty()
+
+    /** 解出全部版本（忽略随包空间文档；要一起拿用 [decodeWithDoc]）。 */
+    fun decode(bytes: ByteArray): List<SyncVersion> = decodeWithDoc(bytes).first
 
     /** 只读快照的格式版本（1 / 2），给兼容性测试用。 */
     fun formatVersionOf(bytes: ByteArray): Int {
@@ -108,7 +133,7 @@ object SyncSnapshot {
         sink.bool(note != null)
         if (note != null) sink.str(note)
         sink.str(c.repeat)
-        if (format == FORMAT_VERSION_V2) {
+        if (format != FORMAT_VERSION) {
             sink.str(c.kind)
             sink.bool(c.allDay)
             sink.bool(c.location != null)

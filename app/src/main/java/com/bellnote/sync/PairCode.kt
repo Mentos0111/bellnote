@@ -19,9 +19,18 @@ data class SyncSpace(
     /** 主钥匙的 Base64（URL-safe，无填充）。不进日志。 */
     val keyBase64: String,
     /** 同步范围：配对码带着走，加入端跟随。默认仅 Bellnote。 */
-    val scope: SyncScope = SyncScope.BELLNOTE
+    val scope: SyncScope = SyncScope.BELLNOTE,
+    /** 空间名（v3 配对码携带，加入前可见）；null = 旧码/未命名。 */
+    val spaceName: String? = null,
+    /** 域主设备号（v3 配对码携带）；空 = 旧码。 */
+    val ownerDevice: String = "",
+    /** 换锁代数：每换一次钥匙 +1；旧钥匙解不开新内容。 */
+    val epoch: Int = 0
 ) {
     fun keyBytes(): ByteArray = Base64.getUrlDecoder().decode(keyBase64)
+
+    /** 是否有 v3 才能带的元数据（空间名/域主/代数）。都没有时仍按旧 v1/v2 编码，保持逐字节兼容。 */
+    fun hasV3Meta(): Boolean = spaceName != null || ownerDevice.isNotEmpty() || epoch > 0
 }
 
 object PairCode {
@@ -29,6 +38,7 @@ object PairCode {
     private val MAGIC = "BNPK".toByteArray(Charsets.US_ASCII)
     const val FORMAT_VERSION = 1
     const val FORMAT_VERSION_V2 = 2
+    const val FORMAT_VERSION_V3 = 3
     const val V2_SCOPE_BELLNOTE = 0
     const val V2_SCOPE_ALL_CALENDAR = 1
     private const val KEY_BYTES = 32
@@ -42,8 +52,12 @@ object PairCode {
         server: String = NtfyEndpoint.DEFAULT,
         avoidTopics: Set<String> = emptySet(),
         random: SecureRandom = SecureRandom(),
-        scope: SyncScope = SyncScope.BELLNOTE
+        scope: SyncScope = SyncScope.BELLNOTE,
+        spaceName: String? = null,
+        ownerDevice: String = "",
+        epoch: Int = 0
     ): SyncSpace {
+        spaceName?.let { if (SyncSpaceName.valid(it) == null) throw SyncFormatException("bad-space-name") }
         val check = NtfyEndpoint.check(server)
         if (!check.ok) throw SyncFormatException("bad-server")
         var topic = ""
@@ -60,8 +74,23 @@ object PairCode {
             spaceId = spaceId,
             topic = topic,
             keyBase64 = Base64.getUrlEncoder().withoutPadding().encodeToString(key),
-            scope = scope
+            scope = scope,
+            spaceName = spaceName,
+            ownerDevice = ownerDevice,
+            epoch = epoch
         )
+    }
+
+    /**
+     * 换锁：同一个空间（空间号不变）、全新随机主题 + 新 256 位钥匙、epoch+1；空间名/域主保留。
+     * 旧配对码/旧钥匙随即解不开新主题上的新内容。
+     */
+    fun rotate(space: SyncSpace, avoidTopics: Set<String> = emptySet(), random: SecureRandom = SecureRandom()): SyncSpace {
+        val fresh = newSpace(
+            server = space.server, avoidTopics = avoidTopics + space.topic, random = random,
+            scope = space.scope, spaceName = space.spaceName, ownerDevice = space.ownerDevice, epoch = space.epoch + 1
+        )
+        return fresh.copy(spaceId = space.spaceId)
     }
 
     fun encode(space: SyncSpace): String {
@@ -75,18 +104,34 @@ object PairCode {
             throw SyncFormatException("bad-key")
         }
         if (key.size != KEY_BYTES) throw SyncFormatException("bad-key")
+        if (space.hasV3Meta()) {
+            if (space.spaceName != null && SyncSpaceName.valid(space.spaceName) == null) throw SyncFormatException("bad-space-name")
+            if (space.ownerDevice.isNotEmpty() && !SyncIds.isHexId(space.ownerDevice)) throw SyncFormatException("bad-owner")
+            if (space.epoch < 0) throw SyncFormatException("bad-version")
+        }
 
         val body = ByteArrayOutputStream()
         body.write(MAGIC)
         // 仅 Bellnote 仍编 v1，逐字节与旧版一致（旧 App 能继续加入）；带系统日历才用 v2 多写一位范围。
-        val version = if (space.scope == SyncScope.BELLNOTE) FORMAT_VERSION else FORMAT_VERSION_V2
+        // v3：带空间名/域主/换锁代数（新配对码），旧 App 不认，但新 App 同时仍可解 v1/v2 旧码。
+        val version = if (space.hasV3Meta()) FORMAT_VERSION_V3
+        else if (space.scope == SyncScope.BELLNOTE) FORMAT_VERSION else FORMAT_VERSION_V2
         body.write(version)
         writeStr(body, space.server)
         writeStr(body, space.spaceId)
         writeStr(body, space.topic)
         body.write(key)
-        if (version == FORMAT_VERSION_V2) {
+        if (version == FORMAT_VERSION_V2 || version == FORMAT_VERSION_V3) {
             body.write(if (space.scope == SyncScope.ALL_CALENDAR) V2_SCOPE_ALL_CALENDAR else V2_SCOPE_BELLNOTE)
+        }
+        if (version == FORMAT_VERSION_V3) {
+            writeStr(body, space.spaceName.orEmpty())
+            writeStr(body, space.ownerDevice)
+            val e = space.epoch
+            body.write((e ushr 24) and 0xFF)
+            body.write((e ushr 16) and 0xFF)
+            body.write((e ushr 8) and 0xFF)
+            body.write(e and 0xFF)
         }
         val payload = body.toByteArray()
         val crc = CRC32().apply { update(payload) }.value
@@ -126,7 +171,9 @@ object PairCode {
         val src = Reader(payload)
         if (!src.raw(MAGIC.size).contentEquals(MAGIC)) throw SyncFormatException("bad-pair-code")
         val version = src.u8()
-        if (version != FORMAT_VERSION && version != FORMAT_VERSION_V2) throw SyncFormatException("bad-version")
+        if (version != FORMAT_VERSION && version != FORMAT_VERSION_V2 && version != FORMAT_VERSION_V3) {
+            throw SyncFormatException("bad-version")
+        }
         val server = src.str(MAX_SERVER_BYTES)
         val spaceId = src.str(64)
         val topic = src.str(MAX_TOPIC_CHARS)
@@ -140,13 +187,27 @@ object PairCode {
                 else -> throw SyncFormatException("bad-scope")
             }
         }
+        var spaceName: String? = null
+        var ownerDevice = ""
+        var epoch = 0
+        if (version == FORMAT_VERSION_V3) {
+            val rawName = src.str(MAX_SERVER_BYTES)
+            spaceName = if (rawName.isEmpty()) null else SyncSpaceName.valid(rawName) ?: throw SyncFormatException("bad-space-name")
+            ownerDevice = src.str(64)
+            if (ownerDevice.isNotEmpty() && !SyncIds.isHexId(ownerDevice)) throw SyncFormatException("bad-pair-code")
+            epoch = (src.u8() shl 24) or (src.u8() shl 16) or (src.u8() shl 8) or src.u8()
+            if (epoch < 0) throw SyncFormatException("bad-version")
+        }
         if (src.remaining() != 0) throw SyncFormatException("bad-pair-code")
         val check = NtfyEndpoint.check(server)
         if (!check.ok) throw SyncFormatException("bad-server")
         if (check.normalized != server) throw SyncFormatException("bad-server")
         if (!SyncIds.isHexId(spaceId)) throw SyncFormatException("bad-pair-code")
         if (!TOPIC_RE.matches(topic)) throw SyncFormatException("bad-topic")
-        return SyncSpace(server, spaceId, topic, Base64.getUrlEncoder().withoutPadding().encodeToString(key), scope)
+        return SyncSpace(
+            server, spaceId, topic, Base64.getUrlEncoder().withoutPadding().encodeToString(key), scope,
+            spaceName = spaceName, ownerDevice = ownerDevice, epoch = epoch
+        )
     }
 
     private fun padBase64(s: String): String {
