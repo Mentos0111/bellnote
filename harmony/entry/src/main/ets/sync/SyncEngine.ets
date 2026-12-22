@@ -625,14 +625,19 @@ export class SyncEngine {
     }
   }
 
-  /** 组装要发出去的快照：只含 outgoing 可见版本 + 带本机名字/发布者标记的空间文档。 */
+  /**
+   * 组装要发出去的快照：只含 outgoing 可见版本 + 带本机名字/发布者标记的空间文档。
+   * touch=false 用于「状态摘要」：不刷新 lastSyncAt（它每毫秒都变，会把摘要变成永远不相等→每轮都重发）；
+   * 真正发布时 touch=true，和 Android stateDigest/publishDoc 的口径一致。
+   */
   private buildOutgoing(doc: SpaceDoc | null, versions: SyncVersion[], deviceId: string,
-    deviceName: string, now: number): OutgoingBundle {
+    deviceName: string, now: number, touch: boolean = true): OutgoingBundle {
     const b = new OutgoingBundle();
     b.versions = SyncVisibility.filterOutgoingVersions(doc, versions, deviceId);
     let pub: SpaceDoc | null = null;
     if (doc !== null) {
-      pub = doc.touchLocal(deviceId, deviceName, now);
+      pub = touch ? doc.touchLocal(deviceId, deviceName, now) :
+        SpaceDocMerge.copyDoc(doc, doc.devices, doc.events, doc.leftDevices, '');
       pub.publisher = deviceId;
     }
     b.doc = pub;
@@ -2403,7 +2408,7 @@ export class SyncEngine {
         const curDoc = await this.ensureMigratedLocked(p);
         const curDev = await this.getStr(p, 'device_id', '');
         const curName = await this.getStr(p, 'device_name', '');
-        const curOut = this.buildOutgoing(curDoc, cur, curDev, curName, Date.now());
+        const curOut = this.buildOutgoing(curDoc, cur, curDev, curName, Date.now(), false);
         tracker.onIncomingApplied(snapDigest, curOut.digest);
       } catch (e) {
         if (e instanceof SyncLocalException) {
@@ -2443,8 +2448,10 @@ export class SyncEngine {
         const docNow = await this.ensureMigratedLocked(p);
         const devNow = await this.getStr(p, 'device_id', '');
         const nameNow = await this.getStr(p, 'device_name', '');
-        outgoing = this.buildOutgoing(docNow, localVersions, devNow, nameNow, Date.now());
-        localDigest = outgoing.digest;
+        // 摘要用不刷新 lastSyncAt 的稳定文档；真正发布用 touch=true 的文档（仅发布字节不同，摘要保持一致）。
+        const stableOut = this.buildOutgoing(docNow, localVersions, devNow, nameNow, Date.now(), false);
+        localDigest = stableOut.digest;
+        outgoing = this.buildOutgoing(docNow, localVersions, devNow, nameNow, Date.now(), true);
       } catch (e) {
         error = e instanceof SyncLocalException ? (e as SyncLocalException).code : 'internal-error';
         advance = false;
