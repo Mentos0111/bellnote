@@ -576,8 +576,10 @@ export class SpaceDocMerge {
 
     let owner = prevOwner;
     let legacyClaim = false;
+    // B1-R：只有发送者就是 incoming 文档写明的域主时才采纳稳定文档；
+    // 待分配新设备转发的稳定文档不能用空设备表/空水位清掉老空间的 viaLegacy 标记。
     const migrationAdopt = local.legacyClaim && !incoming.legacyClaim && incOwner.length > 0 &&
-      incoming.revision >= local.revision;
+      incoming.revision >= local.revision && snd === incOwner;
     let name = local.name;
     const epoch = Math.max(local.epoch, incoming.epoch);
     let revision = local.revision;
@@ -1205,27 +1207,52 @@ export class SyncDocMergeEngine {
       }
     }
     let doc = SpaceDocMerge.legacyAutoCheck(merged, ids);
-    // B1-R 旧空间迁移：首次确定域主时，给每个已知老设备（viaLegacy）各写一次水位；
-    // 已有水位不能再抬高，否则迁移后新写的越权版本也会被当成历史合法。
-    let hasLegacyDevice = false;
+    // B1-R 旧空间迁移窗口（还有 viaLegacy 老设备 / 本地仍 legacyClaim / 尚无域主）：
+    // 所有出现在版本里的未知作者也登记为 viaLegacy 成员，并把已知最大 seq 写一次水位。
+    // 覆盖「老成员一直不升级只发 v1/v2 无文档旧快照」和「域主本机早先收到的旧版本」。
+    // 已有水位的作者（降级/移出/离任时写的）不重复登记，被移出的设备不会被拉回。
+    let legacyWindow = localDoc.legacyClaim || localDoc.ownerDevice.length === 0;
     for (let i = 0; i < doc.devices.length; i++) {
       if (doc.devices[i].viaLegacy) {
-        hasLegacyDevice = true;
+        legacyWindow = true;
         break;
       }
     }
-    if (hasLegacyDevice) {
+    if (legacyWindow) {
       const caps = new Map<string, number>();
       doc.roleSeqCaps.forEach((c: number, id: string) => {
         caps.set(id, c);
       });
-      for (let i = 0; i < doc.devices.length; i++) {
-        const d = doc.devices[i];
-        if (!d.viaLegacy || caps.has(d.deviceId)) {
-          continue;
+      const devices: SpaceDevice[] = doc.devices.slice();
+      const authors = new Set<string>();
+      for (let i = 0; i < localVersions.length; i++) {
+        if (isHexId(localVersions[i].deviceId)) {
+          authors.add(localVersions[i].deviceId);
         }
-        caps.set(d.deviceId, SyncDocMergeEngine.maxSeq(localVersions, incomingVersions, d.deviceId));
       }
+      for (let i = 0; i < incomingVersions.length; i++) {
+        if (isHexId(incomingVersions[i].deviceId)) {
+          authors.add(incomingVersions[i].deviceId);
+        }
+      }
+      authors.forEach((a: string) => {
+        const d = doc.device(a);
+        if (d === null) {
+          if (!caps.has(a)) {
+            const nd = new SpaceDevice();
+            nd.deviceId = a;
+            nd.name = '';
+            nd.role = ROLE_MEMBER;
+            nd.viaLegacy = true;
+            nd.lastSyncAt = now;
+            devices.push(nd);
+            caps.set(a, SyncDocMergeEngine.maxSeq(localVersions, incomingVersions, a));
+          }
+        } else if (d.viaLegacy && !caps.has(a)) {
+          caps.set(a, SyncDocMergeEngine.maxSeq(localVersions, incomingVersions, a));
+        }
+      });
+      doc.devices = devices;
       doc.roleSeqCaps = caps;
     }
     // 旧版 App（v1/v2 快照、没有空间文档）在老空间迁移期不按作者过滤：那时没有角色概念。
