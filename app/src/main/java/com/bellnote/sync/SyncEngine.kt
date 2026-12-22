@@ -548,7 +548,8 @@ class SyncEngine(context: Context) {
         val actor = SyncPrefs.deviceId(app)
         if (actor != doc.ownerDevice) throw SyncFormatException("not-owner")
         if (targetDeviceId == actor) throw SyncFormatException("must-transfer")
-        val next = SpaceDocMerge.rotate(doc, actor, setOf(targetDeviceId))
+        val maxSeq = repo.loadVersions().filter { it.deviceId == targetDeviceId }.maxOfOrNull { it.seq } ?: 0L
+        val next = SpaceDocMerge.rotate(doc, actor, setOf(targetDeviceId), mapOf(targetDeviceId to maxSeq))
             ?: throw SyncFormatException("bad-device")
         applyRotationLocked(space, next)
         SyncPrefs.setLastResult(app, "已移出设备并换锁：旧配对码已作废，请把新配对码当面给其余设备重新加入")
@@ -565,7 +566,9 @@ class SyncEngine(context: Context) {
         if (actor != doc.ownerDevice) throw SyncFormatException("not-owner")
         val remove = doc.leftDevices
         if (remove.isEmpty()) return@withLock 0
-        val next = SpaceDocMerge.rotateAll(doc, actor, remove)
+        val versions = repo.loadVersions()
+        val maxByDevice = remove.associateWith { d -> versions.filter { it.deviceId == d }.maxOfOrNull { it.seq } ?: 0L }
+        val next = SpaceDocMerge.rotateAll(doc, actor, remove, maxByDevice)
             ?: throw SyncFormatException("not-owner")
         applyRotationLocked(space, next)
         SyncPrefs.setLastResult(app, "已换锁：旧配对码作废，其余设备请用新配对码重新加入")

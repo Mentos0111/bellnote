@@ -571,9 +571,10 @@ object SpaceDocMerge {
         // 权限调低（管理者→成员/待分配，成员→待分配）时记下该设备此前写到的最大 seq：
         // 水位以内的版本是降级前任内合法历史（所有设备含新设备必须接受），水位以上才按新角色拒绝。
         val caps = LinkedHashMap(doc.roleSeqCaps)
-        val wasPrivileged = target.role == SyncRole.ADMIN // 仅管理者能改别人事项；成员本来只能改自己的
-        val becomesLess = role == SyncRole.MEMBER || role == SyncRole.PENDING
-        if (wasPrivileged && becomesLess) {
+        // 任何权限调低都写水位：管理者→成员/待分配（不能再改别人的），成员→待分配（连自己的也不能改）。
+        val downgraded = (target.role == SyncRole.ADMIN && role != SyncRole.ADMIN) ||
+            (target.role == SyncRole.MEMBER && role == SyncRole.PENDING)
+        if (downgraded) {
             caps[deviceId] = maxOf(caps[deviceId] ?: 0L, maxSeqForDevice)
             return doc.copy(devices = devices, revision = doc.revision + 1L, roleSeqCaps = caps)
         }
@@ -584,7 +585,12 @@ object SpaceDocMerge {
      * 换锁（移出 / 主动退出确认）：移除设备、把它们创建的事项标为创建者已离场（由域主接管），epoch+1。
      * 返回新文档；调用方负责生成新钥匙/新主题/新配对码。域主自己不能被这里移除。
      */
-    fun rotate(doc: SpaceDoc, actor: String, remove: Set<String>): SpaceDoc? {
+    fun rotate(
+        doc: SpaceDoc,
+        actor: String,
+        remove: Set<String>,
+        maxSeqByDevice: Map<String, Long> = emptyMap()
+    ): SpaceDoc? {
         if (actor != doc.ownerDevice) return null
         val targets = remove.filter { it != doc.ownerDevice && it != actor }.toSet()
         if (targets.isEmpty()) return null
@@ -593,31 +599,43 @@ object SpaceDocMerge {
             if (m.creatorDevice in targets) m.copy(creatorLeft = true) else m
         }
         val left = doc.leftDevices - targets
+        val caps = LinkedHashMap(doc.roleSeqCaps)
+        // 移出=权限归零：记下移除时已见该设备最大 seq，水位以内的历史版本（含删除墓碑）所有设备都接受。
+        for (t in targets) caps[t] = maxOf(caps[t] ?: 0L, maxSeqByDevice[t] ?: 0L)
         return doc.copy(
             devices = devices,
             events = events,
             leftDevices = left,
             epoch = doc.epoch + 1,
             legacyClaim = false,
-            revision = doc.revision + 1L
+            revision = doc.revision + 1L,
+            roleSeqCaps = caps
         )
     }
 
     /** 域主主动换锁（不针对某台设备，比如有设备退出后重新配对）。返回新文档。 */
-    fun rotateAll(doc: SpaceDoc, actor: String, extraRemoved: Set<String> = emptySet()): SpaceDoc? {
+    fun rotateAll(
+        doc: SpaceDoc,
+        actor: String,
+        extraRemoved: Set<String> = emptySet(),
+        maxSeqByDevice: Map<String, Long> = emptyMap()
+    ): SpaceDoc? {
         if (actor != doc.ownerDevice) return null
         val targets = extraRemoved.filter { it != doc.ownerDevice && it != actor }.toSet()
         val devices = doc.devices.filter { it.deviceId !in targets }
         val events = doc.events.mapValues { (_, m) ->
             if (m.creatorDevice in targets) m.copy(creatorLeft = true) else m
         }
+        val caps = LinkedHashMap(doc.roleSeqCaps)
+        for (t in targets) caps[t] = maxOf(caps[t] ?: 0L, maxSeqByDevice[t] ?: 0L)
         return doc.copy(
             devices = devices,
             events = events,
             leftDevices = doc.leftDevices - targets,
             epoch = doc.epoch + 1,
             legacyClaim = false,
-            revision = doc.revision + 1L
+            revision = doc.revision + 1L,
+            roleSeqCaps = caps
         )
     }
 

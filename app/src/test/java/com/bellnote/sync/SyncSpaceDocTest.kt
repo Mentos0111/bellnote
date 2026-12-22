@@ -540,6 +540,42 @@ class SyncSpaceDocTest {
         assertEquals(1, r3.rejectedUnauthorized)
         assertTrue(r3.incomingVersions.none { it.key == newBad.key })
     }
+
+    @Test
+    fun 审查B1R_离任移出也写水位_新设备接受离任者历史编辑与删除墓碑() {
+        val t = id(100)
+        val base = sampleDoc().copy(
+            events = mapOf(t to EventMeta(t, member, EventSyncPolicy.ALL_DEVICES, rev = 3, updatedBy = owner))
+        )
+        val editV = version(t, admin, seq = 5, title = "离任管理者改的标题")
+        val delV = version(t, admin, seq = 6, title = "离任管理者删除墓碑").copy(
+            content = TodoContent.TOMBSTONE.copy(title = content("离任管理者删除墓碑").title)
+        )
+        val rotated = SpaceDocMerge.rotate(base, owner, setOf(admin), mapOf(admin to 6L))
+        assertNotNull(rotated)
+        assertEquals(6L, rotated!!.roleSeqCaps[admin])
+        assertTrue(SyncDocMergeEngine.authorAllowed(rotated, editV))
+        assertTrue(SyncDocMergeEngine.authorAllowed(rotated, delV))
+        val newBad = version(t, admin, seq = 7, title = "被移出后继续乱改")
+        assertFalse(SyncDocMergeEngine.authorAllowed(rotated, newBad))
+        // 新设备（localVersions 为空）收到域主完整快照：必须接受离任者的历史编辑与删除墓碑，不能复活旧事项
+        val freshDevice = id(6)
+        val rotatedForFresh = rotated.copy(
+            devices = rotated.devices + SpaceDevice(freshDevice, "新手机", SyncRole.MEMBER),
+            revision = rotated.revision + 1
+        )
+        val fresh = SyncDocMergeEngine.prepare(
+            rotatedForFresh, emptyList(), listOf(editV, delV), rotatedForFresh.copy(publisher = owner),
+            owner, freshDevice, "新手机", 5000
+        )
+        assertEquals(0, fresh.rejectedUnauthorized)
+        assertTrue(fresh.incomingVersions.any { it.key == editV.key })
+        assertTrue(fresh.incomingVersions.any { it.key == delV.key })
+        // 成员被降为待分配（不再能改自己事项）也要写水位
+        val demotedOwn = SpaceDocMerge.assignRole(base, owner, member, SyncRole.PENDING, maxSeqForDevice = 9L)
+        assertNotNull(demotedOwn)
+        assertEquals(9L, demotedOwn!!.roleSeqCaps[member])
+    }
 }
 
 /** 复用一个真正旧格式（v1）的空间数据，避免依赖 PairCode.newSpace 的随机输出。 */
