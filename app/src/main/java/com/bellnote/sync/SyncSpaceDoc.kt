@@ -74,7 +74,9 @@ data class SpaceDoc(
      * 只要版本 seq ≤ 水位，就是降级前任内合法历史（含删除墓碑），所有设备（含新设备）都必须接受；
      * seq > 水位 才是降级后新写的越权版本，按当前角色拒绝。缺省空 = 从没降级过。
      */
-    val roleSeqCaps: Map<String, Long> = emptyMap()
+    val roleSeqCaps: Map<String, Long> = emptyMap(),
+    /** B1-R8: during legacy migration, the stable owner named by a stable doc (wait for its own doc). */
+    val stableOwner: String = ""
 ) {
     fun device(deviceId: String): SpaceDevice? = devices.firstOrNull { it.deviceId == deviceId }
 
@@ -110,6 +112,7 @@ data class SpaceDoc(
             legacyClaim == other.legacyClaim &&
             leftDevices == other.leftDevices &&
             roleSeqCaps == other.roleSeqCaps &&
+            stableOwner == other.stableOwner &&
             devices.map(::norm).sortedBy { it.deviceId } == other.devices.map(::norm).sortedBy { it.deviceId }
     }
 
@@ -152,6 +155,7 @@ object SpaceDocCodec {
         }
         for (id in doc.leftDevices.sorted()) sb.append("left=").append(id).append('\n')
         for ((id, cap) in doc.roleSeqCaps.toSortedMap()) sb.append("cap=").append(id).append('\t').append(cap).append('\n')
+        sb.append("stable=").append(doc.stableOwner).append('\n')
         for ((id, m) in doc.events.toSortedMap()) {
             val targets = if (m.policy.targets == null) "A" else "S" + m.policy.targets.sorted().joinToString(",")
             sb.append("ev=").append(listOf(
@@ -177,6 +181,7 @@ object SpaceDocCodec {
         val events = LinkedHashMap<String, EventMeta>()
         val left = LinkedHashSet<String>()
         val caps = LinkedHashMap<String, Long>()
+        var stableOwner = ""
         try {
             for (i in 1 until lines.size) {
                 val line = lines[i]
@@ -190,6 +195,7 @@ object SpaceDocCodec {
                     "owner" -> owner = value
                     "epoch" -> epoch = value.toIntOrNull() ?: 0
                     "claim" -> claim = value == "1"
+                    "stable" -> stableOwner = if (SyncIds.isHexId(value)) value else ""
                     "rev" -> revision = (value.toLongOrNull() ?: 0L).coerceAtLeast(0L)
                     "pub" -> publisher = if (SyncIds.isHexId(value)) value else ""
                     "left" -> if (SyncIds.isHexId(value)) left.add(value)
@@ -245,7 +251,8 @@ object SpaceDocCodec {
             leftDevices = left,
             publisher = publisher,
             revision = revision,
-            roleSeqCaps = caps
+            roleSeqCaps = caps,
+            stableOwner = stableOwner
         )
     }
 
@@ -301,6 +308,13 @@ object SpaceDocMerge {
         val bothLegacy = local.legacyClaim && incoming.legacyClaim
         val localViaLegacy = local.device(localDevice)?.viaLegacy == true
 
+        val seenStable = LinkedHashSet<String>()
+        if (local.stableOwner.isNotEmpty()) seenStable.add(local.stableOwner)
+        if (incoming.stableOwner.isNotEmpty()) seenStable.add(incoming.stableOwner)
+        if (local.legacyClaim && !incoming.legacyClaim && incOwner.isNotEmpty()) seenStable.add(incOwner)
+        val stableOwnerSeen = seenStable.minOrNull() ?: ""
+        val stableOwnerKnown = stableOwnerSeen.isNotEmpty()
+
         var owner = prevOwner
         // 迁移期临时自称只用于第一次相遇：任何一次合并后都锁定为确定域主，不再长期保留 claim。
         // 本地还是老空间的临时自称，但对方已经是稳定文档（legacyClaim=false）：直接采纳对方的域主。
@@ -308,11 +322,14 @@ object SpaceDocMerge {
         // 新设备（待分配、刚加入）转发的稳定文档不能触发迁移采纳，否则它会用空设备表/空水位
         // 覆盖掉老空间的 viaLegacy 标记与降级水位。
         val migrationAdopt = local.legacyClaim && !incoming.legacyClaim && incOwner.isNotEmpty() &&
-            incoming.revision >= local.revision && snd == incOwner
+            snd == incOwner
         // B1-R7 ownerConfirm: keep legacyClaim until the real owner doc arrives.
         val ownerConfirm = local.legacyClaim && !incoming.legacyClaim && incOwner.isNotEmpty() &&
-            incoming.revision >= local.revision && incOwner == prevOwner
-        var legacyClaim = local.legacyClaim && !migrationAdopt && !bothLegacy && !ownerConfirm
+            incOwner == prevOwner
+        // B1-R8: once any stable doc named a domain owner, a tie between two legacy claims must NOT
+        // pick min-id and clear claim; keep the claim and wait for that owner's own doc.
+        var legacyClaim = local.legacyClaim && !migrationAdopt && !ownerConfirm &&
+            !(bothLegacy && !stableOwnerKnown)
         var name = local.name
         var epoch = maxOf(local.epoch, incoming.epoch)
         var revision = local.revision
@@ -323,8 +340,12 @@ object SpaceDocMerge {
             when {
                 owner.isEmpty() -> owner = incOwner
                 incOwner != owner && bothLegacy -> {
-                    legacyTie = true
-                    if (incOwner < owner) owner = incOwner
+                    if (stableOwnerKnown) {
+                        owner = stableOwnerSeen
+                    } else {
+                        legacyTie = true
+                        if (incOwner < owner) owner = incOwner
+                    }
                 }
                 migrationAdopt -> owner = incOwner
             }
@@ -487,7 +508,8 @@ object SpaceDocMerge {
             leftDevices = left,
             publisher = "",
             revision = revision,
-            roleSeqCaps = caps
+            roleSeqCaps = caps,
+            stableOwner = if (legacyClaim) stableOwnerSeen else ""
         )
         // 域主在合并中吸收了别人的公告（新设备加入、成员改名、退出公告、迁移并列）→ revision+1，
         // 这份更新后的受保护状态才会被其余设备接受；无变化时只保留收到的新 revision。

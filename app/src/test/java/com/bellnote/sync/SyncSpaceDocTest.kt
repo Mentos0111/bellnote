@@ -721,6 +721,42 @@ class SyncSpaceDocTest {
         assertEquals(owner, after.ownerDevice)
         assertFalse(after.legacyClaim)
     }
+
+    @Test
+    fun 审查B1R8_晚升级先收非域主稳定文档_再与另一老设备并列_不能清claim也不能按minid锁死域主() {
+        val c = id(7)
+        val seedB = SpaceDocMerge.legacySeed(member, "晚升级B", 1000)
+        val stableFromM = SpaceDoc(
+            name = "空间", ownerDevice = owner, epoch = 0, legacyClaim = false, revision = 3,
+            devices = listOf(
+                SpaceDevice(owner, "O", SyncRole.OWNER),
+                SpaceDevice(admin, "M", SyncRole.MEMBER)
+            ),
+            publisher = admin
+        )
+        val afterM = SpaceDocMerge.merge(seedB, stableFromM, admin, member, "晚升级B", 2000)
+        assertTrue(afterM.legacyClaim)
+        assertEquals(owner, afterM.stableOwner)
+        // 真域主 O 文档到达前，又与同样 legacyClaim 的老设备 C 的 seed 合并（bothLegacy）
+        val seedC = SpaceDocMerge.legacySeed(c, "老设备C", 1000)
+        val afterC = SpaceDocMerge.merge(afterM, seedC.copy(publisher = c), c, member, "晚升级B", 2500)
+        assertTrue("已见过稳定域主时 bothLegacy 不能清 claim", afterC.legacyClaim)
+        assertEquals("不能用 min-id 把域主锁成 B/C", owner, afterC.ownerDevice)
+        assertEquals(owner, afterC.stableOwner)
+        // 真域主 O 的文档随后到达：仍能采纳，owner=O，claim 清除
+        val ownerDoc = stableFromM.copy(
+            revision = 4, publisher = owner,
+            devices = listOf(
+                SpaceDevice(owner, "O", SyncRole.OWNER),
+                SpaceDevice(admin, "M", SyncRole.MEMBER),
+                SpaceDevice(member, "晚升级B", SyncRole.MEMBER, viaLegacy = true),
+                SpaceDevice(c, "老设备C", SyncRole.MEMBER, viaLegacy = true)
+            )
+        )
+        val afterO = SpaceDocMerge.merge(afterC, ownerDoc, owner, member, "晚升级B", 3000)
+        assertEquals(owner, afterO.ownerDevice)
+        assertFalse(afterO.legacyClaim)
+    }
 }
 
 /** 复用一个真正旧格式（v1）的空间数据，避免依赖 PairCode.newSpace 的随机输出。 */
