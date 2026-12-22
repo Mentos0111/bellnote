@@ -741,7 +741,9 @@ export class SpaceDocMerge {
       } else {
         const nd = cur.clone();
         nd.role = localDevice === owner ? ROLE_OWNER : cur.role;
-        nd.name = localName.trim().length > 0 ? localName : cur.name;
+        // 域主文档是权威快照：域主改过我的显示名时，本机旧名不能把它盖回去。
+        nd.name = acceptProtected ? (cur.name.trim().length > 0 ? cur.name : localName) :
+          (localName.trim().length > 0 ? localName : cur.name);
         nd.lastSyncAt = Math.max(cur.lastSyncAt, now);
         map.set(localDevice, nd);
       }
@@ -1075,6 +1077,37 @@ export class SpaceDocMerge {
     }
     const nd = SpaceDocMerge.copyDoc(doc, doc.devices, doc.events, doc.leftDevices, '');
     nd.name = valid;
+    nd.revision = doc.revision + 1;
+    return nd;
+  }
+
+  /** 域主可改任意设备（含成员）的显示名——不改设备号；属受保护字段，revision +1。 */
+  static renameDeviceByOwner(doc: SpaceDoc, actor: string, targetDeviceId: string, rawName: string): SpaceDoc | null {
+    if (actor !== doc.ownerDevice) {
+      return null;
+    }
+    let exists = targetDeviceId === actor;
+    for (let i = 0; i < doc.devices.length; i++) {
+      if (doc.devices[i].deviceId === targetDeviceId) {
+        exists = true;
+      }
+    }
+    if (!exists) {
+      return null;
+    }
+    const valid = SyncDeviceName.valid(rawName);
+    if (valid === null) {
+      return null;
+    }
+    const devices: SpaceDevice[] = [];
+    for (let i = 0; i < doc.devices.length; i++) {
+      const d = doc.devices[i].clone();
+      if (d.deviceId === targetDeviceId) {
+        d.name = valid;
+      }
+      devices.push(d);
+    }
+    const nd = SpaceDocMerge.copyDoc(doc, devices, doc.events, doc.leftDevices, '');
     nd.revision = doc.revision + 1;
     return nd;
   }

@@ -34,7 +34,9 @@ import com.bellnote.data.TodoSpec
 import com.bellnote.data.TodoStore
 import com.bellnote.data.Prefs
 import com.bellnote.sync.EventSyncPolicy
+import com.bellnote.sync.SpaceDevice
 import com.bellnote.sync.SyncEngine
+import com.bellnote.sync.SyncLimits
 import com.bellnote.sync.SyncOps
 import com.bellnote.sync.SyncPrefs
 import com.bellnote.sync.SyncRole
@@ -69,6 +71,8 @@ class EditActivity : AppCompatActivity() {
     private var syncFeatureOn = false
     private var syncRole: SyncRole = SyncRole.PENDING
     private var syncInfo: SyncEngine.EventPolicyInfo? = null
+    private var syncDevices: List<SpaceDevice> = emptyList()
+    private var syncMyDeviceName: String = ""
     private var syncPolicy: EventSyncPolicy = EventSyncPolicy.LOCAL_ONLY
     private var syncStateLoaded = false
     private var editorLocked = false
@@ -178,6 +182,10 @@ class EditActivity : AppCompatActivity() {
                     syncEngine.ensureMigrated()
                     val st = syncEngine.status()
                     role = st.role
+                    syncMyDeviceName = st.myDeviceName
+                    syncDevices = st.devices.filter {
+                        it.role != SyncRole.PENDING && it.deviceId != st.myDeviceId && it.deviceId !in st.leftDevices
+                    }
                     if (id > 0) {
                         val todoId = syncEngine.eventSyncId(id)
                         if (todoId != null) info = syncEngine.eventPolicyInfo(todoId)
@@ -264,7 +272,7 @@ class EditActivity : AppCompatActivity() {
             if (ids.isEmpty()) {
                 "仅自己这台设备（创建者的设备永远保留原件）"
             } else {
-                val names = (info?.devices ?: emptyList()).filter { it.deviceId in ids }
+                val names = (info?.devices ?: syncDevices).filter { it.deviceId in ids }
                     .map { it.name.ifBlank { it.deviceId.take(6) } }
                 if (names.isEmpty()) "指定设备" else "指定设备：" + names.joinToString("、")
             }
@@ -274,7 +282,8 @@ class EditActivity : AppCompatActivity() {
     }
 
     private fun chooseTargets() {
-        val info = syncInfo ?: return
+        // 注意：新建事项还没有 syncInfo（还没落库），但不能就此静默 return，否则点「发给谁」没反应。
+        val info = syncInfo
         val options = arrayOf("全部设备", "指定设备…", "仅本机（等同不勾）")
         AlertDialog.Builder(this)
             .setTitle("发给谁")
@@ -288,9 +297,9 @@ class EditActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun chooseSpecificTargets(info: SyncEngine.EventPolicyInfo) {
+    private fun chooseSpecificTargets(info: SyncEngine.EventPolicyInfo?) {
         // 候选：已分配角色、未退出、且不是创建者的设备（创建者的设备永远在名单里，不用勾也不能踢出）
-        val candidates = info.devices
+        val candidates = info?.devices ?: syncDevices
         if (candidates.isEmpty()) {
             toast("现在没有其他已分配角色的设备：只能发给全部设备或仅本机")
             return
@@ -299,7 +308,7 @@ class EditActivity : AppCompatActivity() {
             val dup = candidates.count { it.name == d.name } > 1
             d.name.ifBlank { "设备" } + (if (dup) "（${d.deviceId.take(4)}）" else "") + " · " + d.role.label
         }.toTypedArray()
-        val current = info.targets ?: candidates.map { it.deviceId }.toSet()
+        val current = syncPolicy.targets ?: candidates.map { it.deviceId }.toSet()
         val checked = BooleanArray(candidates.size) { candidates[it].deviceId in current }
         AlertDialog.Builder(this)
             .setTitle("指定发给哪些设备")
@@ -310,6 +319,25 @@ class EditActivity : AppCompatActivity() {
             }
             .setNegativeButton("取消", null)
             .show()
+    }
+
+    /**
+     * 同步中的事项，备注开头带上「来自<创建者设备显示名>的待办」一行。
+     * 只写创建者自己的设备名；不带时间；已有这行就不重复加。
+     */
+    private fun attributedNote(rawNote: String?): String? {
+        if (!syncPolicy.enabled) return rawNote
+        val info = syncInfo
+        if (eventId > 0 && info != null && !info.isCreator) return rawNote
+        val name = syncMyDeviceName.trim().ifBlank { "本机" }
+        val tag = "来自${name}的待办"
+        val base = rawNote?.trim().orEmpty()
+        val combined = when {
+            base.isEmpty() -> tag
+            base == tag || base.startsWith(tag + "\n") -> base
+            else -> tag + "\n" + base
+        }
+        return combined.take(SyncLimits.MAX_NOTE_CHARS)
     }
 
     /**
@@ -578,7 +606,7 @@ class EditActivity : AppCompatActivity() {
             title = titleText,
             startMillis = startMillis,
             durationMinutes = duration.coerceIn(DEFAULT_DURATION_MINUTES, 24 * 60),
-            note = etNote.text.toString().trim().ifBlank { null },
+            note = attributedNote(etNote.text.toString().trim().ifBlank { null }),
             repeat = RepeatRule.fromIndex(spRepeat.selectedItemPosition)
         )
 

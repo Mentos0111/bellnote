@@ -505,6 +505,24 @@ class SyncEngine(context: Context) {
         true
     }
 
+    /** 域主改任意设备（含成员）的显示名；只改显示名，不改那串设备号。 */
+    @Synchronized
+    fun renameDeviceByOwner(targetDeviceId: String, rawName: String): Boolean = SyncGate.withLock<Boolean> {
+        SyncPrefs.space(app) ?: throw SyncFormatException("not-enabled")
+        ensureMigratedLocked()
+        val doc = SyncPrefs.spaceDoc(app) ?: return@withLock false
+        val actor = SyncPrefs.deviceId(app)
+        if (actor != doc.ownerDevice) throw SyncFormatException("not-owner")
+        val valid = SyncDeviceName.valid(rawName) ?: throw SyncFormatException("bad-device-name")
+        val next = SpaceDocMerge.renameDeviceByOwner(doc, actor, targetDeviceId, valid)
+            ?: throw SyncFormatException("bad-device")
+        SyncPrefs.saveSpaceDoc(app, next)
+        if (targetDeviceId == actor) SyncPrefs.setDeviceName(app, valid)
+        SyncPrefs.setLastResult(app, "已改设备显示名")
+        SyncAutoSync.request(app)
+        true
+    }
+
     /** 域主分配 / 升降角色（不能直接造第二个域主；转让走 transferOwner）。 */
     @Synchronized
     fun assignRole(deviceId: String, role: SyncRole): Boolean = SyncGate.withLock<Boolean> {
@@ -844,7 +862,14 @@ class SyncEngine(context: Context) {
         } finally {
             db.endTransaction()
         }
-        if (fresh.doc != null) SyncPrefs.saveSpaceDoc(app, fresh.doc)
+        if (fresh.doc != null) {
+            SyncPrefs.saveSpaceDoc(app, fresh.doc)
+            // 域主在设备列表里给我改了显示名：采用它（之后我自己再改名照常生效）。
+            val authoritativeName = fresh.doc.device(deviceId0)?.name.orEmpty()
+            if (authoritativeName.isNotBlank() && authoritativeName != SyncPrefs.deviceName(app)) {
+                SyncPrefs.setDeviceName(app, authoritativeName)
+            }
+        }
         val calendarFailures = processPendingCalendarLocked() + reconcileCalendarLocked()
         refreshSummaryCacheLocked()
         // 报告口径用与预览同一份 diff（含系统日历记录；applyLedgerLocked 只落 Bellnote 账本）
@@ -1190,7 +1215,9 @@ class SyncEngine(context: Context) {
                 if (activeRow == null) continue
                 // 远端墓碑只删「同步收到的副本」；本机自己记的原件（manual/ntfy/shot/baseline）绝不被远端删掉。
                 // 老数据创建者归域主、可能认不准时，这条保护避免把真正创建者本机那份误删。
-                if (activeRow.source != SOURCE_SYNC) continue
+                // 例外：墓碑就是本机自己写的（本机亲手删的）→ 必须生效；否则原件会赖着不走、下一轮又被同步出来。
+                val mineAuthored = o.heads.any { it.deviceId == SyncPrefs.deviceId(app) }
+                if (activeRow.source != SOURCE_SYNC && !mineAuthored) continue
                 store.applyRemoteDelete(o.todoId)
                 deleted++
                 SyncDb.addPending(db, o.todoId)

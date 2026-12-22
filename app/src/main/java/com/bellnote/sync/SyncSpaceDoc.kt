@@ -457,7 +457,8 @@ object SpaceDocMerge {
             } else {
                 map[localDevice] = cur.copy(
                     role = if (localDevice == owner) SyncRole.OWNER else cur.role,
-                    name = if (localName.isNotBlank()) localName else cur.name,
+                    // 域主文档是权威快照：域主改过我的显示名时，本机旧名不能把它盖回去。
+                    name = if (acceptProtected) cur.name.ifBlank { localName } else localName.ifBlank { cur.name },
                     lastSyncAt = maxOf(cur.lastSyncAt, now)
                 )
             }
@@ -707,6 +708,18 @@ object SpaceDocMerge {
         // 域主改本机名属于受保护字段（域主设备名），bump revision；普通成员只发布自己的公告，不 bump。
         val bump = if (actor == doc.ownerDevice) doc.revision + 1L else doc.revision
         return doc.copy(devices = devices, revision = bump)
+    }
+
+    /**
+     * 域主改任意设备（含成员）的显示名——不是改设备号。
+     * 属于受保护字段，revision +1；收到域主文档的设备会把自己在文档里的名字同步写回本机设置。
+     */
+    fun renameDeviceByOwner(doc: SpaceDoc, actor: String, targetDeviceId: String, rawName: String): SpaceDoc? {
+        if (actor != doc.ownerDevice) return null
+        if (targetDeviceId != actor && doc.devices.none { it.deviceId == targetDeviceId }) return null
+        val valid = SyncDeviceName.valid(rawName) ?: return null
+        val devices = doc.devices.map { if (it.deviceId == targetDeviceId) it.copy(name = valid) else it }
+        return doc.copy(devices = devices, revision = doc.revision + 1L)
     }
 }
 

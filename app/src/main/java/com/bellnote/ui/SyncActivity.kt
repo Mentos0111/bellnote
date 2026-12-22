@@ -297,6 +297,11 @@ class SyncActivity : AppCompatActivity() {
         val actions = ArrayList<Pair<String, () -> Unit>>()
         if (role != SyncRole.MEMBER) actions.add("设为成员" to { runOp("操作失败") { engine.assignRole(deviceId, SyncRole.MEMBER) } })
         if (role != SyncRole.ADMIN) actions.add("设为管理者" to { runOp("操作失败") { engine.assignRole(deviceId, SyncRole.ADMIN) } })
+        actions.add("改设备显示名" to {
+            promptText("改设备显示名（1～24 个字）", "设备显示名", label, 24) { raw ->
+                runOp("改设备显示名失败") { engine.renameDeviceByOwner(deviceId, raw) }
+            }
+        })
         actions.add("转让域主（原域主变管理者）" to { confirmTransfer(deviceId, label) })
         actions.add("移出设备并换锁（旧码作废）" to { confirmRemove(deviceId, label) })
         AlertDialog.Builder(this)

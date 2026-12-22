@@ -982,6 +982,42 @@ export class SyncEngine {
     }
   }
 
+  /** 域主改任意设备（含成员）的显示名；只改显示名，不改设备号。 */
+  async renameDeviceByOwner(targetDeviceId: string, rawName: string): Promise<boolean> {
+    const release = await SYNC_GATE.acquire();
+    try {
+      const p = await this.prefs();
+      if (await this.loadSpace(p) === null) {
+        throw new SyncFormatException('not-enabled');
+      }
+      const doc = await this.ensureMigratedLocked(p);
+      if (doc === null) {
+        return false;
+      }
+      const actor = await this.getStr(p, 'device_id', '');
+      if (actor !== doc.ownerDevice) {
+        throw new SyncFormatException('not-owner');
+      }
+      const valid = SyncDeviceName.valid(rawName);
+      if (valid === null) {
+        throw new SyncFormatException('bad-device-name');
+      }
+      const next = SpaceDocMerge.renameDeviceByOwner(doc, actor, targetDeviceId, valid);
+      if (next === null) {
+        throw new SyncFormatException('bad-device');
+      }
+      await this.saveDoc(p, next);
+      if (targetDeviceId === actor) {
+        await p.put('device_name', valid);
+      }
+      await this.setLastResult(p, '已改设备显示名', Date.now());
+      await p.flush();
+      return true;
+    } finally {
+      release();
+    }
+  }
+
   /** 域主分配 / 升降角色（不能直接造第二个域主；转让走 transferOwner）。 */
   async assignRole(deviceId: string, role: string): Promise<boolean> {
     const release = await SYNC_GATE.acquire();
@@ -2070,6 +2106,16 @@ export class SyncEngine {
     await this.saveVersions(p, plan.mergedVersions);
     if (fresh.doc !== null) {
       await this.saveDoc(p, fresh.doc);
+      // 域主在设备列表里给我改了显示名：采用它。
+      for (let i = 0; i < fresh.doc.devices.length; i++) {
+        if (fresh.doc.devices[i].deviceId === deviceId) {
+          const ownerSetName = fresh.doc.devices[i].name.trim();
+          if (ownerSetName.length > 0 && ownerSetName !== await this.getStr(p, 'device_name', '')) {
+            await p.put('device_name', ownerSetName);
+          }
+          break;
+        }
+      }
     }
     await this.saveLinks(p, links);
     await p.put('next_seq', cap.nextSeq);
