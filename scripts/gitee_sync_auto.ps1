@@ -1,4 +1,4 @@
-﻿# 本地补传 Gitee 的包装：token / owner / repo / TAG / APK 全自动找好，不用再手设 5 个环境变量。
+# 本地补传 Gitee 的包装：token / owner / repo / TAG / APK 全自动找好，不用再手设 5 个环境变量。
 #
 # 用法（在 bellnote 目录下）：
 #   .\scripts\gitee_sync.cmd            # 给最新 tag 建 Gitee 发行版 + 传 APK
@@ -38,7 +38,8 @@ if (-not $env:GITEE_TOKEN -or -not $env:GITEE_OWNER -or -not $env:GITEE_REPO) {
 
 $version = $null
 foreach ($line in (Get-Content -LiteralPath (Join-Path $root 'CHANGELOG.md') -Encoding UTF8)) {
-    if ($line -match '^## \[([0-9]+\.[0-9]+\.[0-9]+)\]') { $version = $Matches[1]; break }
+    # 也认预发布版本号，如 3.22.2-rc.2（以前只认 x.y.z，会把 rc 的包误传到上一个正式版发行版）
+    if ($line -match '^## \[([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?)\]') { $version = $Matches[1]; break }
 }
 if (-not $version) {
     'NO VERSION：CHANGELOG.md 里找不到 `## [x.y.z]`'
