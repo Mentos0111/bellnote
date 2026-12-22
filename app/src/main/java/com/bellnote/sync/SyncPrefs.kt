@@ -34,6 +34,12 @@ object SyncPrefs {
     private const val KEY_SCOPE = "scope"
     private const val KEY_SKIPPED_SYSTEM_EVENTS = "skipped_system_events"
     private const val KEY_CALENDAR_UNAVAILABLE = "calendar_read_unavailable"
+    private const val KEY_SPACE_DOC = "space_doc"
+    private const val KEY_DEVICE_NAME = "device_name"
+    private const val KEY_SPACE_NAME = "space_name"
+    private const val KEY_OWNER = "owner_device"
+    private const val KEY_EPOCH = "space_epoch"
+    private const val KEY_LEGACY_MIGRATED = "legacy_migrated_v1"
 
     private fun sp(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -50,8 +56,41 @@ object SyncPrefs {
             topic = s.getString(KEY_TOPIC, ""),
             keyBase64 = s.getString(KEY_KEY, ""),
             scopeWire = s.getString(KEY_SCOPE, null)
+        )?.copy(
+            spaceName = s.getString(KEY_SPACE_NAME, null),
+            ownerDevice = s.getString(KEY_OWNER, "") ?: "",
+            epoch = s.getInt(KEY_EPOCH, 0)
         )
     }
+
+    /** 空间文档（设备/角色/每条事项同步设置）；没迁移过或停用后为 null。 */
+    fun spaceDoc(context: Context): SpaceDoc? = SpaceDocCodec.decode(sp(context).getString(KEY_SPACE_DOC, null))
+
+    fun saveSpaceDoc(context: Context, doc: SpaceDoc?) {
+        val e = sp(context).edit()
+        if (doc == null) e.remove(KEY_SPACE_DOC) else {
+            e.putString(KEY_SPACE_DOC, SpaceDocCodec.encode(doc))
+            e.putString(KEY_SPACE_NAME, doc.name)
+            e.putString(KEY_OWNER, doc.ownerDevice)
+            e.putInt(KEY_EPOCH, doc.epoch)
+        }
+        e.apply()
+    }
+
+    /** 只更新空间名的拷贝字段（不碰游标/摘要/钥匙）。 */
+    fun updateSpaceMeta(context: Context, name: String?, owner: String, epoch: Int) {
+        sp(context).edit()
+            .putString(KEY_SPACE_NAME, name)
+            .putString(KEY_OWNER, owner)
+            .putInt(KEY_EPOCH, epoch)
+            .apply()
+    }
+
+    fun deviceName(context: Context): String = sp(context).getString(KEY_DEVICE_NAME, "") ?: ""
+    fun setDeviceName(context: Context, name: String) {
+        sp(context).edit().putString(KEY_DEVICE_NAME, name).apply()
+    }
+
 
     fun deviceId(context: Context): String = sp(context).getString(KEY_DEVICE, "") ?: ""
 
@@ -91,6 +130,34 @@ object SyncPrefs {
             .putString(KEY_SCOPE, space.scope.wire)
             .putString(KEY_DEVICE, deviceId)
             .putLong(KEY_NEXT_SEQ, 0L)
+            .putString(KEY_SPACE_NAME, space.spaceName)
+            .putString(KEY_OWNER, space.ownerDevice)
+            .putInt(KEY_EPOCH, space.epoch)
+            .apply()
+    }
+
+    /**
+     * 换锁 / 重新配对：只替换钥匙、主题与空间名/域主/代数，并清掉联网游标/已发布摘要；
+     * 设备号、序号、空间文档、本机待办与版本全部保留（换锁不换家）。
+     */
+    fun saveRotatedSpace(context: Context, space: SyncSpace) {
+        sp(context).edit()
+            .putString(KEY_SERVER, space.server)
+            .putString(KEY_SPACE, space.spaceId)
+            .putString(KEY_TOPIC, space.topic)
+            .putString(KEY_KEY, space.keyBase64)
+            .putString(KEY_SCOPE, space.scope.wire)
+            .putString(KEY_SPACE_NAME, space.spaceName)
+            .putString(KEY_OWNER, space.ownerDevice)
+            .putInt(KEY_EPOCH, space.epoch)
+            .remove(KEY_PUBLISHED_DIGEST)
+            .remove(KEY_LAST_PUBLISHED_AT)
+            .remove(KEY_LAST_FETCH_SECONDS)
+            .remove(KEY_SEEN_SNAPSHOTS)
+            .remove(KEY_BACKFILL_PENDING)
+            .remove(KEY_LAST_NET_SUMMARY)
+            .remove(KEY_LAST_NET_ERROR)
+            .remove(KEY_LAST_NET_ERROR_AT)
             .apply()
     }
 

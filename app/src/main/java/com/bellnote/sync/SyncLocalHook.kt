@@ -41,6 +41,18 @@ object SyncLocalHook {
         if (!SyncPrefs.isEnabled(context)) return false
         val deviceId = SyncPrefs.deviceId(context)
         if (!SyncIds.isHexId(deviceId)) throw SyncWriteRejectedException("sync-not-ready")
+        // 新规则：未勾选 = 仅本机，绝不写同步版本；待分配不能写；成员只能改自己创建的（域主/管理者可改任何）。
+        val doc = SyncPrefs.spaceDoc(context)
+        val meta = doc?.metaOf(todoId)
+        if (doc != null) {
+            val role = doc.roleOf(deviceId)
+            if (role == SyncRole.PENDING) throw SyncWriteRejectedException("pending-role")
+            if (meta == null || !meta.policy.enabled) return false
+            val creator = meta.creatorDevice.ifEmpty { doc.ownerDevice }
+            if (!SyncAccessRules.canEditEvent(role, deviceId, creator, meta.creatorLeft)) {
+                throw SyncWriteRejectedException("no-permission")
+            }
+        }
 
         val versions = try {
             SyncDb.loadForTodo(db, todoId)
@@ -83,13 +95,27 @@ object SyncLocalHook {
 object SyncWriteGuard {
     fun forNew(context: Context, content: TodoContent): String? {
         if (!SyncPrefs.isEnabled(context)) return null
+        val doc = SyncPrefs.spaceDoc(context)
+        if (doc != null) {
+            val role = doc.roleOf(SyncPrefs.deviceId(context))
+            if (!SyncAccessRules.canCreateEvent(role) || !SyncAccessRules.canViewSpaceContent(role)) return "pending-role"
+        }
         return LocalWritePrecheck.create(true, SyncIds.isHexId(SyncPrefs.deviceId(context)), content)
     }
 
     fun forContent(context: Context, syncId: String, content: TodoContent): String? {
         if (!SyncPrefs.isEnabled(context)) return null
         if (syncId.isBlank()) return forNew(context, content)
-        val deviceOk = SyncIds.isHexId(SyncPrefs.deviceId(context))
+        val doc = SyncPrefs.spaceDoc(context)
+        val deviceId = SyncPrefs.deviceId(context)
+        if (doc != null) {
+            val meta = doc.metaOf(syncId)
+            if (doc.roleOf(deviceId) == SyncRole.PENDING) return "pending-role"
+            if (meta != null && meta.policy.enabled && !SyncVisibility.canEditEvent(doc, syncId, deviceId)) {
+                return "no-permission"
+            }
+        }
+        val deviceOk = SyncIds.isHexId(deviceId)
         val store = TodoStore(context)
         val versions = com.bellnote.sync.SyncDb.loadForTodo(store.syncWritableDatabase(), syncId)
         return LocalWritePrecheck.upsert(true, deviceOk, SyncLedger(versions), syncId, content)
@@ -98,7 +124,16 @@ object SyncWriteGuard {
     fun forDelete(context: Context, syncId: String, oldContent: TodoContent): String? {
         if (!SyncPrefs.isEnabled(context)) return null
         if (syncId.isBlank()) return null
-        val deviceOk = SyncIds.isHexId(SyncPrefs.deviceId(context))
+        val doc = SyncPrefs.spaceDoc(context)
+        val deviceId = SyncPrefs.deviceId(context)
+        if (doc != null) {
+            val meta = doc.metaOf(syncId)
+            if (doc.roleOf(deviceId) == SyncRole.PENDING) return "pending-role"
+            if (meta != null && meta.policy.enabled && !SyncVisibility.canEditEvent(doc, syncId, deviceId)) {
+                return "no-permission"
+            }
+        }
+        val deviceOk = SyncIds.isHexId(deviceId)
         val store = TodoStore(context)
         val versions = SyncDb.loadForTodo(store.syncWritableDatabase(), syncId)
         return LocalWritePrecheck.delete(true, deviceOk, SyncLedger(versions), syncId, oldContent)
@@ -137,6 +172,10 @@ object SyncWriteGuard {
             "同步版本写入失败，这次没有保存（账本已回滚），请重试"
         "sync-not-ready" ->
             "同步还没准备好（缺设备号），请停用后重新新建 / 加入同步空间"
+        "no-permission" ->
+            "这条事项是别的设备创建的：成员只能改自己创建的事项；需要修改请联系域主或管理者"
+        "pending-role" ->
+            "已加入空间、等域主分配角色后才能查看和编辑事项"
         else -> SyncEngine.userMessage(code)
     }
 }
