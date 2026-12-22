@@ -20,16 +20,16 @@ import { SCOPE_ALL_CALENDAR, SCOPE_BELLNOTE } from '../sync/SyncCodec';
 import { SpaceDevice, roleLabel, ROLE_OWNER, ROLE_PENDING, ROLE_ADMIN, ROLE_MEMBER } from '../sync/SpaceDoc';
 
 
-const SYNC_INTRO = '默认关闭。可选两种同步范围：① 仅 Bellnote（默认）：只同步 Bellnote 自己的待办账本（标题、开始时间、时长、备注、重复规则、是否删除）；② 系统日历全部待办：另外同步可写日历里今天起未结束的日程（含其他 App 建的全天、重复、带地点/备注的日程）。不同步本机 eventId、日历账号、设置、AI Key、ntfy 收件设置和日志。';
+const SYNC_INTRO = '每条事项在编辑页单独勾选是否同步；没勾的只留在本机。';
 const SCOPE_LABEL = '同步范围（新建时选；加入时跟随对方配对码）';
 const SCOPE_EXPLAIN = '仅 Bellnote：只带 Bellnote 自己记的待办，行为和以前完全一样。\n系统日历全部待办：只扫可写的系统日历里「今天本地零点起还没结束」的日程（含全天、跨天、重复系列整条、地点、备注、原始重复规则；不含只读的节假日/生日订阅，也不含多年以前已结束的历史）。含参会人的账号日程只作只读单向复制：另一台只收到独立本机日历「同步日程」里的只读副本，参会人和组织者不外传、不发邀请，也绝不回写原账号；无参会人的日程才可双向，并发改动两份都留、到冲突页选。会加密上传更多日程（联网同步包上限 64KB，太大时请用离线同步包）。启用后不能直接改范围：要先停用，再重新新建/加入。';
-const SERVER_LABEL = 'ntfy 服务器地址（新建/加入后，只在打开 App、保存或点「立即同步」时加密中转）';
-const CREATE_HINT = '新建：随机生成 256 位钥匙、空间号和一个专用 ntfy 主题；加入：粘贴对方当面给的配对码（BNSYNC1. 开头）。配对可以不联网完成；加入后打开 App / 保存时自动同步，也可点「立即同步」或离线传同步包。';
+const SERVER_LABEL = 'ntfy 服务器地址（默认 ntfy.sh，自建才需要改）';
+const CREATE_HINT = '新建会随机生成钥匙和配对码；加入只需对方的配对码（BNSYNC1. 开头）。勾上同步后，打开 App 或保存时会自动同步。';
 const PAIR_HINT = '配对码就是钥匙：只当面给信任的设备，不要发群里；谁拿到它就能解开同步包。丢了就停用同步后新建同步空间。';
 const OFFLINE_HINT = '同步包是压缩后加密的版本快照，要用这把钥匙打开；导入前会先显示「新增 / 修改 / 删除 / 冲突」预览，确认后才动账本和日历。导入同一个包两次不会重复新增。';
 const DISABLE_HINT = '停用只清这台手机上的同步配置、钥匙、同步版本、日历映射与冲突暂存；本机待办和日历不动（之前收进「同步日程」日历的副本会留成本机普通日程）。要换同步范围，先停用再重新新建/加入。';
 const FOOTER_PRIVACY = '隐私：默认关闭。开启后只在你打开 App / 保存后自动触发或点「立即同步」时，把端到端加密的同步快照经你选的 ntfy 服务器短期中转（服务器只看到随机主题和密文，看不到标题、备注、地点和钥匙）；它不是云端长期备份，设备都离线或清掉数据时无法找回。范围选「系统日历全部待办」时只上传可写日历里今天起未结束的日程（标题、时间、全天、地点、备注、原始重复规则）；参会人、组织者、邀请、通知、颜色、附件、时区细节和账号信息不传、不同步。收到的系统日程只写本机独立日历「同步日程」，不写进任何邮箱/Google 账号。不会自动同步设置或 AI Key。离线同步包照旧可用。';
-const NET_STATUS_DEFAULT = '联网同步已开启：打开 App / 本地保存后会自动同步，也可以点上面的「立即同步」。';
+const NET_STATUS_DEFAULT = '打开 App、保存或点「立即同步」时会自动联网同步。';
 const NET_STATUS_TAIL = '只在你触发时经 ntfy 短期中转端到端加密的账本快照；不是云端长期备份。';
 const JOIN_DIALOG_HINT = '加入会开启同一个同步空间。同步范围自动跟随对方的配对码：旧码 = 仅 Bellnote；带范围的码会显示在同步页顶部，加入后不能直接改（要换先停用再重新加入）。\n\n加入不会动你现有的系统日历原件；之后打开 App / 保存后会自动经 ntfy 加密同步，也可点「立即同步」；没网时导入对方导出的同步包也能传。本机已有的「同标题 + 同开始时间」同类型记录会按同一件事合并。若对方范围含系统日历：收到的是独立本机日历「同步日程」里的副本（含参会人的只读单向、不回写原账号、不发邀请）。\n\n配对码就是钥匙：只当面给信任的设备，不要发群里。';
 
@@ -90,6 +90,14 @@ export struct SyncPage {
   @State newSpaceName: string = '';
   @State rejoinOpen: boolean = false;
   @State rejoinCode: string = '';
+  // 折叠分组（默认全部收起，首屏只留状态 + 立即同步 + 设备）
+  @State foldServer: boolean = false;
+  @State foldPrivacy: boolean = false;
+  @State foldPair: boolean = false;
+  @State foldOffline: boolean = false;
+  @State foldSettings: boolean = false;
+  @State foldDanger: boolean = false;
+  @State foldAbout: boolean = false;
   private engine: SyncEngine | null = null;
   private reloading: boolean = false;
   private rotating: boolean = false;
@@ -835,8 +843,8 @@ export struct SyncPage {
   }
 
   private stateText(): string {
-    return '联网同步已开启 · 端到端加密，经 ntfy 专用主题中转\n空间号：' + this.spaceId.substring(0, 8) + '…\n服务器：' +
-      this.server + '\n同步版本：' + this.versionCount + ' 个';
+    return '空间号：' + this.spaceId.substring(0, 8) + '…\n服务器：' + this.server +
+      '\n同步版本：' + this.versionCount + ' 个\n换锁代数：' + this.epoch;
   }
 
   private lastText(): string {
@@ -866,7 +874,6 @@ export struct SyncPage {
     if (sb.length === 0) {
       sb = NET_STATUS_DEFAULT;
     }
-    sb += '\n' + NET_STATUS_TAIL;
     return sb;
   }
 
@@ -1114,27 +1121,85 @@ export struct SyncPage {
     })
   }
 
+  private toggleFold(kind: number): void {
+    if (kind === 1) {
+      this.foldServer = !this.foldServer;
+    } else if (kind === 2) {
+      this.foldPrivacy = !this.foldPrivacy;
+    } else if (kind === 3) {
+      this.foldPair = !this.foldPair;
+    } else if (kind === 4) {
+      this.foldOffline = !this.foldOffline;
+    } else if (kind === 5) {
+      this.foldSettings = !this.foldSettings;
+    } else if (kind === 6) {
+      this.foldDanger = !this.foldDanger;
+    } else if (kind === 7) {
+      this.foldAbout = !this.foldAbout;
+    }
+  }
+
+  private foldOpen(kind: number): boolean {
+    if (kind === 1) {
+      return this.foldServer;
+    }
+    if (kind === 2) {
+      return this.foldPrivacy;
+    }
+    if (kind === 3) {
+      return this.foldPair;
+    }
+    if (kind === 4) {
+      return this.foldOffline;
+    }
+    if (kind === 5) {
+      return this.foldSettings;
+    }
+    if (kind === 6) {
+      return this.foldDanger;
+    }
+    if (kind === 7) {
+      return this.foldAbout;
+    }
+    return false;
+  }
+
+  /** 折叠分组标题：点整行展开 / 收起。默认都收起，首屏只留关键信息。 */
+  @Builder
+  foldHead(title: string, kind: number) {
+    Column() {
+      Divider()
+        .color(T.divider)
+        .strokeWidth(1)
+        .width('100%')
+      Row() {
+        Text(title)
+          .layoutWeight(1)
+          .fontSize(15)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(T.textPrimary)
+        Text(this.foldOpen(kind) ? '收起 ▴' : '展开 ▾')
+          .fontSize(12)
+          .fontColor(T.textSecondary)
+      }
+      .width('100%')
+      .height(50)
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        this.toggleFold(kind);
+      })
+    }
+    .width('100%')
+    .margin({ top: 10 })
+  }
+
   @Builder
   disabledGroup() {
     Column() {
-      this.sectionLabel(SCOPE_LABEL, 2)
-      Column() {
-        this.radioRow('仅 Bellnote（默认）', 0)
-        this.radioRow('系统日历全部待办', 1)
-      }
-      .width('100%')
+      this.sectionLabel('开启同步', 18)
+      this.hint('新建一个同步空间，或用对方当面给的配对码加入。只有你在编辑页勾上同步的事项才会同步。', 4)
 
-      if (this.scopeIndex === 1) {
-        Text('当前平台限制：「系统日历全部待办」这一版还没适配——鸿蒙 Calendar Kit 只能读到本应用自己创建/默认的日历，读不到其它应用或系统账号的日历。点「新建同步空间」可查看本机实测到的日历数。')
-          .width('100%')
-          .fontSize(12)
-          .lineHeight(18)
-          .fontColor(T.danger)
-          .margin({ top: 6 })
-      }
-
-      this.hint(SCOPE_EXPLAIN, 4)
-      this.formLabel('空间名（创建必填，1～20 个字；之后只有域主能改，加入方不能改）', 8)
+      this.formLabel('空间名（创建时必填，1～20 个字）', 14)
       TextInput({ text: this.newSpaceName, placeholder: '给空间起个名字（可重名）' })
         .width('100%')
         .height(48)
@@ -1149,24 +1214,9 @@ export struct SyncPage {
         .onChange((value: string) => {
           this.newSpaceName = value;
         })
-      this.formLabel(SERVER_LABEL, 8)
-      TextInput({ text: this.serverText, placeholder: 'https://ntfy.sh' })
-        .width('100%')
-        .height(48)
-        .fontSize(15)
-        .fontColor(T.textPrimary)
-        .placeholderColor(T.textSecondary)
-        .backgroundColor(T.surface)
-        .borderRadius(14)
-        .border({ width: 1, color: T.cardStroke })
-        .padding({ left: 12, right: 12 })
-        .margin({ top: 6 })
-        .onChange((value: string) => {
-          this.serverText = value;
-        })
 
       this.primaryButton('新建同步空间', 14, 1)
-      this.tonalButton('加入同步空间', 10, 1)
+      this.tonalButton('用配对码加入', 10, 1)
 
       if (this.joinOpen) {
         Column() {
@@ -1226,7 +1276,48 @@ export struct SyncPage {
         .margin({ top: 10 })
       }
 
-      this.hint(CREATE_HINT, 10)
+      this.hint(CREATE_HINT, 8)
+
+      this.foldHead('高级选项（服务器地址 / 同步范围）', 1)
+      if (this.foldServer) {
+        this.formLabel('同步范围（新建时生效；加入时跟随对方配对码）', 6)
+        Column() {
+          this.radioRow('仅 Bellnote（默认）', 0)
+          this.radioRow('系统日历全部待办', 1)
+        }
+        .width('100%')
+
+        if (this.scopeIndex === 1) {
+          Text('当前平台限制：「系统日历全部待办」这一版还没适配——鸿蒙 Calendar Kit 只能读到本应用自己创建/默认的日历，读不到其它应用或系统账号的日历。点「新建同步空间」可查看本机实测到的日历数。')
+            .width('100%')
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor(T.danger)
+            .margin({ top: 6 })
+        }
+
+        this.hint(SCOPE_EXPLAIN, 4)
+        this.formLabel(SERVER_LABEL, 8)
+        TextInput({ text: this.serverText, placeholder: 'https://ntfy.sh' })
+          .width('100%')
+          .height(48)
+          .fontSize(15)
+          .fontColor(T.textPrimary)
+          .placeholderColor(T.textSecondary)
+          .backgroundColor(T.surface)
+          .borderRadius(14)
+          .border({ width: 1, color: T.cardStroke })
+          .padding({ left: 12, right: 12 })
+          .margin({ top: 6 })
+          .onChange((value: string) => {
+            this.serverText = value;
+          })
+      }
+
+      this.foldHead('隐私说明', 2)
+      if (this.foldPrivacy) {
+        this.hint(FOOTER_PRIVACY, 4)
+      }
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
@@ -1236,14 +1327,14 @@ export struct SyncPage {
   enabledGroup() {
     Column() {
       if (this.role === ROLE_PENDING) {
-        this.sectionLabel('同步状态', 2)
+        this.sectionLabel('同步状态', 14)
         Text('已加入，等域主分配角色')
           .width('100%')
-          .fontSize(16)
+          .fontSize(18)
           .fontWeight(FontWeight.Bold)
           .fontColor(T.textPrimary)
           .margin({ top: 8 })
-        this.hint('待分配期间看不到空间里的待办，也不能新建/修改/删除/改勾选或生成配对码。域主在设备列表里把你设为成员或管理者后，才会收到历史事项。', 8)
+        this.hint('待分配期间看不到空间里的待办，也不能新建 / 修改 / 删除 / 改勾选或生成配对码。域主在设备列表里把你设为成员或管理者后，才会收到历史事项。', 8)
         this.hint('退出后本机待办和日历全部保留；要再回来得让域主用新配对码重新邀请。', 8)
         Button('退出同步空间', { type: ButtonType.Normal })
           .width('100%')
@@ -1253,17 +1344,35 @@ export struct SyncPage {
           .backgroundColor(T.surface)
           .borderRadius(16)
           .border({ width: 1, color: T.cardStroke })
-          .margin({ top: 16 })
+          .margin({ top: 18 })
           .opacity((this.busy || this.syncing) ? 0.45 : 1)
           .enabled(!this.busy && !this.syncing)
           .onClick(() => {
             this.confirmExit();
           })
       } else {
-        this.sectionLabel('同步状态', 2)
-        this.dynHint(1, 4)
-        this.dynHint(2, 0)
-        this.dynHint(3, 6)
+        // ---------- 状态卡：首屏只留空间名 / 角色 / 结果 / 主按钮 ----------
+        this.sectionLabel('同步状态', 14)
+        Text('同步已开启 · 端到端加密')
+          .width('100%')
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(T.textSecondary)
+        Text(this.spaceName.length > 0 ? this.spaceName : '未命名空间')
+          .width('100%')
+          .fontSize(22)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(T.textPrimary)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .margin({ top: 4 })
+        Text('我的角色：' + roleLabel(this.role) + ' · 本机：' +
+          (this.myDeviceName.length > 0 ? this.myDeviceName : '未命名设备'))
+          .width('100%')
+          .fontSize(12)
+          .fontColor(T.textSecondary)
+          .margin({ top: 2 })
+
         if (this.warningText().length > 0) {
           Text(this.warningText())
             .width('100%')
@@ -1272,110 +1381,20 @@ export struct SyncPage {
             .fontColor(T.danger)
             .margin({ top: 6 })
         }
-        this.dynHint(4, 6)
+        if (this.conflictCount > 0) {
+          this.dynHint(4, 8)
+          this.tonalButton('处理冲突', 8, 6)
+        }
+
+        this.dynHint(5, 8)
+        this.dynHint(3, 2)
         this.syncNowButton()
-        this.dynHint(5, 6)
-        this.tonalButton('处理冲突', 10, 6)
 
-        this.sectionLabel('配对码（就是钥匙）', 14)
-        Text(this.pairCodeText())
-          .width('100%')
-          .fontSize(12)
-          .lineHeight(18)
-          .fontFamily('monospace')
-          .fontColor(T.textPrimary)
-          .backgroundColor(T.surface)
-          .borderRadius(14)
-          .border({ width: 1, color: T.cardStroke })
-          .padding(14)
-          .margin({ top: 6 })
-          .copyOption(CopyOptions.LocalDevice)
-        this.hint(PAIR_HINT, 6)
-        this.tonalButton('复制配对码', 10, 2)
-        this.tonalButton('分享配对码', 10, 3)
-
-        this.sectionLabel('空间名（1～20 字；只有域主能改）', 14)
+        // ---------- 设备列表 ----------
+        this.sectionLabel('设备（' + this.devices.length.toString() + ' 台）', 24)
         if (this.role === ROLE_OWNER) {
-          Row() {
-            TextInput({ text: this.spaceNameText, placeholder: '空间名（1～20 字）' })
-              .layoutWeight(1)
-              .height(44)
-              .fontSize(15)
-              .fontColor(T.textPrimary)
-              .placeholderColor(T.textSecondary)
-              .backgroundColor(T.surface)
-              .borderRadius(14)
-              .border({ width: 1, color: T.cardStroke })
-              .padding({ left: 12, right: 12 })
-              .onChange((value: string) => {
-                this.spaceNameText = value;
-              })
-            Button('保存', { type: ButtonType.Normal })
-              .width(76)
-              .height(44)
-              .fontSize(14)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(T.primary)
-              .backgroundColor(T.surface)
-              .borderRadius(14)
-              .border({ width: 1, color: T.cardStroke })
-              .margin({ left: 8 })
-              .opacity((this.busy || this.syncing) ? 0.45 : 1)
-              .enabled(!this.busy && !this.syncing)
-              .onClick(() => {
-                this.saveSpaceName();
-              })
-          }
-          .width('100%')
-          .margin({ top: 6 })
-          .alignItems(VerticalAlign.Center)
-        } else {
-          Text(this.spaceName.length > 0 ? this.spaceName : '未命名空间')
-            .width('100%')
-            .fontSize(15)
-            .fontColor(T.textPrimary)
-            .margin({ top: 6 })
+          this.hint('点一台其他设备可改角色、转让域主或移出并换锁。', 2)
         }
-
-        this.sectionLabel('本机设备名（1～24 字，改完同步到别处）', 14)
-        Row() {
-          TextInput({ text: this.deviceNameText, placeholder: '设备名' })
-            .layoutWeight(1)
-            .height(44)
-            .fontSize(15)
-            .fontColor(T.textPrimary)
-            .placeholderColor(T.textSecondary)
-            .backgroundColor(T.surface)
-            .borderRadius(14)
-            .border({ width: 1, color: T.cardStroke })
-            .padding({ left: 12, right: 12 })
-            .onChange((value: string) => {
-              this.deviceNameText = value;
-            })
-          Button('保存', { type: ButtonType.Normal })
-            .width(76)
-            .height(44)
-            .fontSize(14)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(T.primary)
-            .backgroundColor(T.surface)
-            .borderRadius(14)
-            .border({ width: 1, color: T.cardStroke })
-            .margin({ left: 8 })
-            .opacity((this.busy || this.syncing) ? 0.45 : 1)
-            .enabled(!this.busy && !this.syncing)
-            .onClick(() => {
-              this.saveDeviceName();
-            })
-        }
-        .width('100%')
-        .margin({ top: 6 })
-        .alignItems(VerticalAlign.Center)
-
-        this.sectionLabel('设备列表（' + this.devices.length.toString() + ' 台）', 14)
-        this.hint(this.role === ROLE_OWNER ?
-          '点某台其他设备可设为管理者/成员、转让域主或移出并换锁；域主只能转让后才能退出。' :
-          '已分配角色的设备都能看；只有域主能操作设备。', 4)
         ForEach(this.devices, (d: SpaceDevice) => {
           Row() {
             Column() {
@@ -1414,80 +1433,198 @@ export struct SyncPage {
           })
         }, (d: SpaceDevice) => d.deviceId)
 
-        this.sectionLabel('换锁后重新加入', 14)
-        this.hint('域主换锁后旧配对码作废：本机数据保留，粘贴域主给的新配对码重新加入即可恢复同步（角色等收到域主快照后确认）。', 4)
-        Button(this.rejoinOpen ? '收起重新加入' : '用新配对码重新加入', { type: ButtonType.Normal })
-          .width('100%')
-          .height(44)
-          .fontSize(15)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(T.primary)
-          .backgroundColor(T.surface)
-          .borderRadius(16)
-          .border({ width: 1, color: T.cardStroke })
-          .margin({ top: 8 })
-          .opacity((this.busy || this.syncing) ? 0.45 : 1)
-          .enabled(!this.busy && !this.syncing)
-          .onClick(() => {
-            this.rejoinOpen = !this.rejoinOpen;
-          })
-        if (this.rejoinOpen) {
-          TextArea({ text: this.rejoinCode, placeholder: '粘贴域主给的新配对码（BNSYNC1. 开头）' })
+        // ---------- 折叠：配对码 ----------
+        this.foldHead('配对码（就是钥匙）', 3)
+        if (this.foldPair) {
+          Text(this.pairCodeText())
             .width('100%')
-            .height(96)
-            .fontSize(13)
+            .fontSize(12)
+            .lineHeight(18)
+            .fontFamily('monospace')
             .fontColor(T.textPrimary)
-            .placeholderColor(T.textSecondary)
             .backgroundColor(T.surface)
-            .borderRadius(12)
+            .borderRadius(14)
             .border({ width: 1, color: T.cardStroke })
-            .margin({ top: 8 })
-            .onChange((value: string) => {
-              this.rejoinCode = value;
-            })
-          Button('重新加入', { type: ButtonType.Normal })
-            .width('100%')
-            .height(40)
-            .fontSize(15)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(T.onPrimary)
-            .backgroundColor(T.primary)
-            .borderRadius(16)
-            .margin({ top: 8 })
-            .opacity((this.busy || this.syncing) ? 0.45 : 1)
-            .enabled(!this.busy && !this.syncing)
-            .onClick(() => {
-              this.doRejoin();
-            })
+            .padding(14)
+            .margin({ top: 6 })
+            .copyOption(CopyOptions.LocalDevice)
+          this.hint(PAIR_HINT, 6)
+          this.tonalButton('复制配对码', 10, 2)
+          this.tonalButton('分享配对码', 10, 3)
         }
 
-        this.sectionLabel('离线同步包', 14)
-        this.tonalButton('导出同步包（.bnsync）', 6, 4)
-        this.tonalButton('导入同步包（.bnsync）', 10, 5)
-        this.hint(OFFLINE_HINT, 8)
+        // ---------- 折叠：离线同步包 ----------
+        this.foldHead('离线同步包', 4)
+        if (this.foldOffline) {
+          this.tonalButton('导出同步包（.bnsync）', 6, 4)
+          this.tonalButton('导入同步包（.bnsync）', 10, 5)
+          this.hint(OFFLINE_HINT, 8)
+        }
 
-        if (this.role !== ROLE_OWNER) {
-          this.sectionLabel('退出', 14)
-          Button('退出同步空间', { type: ButtonType.Normal })
+        // ---------- 折叠：空间与设备设置 ----------
+        this.foldHead('空间与设备设置', 5)
+        if (this.foldSettings) {
+          this.formLabel('空间名（1～20 字；只有域主能改）', 6)
+          if (this.role === ROLE_OWNER) {
+            Row() {
+              TextInput({ text: this.spaceNameText, placeholder: '空间名（1～20 字）' })
+                .layoutWeight(1)
+                .height(44)
+                .fontSize(15)
+                .fontColor(T.textPrimary)
+                .placeholderColor(T.textSecondary)
+                .backgroundColor(T.surface)
+                .borderRadius(14)
+                .border({ width: 1, color: T.cardStroke })
+                .padding({ left: 12, right: 12 })
+                .onChange((value: string) => {
+                  this.spaceNameText = value;
+                })
+              Button('保存', { type: ButtonType.Normal })
+                .width(76)
+                .height(44)
+                .fontSize(14)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(T.primary)
+                .backgroundColor(T.surface)
+                .borderRadius(14)
+                .border({ width: 1, color: T.cardStroke })
+                .margin({ left: 8 })
+                .opacity((this.busy || this.syncing) ? 0.45 : 1)
+                .enabled(!this.busy && !this.syncing)
+                .onClick(() => {
+                  this.saveSpaceName();
+                })
+            }
+            .width('100%')
+            .margin({ top: 6 })
+            .alignItems(VerticalAlign.Center)
+          } else {
+            Text(this.spaceName.length > 0 ? this.spaceName : '未命名空间')
+              .width('100%')
+              .fontSize(15)
+              .fontColor(T.textPrimary)
+              .margin({ top: 6 })
+          }
+
+          this.formLabel('本机设备名（1～24 字，改完同步到别处）', 12)
+          Row() {
+            TextInput({ text: this.deviceNameText, placeholder: '设备名' })
+              .layoutWeight(1)
+              .height(44)
+              .fontSize(15)
+              .fontColor(T.textPrimary)
+              .placeholderColor(T.textSecondary)
+              .backgroundColor(T.surface)
+              .borderRadius(14)
+              .border({ width: 1, color: T.cardStroke })
+              .padding({ left: 12, right: 12 })
+              .onChange((value: string) => {
+                this.deviceNameText = value;
+              })
+            Button('保存', { type: ButtonType.Normal })
+              .width(76)
+              .height(44)
+              .fontSize(14)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(T.primary)
+              .backgroundColor(T.surface)
+              .borderRadius(14)
+              .border({ width: 1, color: T.cardStroke })
+              .margin({ left: 8 })
+              .opacity((this.busy || this.syncing) ? 0.45 : 1)
+              .enabled(!this.busy && !this.syncing)
+              .onClick(() => {
+                this.saveDeviceName();
+              })
+          }
+          .width('100%')
+          .margin({ top: 6 })
+          .alignItems(VerticalAlign.Center)
+
+          this.hint(this.stateText(), 12)
+
+          this.formLabel('换了域主的钥匙之后', 12)
+          this.hint('域主换锁后旧配对码作废：本机数据保留，粘贴域主给的新配对码重新加入即可恢复同步（角色等收到域主快照后确认）。', 4)
+          Button(this.rejoinOpen ? '收起重新加入' : '用新配对码重新加入', { type: ButtonType.Normal })
             .width('100%')
             .height(44)
             .fontSize(15)
-            .fontColor(T.danger)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(T.primary)
             .backgroundColor(T.surface)
             .borderRadius(16)
             .border({ width: 1, color: T.cardStroke })
-            .margin({ top: 6 })
+            .margin({ top: 8 })
             .opacity((this.busy || this.syncing) ? 0.45 : 1)
             .enabled(!this.busy && !this.syncing)
             .onClick(() => {
-              this.confirmExit();
+              this.rejoinOpen = !this.rejoinOpen;
             })
-          this.hint('退出后本机待办和日历全部保留；域主确认换锁后其余设备用新配对码重新加入。', 6)
+          if (this.rejoinOpen) {
+            TextArea({ text: this.rejoinCode, placeholder: '粘贴域主给的新配对码（BNSYNC1. 开头）' })
+              .width('100%')
+              .height(96)
+              .fontSize(13)
+              .fontColor(T.textPrimary)
+              .placeholderColor(T.textSecondary)
+              .backgroundColor(T.surface)
+              .borderRadius(12)
+              .border({ width: 1, color: T.cardStroke })
+              .margin({ top: 8 })
+              .onChange((value: string) => {
+                this.rejoinCode = value;
+              })
+            Button('重新加入', { type: ButtonType.Normal })
+              .width('100%')
+              .height(40)
+              .fontSize(15)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(T.onPrimary)
+              .backgroundColor(T.primary)
+              .borderRadius(16)
+              .margin({ top: 8 })
+              .opacity((this.busy || this.syncing) ? 0.45 : 1)
+              .enabled(!this.busy && !this.syncing)
+              .onClick(() => {
+                this.doRejoin();
+              })
+          }
         }
 
-        this.sectionLabel('停用', 14)
-        this.dangerButton('停用同步', 6)
-        this.hint(DISABLE_HINT, 4)
+        // ---------- 折叠：退出与停用 ----------
+        this.foldHead('退出与停用', 6)
+        if (this.foldDanger) {
+          if (this.role !== ROLE_OWNER) {
+            Button('退出同步空间', { type: ButtonType.Normal })
+              .width('100%')
+              .height(44)
+              .fontSize(15)
+              .fontColor(T.danger)
+              .backgroundColor(T.surface)
+              .borderRadius(16)
+              .border({ width: 1, color: T.cardStroke })
+              .margin({ top: 6 })
+              .opacity((this.busy || this.syncing) ? 0.45 : 1)
+              .enabled(!this.busy && !this.syncing)
+              .onClick(() => {
+                this.confirmExit();
+              })
+            this.hint('退出后本机待办和日历全部保留；域主确认换锁后其余设备用新配对码重新加入。', 6)
+          } else {
+            this.hint('域主不能直接退出：请先在设备列表把域主转让给别的设备。', 6)
+          }
+          this.dangerButton('停用同步', 14)
+          this.hint(DISABLE_HINT, 4)
+        }
+
+        // ---------- 折叠：隐私与同步规则 ----------
+        this.foldHead('隐私与同步规则', 7)
+        if (this.foldAbout) {
+          this.dynHint(1, 4)
+          this.hint(NET_STATUS_TAIL, 8)
+          this.hint(FOOTER_PRIVACY, 10)
+        }
       }
     }
     .width('100%')
@@ -1499,7 +1636,9 @@ export struct SyncPage {
       this.topBar()
       Scroll() {
         Column() {
-          this.hint(SYNC_INTRO, 6)
+          if (!this.loaded || !this.syncEnabled) {
+            this.hint(SYNC_INTRO, 6)
+          }
           if (this.loaded && this.loadFailed) {
             Text('读取同步状态失败，请稍后重试（本机待办没动）')
               .width('100%')
@@ -1512,7 +1651,6 @@ export struct SyncPage {
           } else if (this.loaded) {
             this.disabledGroup()
           }
-          this.hint(FOOTER_PRIVACY, 16)
         }
         .width('100%')
         .padding({ left: 20, right: 20, top: 10, bottom: 28 })

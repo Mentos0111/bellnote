@@ -10,6 +10,7 @@ import android.view.MenuItem
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.TextView
@@ -27,6 +28,7 @@ import com.bellnote.sync.SyncOps
 import com.bellnote.sync.SyncRole
 import com.bellnote.sync.SyncScope
 import com.bellnote.sync.SyncSpaceName
+import com.bellnote.util.Expand
 import com.bellnote.util.NtfyEndpoint
 import com.bellnote.util.ThemeManager
 import com.bellnote.util.enableHomeUp
@@ -45,6 +47,8 @@ import java.util.Locale
  * 主线程只读缓存的 status / pairCode 来渲染，绝不在主线程扫版本表。
  */
 class SyncActivity : AppCompatActivity() {
+
+    private val PRIVACY_TEXT = "隐私：同步默认关闭。开启后只在打开 App、保存或点「立即同步」时，把端到端加密的同步快照经你选的 ntfy 服务器短期中转（服务器只看到随机主题和密文，看不到标题、备注、地点和钥匙）。它不是云端长期备份：设备都离线或清掉数据时无法找回。只有你在编辑页勾选同步的事项才会进同步包；参会人、组织者、邀请、通知、颜色、附件、时区细节和账号信息不传。收到的系统日程只写本机独立日历「同步日程」，不写进任何邮箱 / Google 账号。不会自动同步设置或 AI Key。离线同步包照旧可用。"
 
     private lateinit var engine: SyncEngine
     private var busy = false
@@ -91,6 +95,31 @@ class SyncActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnRejoinNewCode).setOnClickListener { promptRejoin() }
         findViewById<Button>(R.id.btnExitSpace).setOnClickListener { confirmExit() }
         findViewById<Button>(R.id.btnRotateLeft).setOnClickListener { confirmRotateLeft() }
+        findViewById<Button>(R.id.btnExitSpacePending).setOnClickListener { confirmExit() }
+        bindFold(R.id.headPair, R.id.groupPair, R.id.arrowPair)
+        bindFold(R.id.headOffline, R.id.groupOffline, R.id.arrowOffline)
+        bindFold(R.id.headSettings, R.id.groupSettings, R.id.arrowSettings)
+        bindFold(R.id.headDanger, R.id.groupDanger, R.id.arrowDanger)
+        bindFold(R.id.headAbout, R.id.groupAbout, R.id.arrowAbout)
+        bindFold(R.id.headServer, R.id.groupServer, R.id.arrowServer)
+        bindFold(R.id.headPrivacyIntro, R.id.tvPrivacyIntro, R.id.arrowPrivacyIntro)
+        findViewById<TextView>(R.id.tvPrivacy).text = PRIVACY_TEXT
+        findViewById<TextView>(R.id.tvPrivacyIntro).text = PRIVACY_TEXT
+    }
+
+    /** 折叠一个分组：与设置页一样用 Expand.setExpanded 做高度动画 + 箭头旋转。 */
+    private fun bindFold(headId: Int, groupId: Int, arrowId: Int) {
+        val head = findViewById<View>(headId)
+        val group = findViewById<View>(groupId)
+        val arrow = findViewById<ImageView>(arrowId)
+        var open = false
+        group.visibility = View.GONE
+        arrow.rotation = 0f
+        head.setOnClickListener {
+            open = !open
+            Expand.setExpanded(group, open)
+            arrow.animate().rotation(if (open) 90f else 0f).setDuration(150L).start()
+        }
     }
 
     // ---------------- 空间名 / 设备列表 / 角色 / 真吊销 ----------------
@@ -389,21 +418,24 @@ class SyncActivity : AppCompatActivity() {
         val st = status ?: return
         findViewById<View>(R.id.groupDisabled).visibility = if (st.enabled) View.GONE else View.VISIBLE
         findViewById<View>(R.id.groupEnabled).visibility = if (st.enabled) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.tvSyncIntro).visibility = if (st.enabled) View.GONE else View.VISIBLE
         if (!st.enabled) return
-        val group = findViewById<android.view.ViewGroup>(R.id.groupEnabled)
-        if (st.role == SyncRole.PENDING) {
-            // B6：待分配只显示等待提示（+ 退出本机同步的入口），不渲染空间名 / 设备列表 / 冲突 / 配对码。
-            for (i in 0 until group.childCount) {
-                val child = group.getChildAt(i)
-                child.visibility = if (child.id == R.id.tvPendingWait || child.id == R.id.btnExitSpace) View.VISIBLE else View.GONE
-            }
-            findViewById<TextView>(R.id.tvPendingWait).text = "已加入，等域主分配角色"
-            return
+
+        val pending = st.role == SyncRole.PENDING
+        findViewById<View>(R.id.groupPending).visibility = if (pending) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.groupNormal).visibility = if (pending) View.GONE else View.VISIBLE
+        if (pending) return
+
+        findViewById<TextView>(R.id.tvSyncState).text = "同步已开启 · 端到端加密"
+        findViewById<TextView>(R.id.tvSpaceName).text = st.spaceName.ifBlank { "未命名空间" }
+        findViewById<TextView>(R.id.tvRoleLine).text = buildString {
+            append("我的角色：").append(st.role.label)
+            append(" · 本机：").append(st.myDeviceName.ifBlank { "未命名设备" })
+            append("（").append(st.myDeviceId.take(6)).append("…）")
+            if (st.legacyClaim) append(" · 老空间迁移中")
         }
-        for (i in 0 until group.childCount) group.getChildAt(i).visibility = View.VISIBLE
-        findViewById<View>(R.id.tvPendingWait).visibility = View.GONE
         findViewById<TextView>(R.id.tvSyncScope).text = buildString {
-            append("同步规则：每条事项在编辑页单独勾选是否同步（新建默认不勾；不勾 = 仅本机，不进入任何同步包）。")
+            append("每条事项在编辑页单独勾选是否同步（新建默认不勾；不勾 = 仅本机，不进入任何同步包）。")
             append("勾上后可选发给全部设备或指定设备；创建者的设备永远保留原件。")
             if (st.scope == SyncScope.ALL_CALENDAR) {
                 append("\n这个空间还包含系统日历事项（同样默认不勾，勾了才同步；含参会人的只读单向，不回写原账号）。")
@@ -411,19 +443,11 @@ class SyncActivity : AppCompatActivity() {
                 append("\n这个空间是旧范围「仅 Bellnote 账本」迁过来的，旧配对码仍可用；系统日历事项不在这个空间里。")
             }
         }
-        findViewById<TextView>(R.id.tvSyncState).text = buildString {
-            append("联网同步已开启 · 端到端加密，经 ntfy 专用主题中转")
-            append("\n空间号：").append(st.spaceId.take(8)).append("…")
+        findViewById<TextView>(R.id.tvSpaceDetail).text = buildString {
+            append("空间号：").append(st.spaceId.take(8)).append("…")
             append("\n服务器：").append(st.server)
             append("\n同步版本：").append(st.versionCount).append(" 个")
-        }
-        findViewById<TextView>(R.id.tvSpaceName).text = buildString {
-            append("空间名：").append(st.spaceName.ifBlank { "未命名空间" })
-            append("\n我的角色：").append(st.role.label)
-                .append(" · 设备：").append(st.myDeviceName.ifBlank { "未命名设备" })
-                .append("（").append(st.myDeviceId.take(6)).append("…）")
             append("\n换锁代数：").append(st.epoch)
-            if (st.legacyClaim) append("（老空间迁移中：设备号最小的老设备当域主）")
         }
         val ownerOnly = SyncAccessRules.canRenameSpace(st.role)
         findViewById<Button>(R.id.btnRenameSpace).visibility = if (ownerOnly) View.VISIBLE else View.GONE
@@ -432,6 +456,14 @@ class SyncActivity : AppCompatActivity() {
         val exitBtn = findViewById<Button>(R.id.btnExitSpace)
         exitBtn.text = if (st.role == SyncRole.OWNER) "退出这个空间（域主须先转让）" else "退出这个空间"
         renderDevices(st)
+        findViewById<TextView>(R.id.tvDevicesTitle).text = "设备（${st.devices.size} 台）"
+        val devicesHint = findViewById<TextView>(R.id.tvDevicesHint)
+        if (st.role == SyncRole.OWNER) {
+            devicesHint.visibility = View.VISIBLE
+            devicesHint.text = "点一台其他设备可改角色、转让域主或移出并换锁。"
+        } else {
+            devicesHint.visibility = View.GONE
+        }
         val last = findViewById<TextView>(R.id.tvLastSync)
         last.text = if (st.lastResult.isBlank()) {
             "上次操作：还没有"
@@ -449,22 +481,25 @@ class SyncActivity : AppCompatActivity() {
             if (sb.isNotEmpty()) sb.append('\n')
             sb.append("上次成功：").append(formatTime(st.lastNetSuccessAt)).append(' ').append(st.lastNetSummary)
         }
-        if (sb.isEmpty()) sb.append("联网同步已开启：打开 App / 本地保存后会自动同步，也可以点「立即同步」。")
-        sb.append("\n只在你触发时经 ntfy 短期中转端到端加密的账本快照；不是云端长期备份。")
+        if (sb.isEmpty()) sb.append("打开 App、保存或点「立即同步」时会自动联网同步。")
         net.text = sb.toString()
         val syncBtn = findViewById<Button>(R.id.btnSyncNow)
         syncBtn.isEnabled = !syncing
         syncBtn.alpha = if (syncing) 0.45f else 1f
         syncBtn.text = if (syncing) "正在同步…" else "立即同步"
+        // 0 条冲突时不占位置；有冲突才出现提示 + 入口
         val conflict = findViewById<TextView>(R.id.tvConflictCount)
-        conflict.text = if (st.conflictCount > 0) {
-            "冲突待处理：${st.conflictCount} 条（未选之前不猜，也不丢任何一份）"
-        } else {
-            "冲突待处理：0 条"
-        }
         val conflictButton = findViewById<Button>(R.id.btnConflicts)
-        conflictButton.isEnabled = st.conflictCount > 0
-        conflictButton.alpha = if (st.conflictCount > 0) 1f else 0.45f
+        if (st.conflictCount > 0) {
+            conflict.visibility = View.VISIBLE
+            conflictButton.visibility = View.VISIBLE
+            conflict.text = "有 ${st.conflictCount} 条冲突等你选（两份都留着，不会丢）"
+            conflictButton.isEnabled = true
+            conflictButton.alpha = 1f
+        } else {
+            conflict.visibility = View.GONE
+            conflictButton.visibility = View.GONE
+        }
         findViewById<TextView>(R.id.tvPairCode).text = pairCode
             ?: if (st.role == SyncRole.PENDING) "待分配：等域主分配角色后才能生成配对码" else "（配对码读取失败，请停用后新建同步空间）"
         val inviteOk = SyncAccessRules.canInvite(st.role) && pairCode != null
@@ -510,18 +545,15 @@ class SyncActivity : AppCompatActivity() {
                     "建议停用同步后新建同步空间来清掉旧版本历史（本机待办不会丢）。"
             )
         }
-        if (st.role == SyncRole.PENDING) {
-            warnings.add("已加入空间，等域主分配角色：现在什么都看不到，也不能新建 / 修改 / 删除 / 改勾选 / 生成配对码。域主把你设为成员或管理者后才会开始收到「全部设备」的历史事项。")
-        }
         if (st.leftDevices.isNotEmpty()) {
             if (st.role == SyncRole.OWNER) {
-                warnings.add("有设备已退出（${st.leftDevices.size} 台）：点「立即换锁」按新配对码重新配对；旧码随即作废。")
+                warnings.add("有设备已退出（${st.leftDevices.size} 台）：点下面的「立即换锁」按新配对码重新配对；旧码随即作废。")
             } else {
-                warnings.add("有设备已退出。若域主已换锁，请点「用域主的新配对码重新加入（保留本机数据）」；在那之前可能打不开新内容。")
+                warnings.add("有设备已退出。若域主已换锁，请到「空间与设备设置」用域主的新配对码重新加入（本机数据保留）。")
             }
         }
         if (st.role != SyncRole.PENDING && st.epoch > 0 && st.lastNetError == "bad-key-or-tampered") {
-            warnings.add("打不开最新同步内容：可能域主已换锁 —— 请用域主当面给的新配对码重新加入（本机数据保留）。")
+            warnings.add("打不开最新同步内容：可能域主已换锁 —— 请到「空间与设备设置」用域主当面给的新配对码重新加入（本机数据保留）。")
         }
         val warning = findViewById<TextView>(R.id.tvSyncWarning)
         warning.visibility = if (warnings.isEmpty()) View.GONE else View.VISIBLE
