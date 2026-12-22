@@ -76,7 +76,9 @@ data class SpaceDoc(
      */
     val roleSeqCaps: Map<String, Long> = emptyMap(),
     /** B1-R8: during legacy migration, the stable owner named by a stable doc (wait for its own doc). */
-    val stableOwner: String = ""
+    val stableOwner: String = "",
+    /** B1-R9: revision of the stable doc that produced stableOwner (higher revision may supersede it). */
+    val stableOwnerRev: Long = 0L
 ) {
     fun device(deviceId: String): SpaceDevice? = devices.firstOrNull { it.deviceId == deviceId }
 
@@ -113,6 +115,7 @@ data class SpaceDoc(
             leftDevices == other.leftDevices &&
             roleSeqCaps == other.roleSeqCaps &&
             stableOwner == other.stableOwner &&
+            stableOwnerRev == other.stableOwnerRev &&
             devices.map(::norm).sortedBy { it.deviceId } == other.devices.map(::norm).sortedBy { it.deviceId }
     }
 
@@ -156,6 +159,7 @@ object SpaceDocCodec {
         for (id in doc.leftDevices.sorted()) sb.append("left=").append(id).append('\n')
         for ((id, cap) in doc.roleSeqCaps.toSortedMap()) sb.append("cap=").append(id).append('\t').append(cap).append('\n')
         sb.append("stable=").append(doc.stableOwner).append('\n')
+        sb.append("srev=").append(doc.stableOwnerRev).append('\n')
         for ((id, m) in doc.events.toSortedMap()) {
             val targets = if (m.policy.targets == null) "A" else "S" + m.policy.targets.sorted().joinToString(",")
             sb.append("ev=").append(listOf(
@@ -182,6 +186,7 @@ object SpaceDocCodec {
         val left = LinkedHashSet<String>()
         val caps = LinkedHashMap<String, Long>()
         var stableOwner = ""
+        var stableOwnerRev = 0L
         try {
             for (i in 1 until lines.size) {
                 val line = lines[i]
@@ -196,6 +201,7 @@ object SpaceDocCodec {
                     "epoch" -> epoch = value.toIntOrNull() ?: 0
                     "claim" -> claim = value == "1"
                     "stable" -> stableOwner = if (SyncIds.isHexId(value)) value else ""
+                    "srev" -> stableOwnerRev = (value.toLongOrNull() ?: 0L).coerceAtLeast(0L)
                     "rev" -> revision = (value.toLongOrNull() ?: 0L).coerceAtLeast(0L)
                     "pub" -> publisher = if (SyncIds.isHexId(value)) value else ""
                     "left" -> if (SyncIds.isHexId(value)) left.add(value)
@@ -252,7 +258,8 @@ object SpaceDocCodec {
             publisher = publisher,
             revision = revision,
             roleSeqCaps = caps,
-            stableOwner = stableOwner
+            stableOwner = stableOwner,
+            stableOwnerRev = stableOwnerRev
         )
     }
 
@@ -308,12 +315,19 @@ object SpaceDocMerge {
         val bothLegacy = local.legacyClaim && incoming.legacyClaim
         val localViaLegacy = local.device(localDevice)?.viaLegacy == true
 
-        // B1-R9: stableOwner is the first stable owner this legacy device learned about.
-        // Keep it (do NOT min-merge conflicting sources); fall back to incoming's hint only when empty.
+        // B1-R9: keep the recorded stable owner hint, but a stable doc with a HIGHER revision may
+        // supersede it (transfer after hint / newer docs); never min-merge conflicting sources.
         var stableOwnerSeen = local.stableOwner
-        if (stableOwnerSeen.isEmpty()) stableOwnerSeen = incoming.stableOwner
-        if (stableOwnerSeen.isEmpty() && local.legacyClaim && !incoming.legacyClaim) {
+        var stableOwnerRevSeen = local.stableOwnerRev
+        if (incoming.stableOwner.isNotEmpty() &&
+            (stableOwnerSeen.isEmpty() || incoming.stableOwnerRev > stableOwnerRevSeen)) {
+            stableOwnerSeen = incoming.stableOwner
+            stableOwnerRevSeen = incoming.stableOwnerRev
+        }
+        if (local.legacyClaim && !incoming.legacyClaim && incOwner.isNotEmpty() &&
+            (stableOwnerSeen.isEmpty() || incoming.revision > stableOwnerRevSeen)) {
             stableOwnerSeen = incOwner
+            stableOwnerRevSeen = incoming.revision
         }
         val stableOwnerKnown = stableOwnerSeen.isNotEmpty()
 
@@ -326,9 +340,16 @@ object SpaceDocMerge {
         // B1-R9: if a stable owner was already recorded, only that owner's doc can be adopted
         // (an old-owner doc replay must not roll back a transfer); without a recorded owner keep
         // the original monotonic revision guard.
-        val migrationAdopt = local.legacyClaim && !incoming.legacyClaim && incOwner.isNotEmpty() &&
-            snd == incOwner && (local.stableOwner.isEmpty() || incOwner == local.stableOwner) &&
-            (local.stableOwner.isNotEmpty() || incoming.revision >= local.revision)
+        val migrationAdopt = local.legacyClaim && !incoming.legacyClaim && incOwner.isNotEmpty() && (
+            // 已知稳定域主本人发布：同名确认或转让公告（owner 变了也认）
+            (local.stableOwner.isNotEmpty() && snd == local.stableOwner) ||
+            // 文档 owner 自己发布，且与已记录域主一致，或比已记录的稳定域主文档更新（R9-2 可更新提示）
+            (snd == incOwner && (
+                (local.stableOwner.isEmpty() && incoming.revision >= local.revision) ||
+                incOwner == local.stableOwner ||
+                incoming.revision > local.stableOwnerRev
+            ))
+        )
         // B1-R7 ownerConfirm: keep legacyClaim until the real owner doc arrives.
         val ownerConfirm = local.legacyClaim && !incoming.legacyClaim && incOwner.isNotEmpty() &&
             incOwner == prevOwner && prevOwner == localDevice
@@ -515,7 +536,8 @@ object SpaceDocMerge {
             publisher = "",
             revision = revision,
             roleSeqCaps = caps,
-            stableOwner = if (legacyClaim) stableOwnerSeen else ""
+            stableOwner = if (legacyClaim) stableOwnerSeen else "",
+            stableOwnerRev = if (legacyClaim) stableOwnerRevSeen else 0L
         )
         // 域主在合并中吸收了别人的公告（新设备加入、成员改名、退出公告、迁移并列）→ revision+1，
         // 这份更新后的受保护状态才会被其余设备接受；无变化时只保留收到的新 revision。

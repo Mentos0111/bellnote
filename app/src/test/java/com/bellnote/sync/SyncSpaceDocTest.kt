@@ -793,6 +793,43 @@ class SyncSpaceDocTest {
         assertFalse(afterN.legacyClaim)
         assertEquals("", afterN.stableOwner)
     }
+
+    @Test
+    fun 审查B1R9_已记录转让前旧域主提示后_更高revision的转让公告或新域主文档可更新不再锁死() {
+        val newOwner = id(8)
+        val seedB = SpaceDocMerge.legacySeed(member, "晚升级B", 1000)
+        // 转让前先收到非域主 M 的稳定文档：owner=O、rev=3
+        val preTransfer = SpaceDoc(
+            name = "空间", ownerDevice = owner, epoch = 0, legacyClaim = false, revision = 3,
+            devices = listOf(
+                SpaceDevice(owner, "O", SyncRole.OWNER),
+                SpaceDevice(admin, "M", SyncRole.MEMBER)
+            ),
+            publisher = admin
+        )
+        val afterM = SpaceDocMerge.merge(seedB, preTransfer, admin, member, "晚升级B", 2000)
+        assertEquals(owner, afterM.stableOwner)
+        assertEquals(3L, afterM.stableOwnerRev)
+        // 路径 A：没收到 O 的旧/转让文档，直接收到新域主 N 本人的 rev=4 文档（比已记录提示更新）→ 可采纳
+        val newOwnerDoc = SpaceDoc(
+            name = "空间", ownerDevice = newOwner, epoch = 0, legacyClaim = false, revision = 4,
+            devices = listOf(
+                SpaceDevice(newOwner, "N", SyncRole.OWNER),
+                SpaceDevice(member, "晚升级B", SyncRole.MEMBER, viaLegacy = true)
+            ),
+            publisher = newOwner
+        )
+        val afterN = SpaceDocMerge.merge(afterM, newOwnerDoc, newOwner, member, "晚升级B", 2500)
+        assertEquals(newOwner, afterN.ownerDevice)
+        assertFalse(afterN.legacyClaim)
+
+        // 路径 B：收到已知稳定域主 O 本人发布的转让公告（publisher=O、owner=N、rev=4）→ 可采纳
+        val afterM2 = SpaceDocMerge.merge(seedB, preTransfer, admin, member, "晚升级B", 2000)
+        val transferDoc = newOwnerDoc.copy(publisher = owner, revision = 4)
+        val afterTransfer = SpaceDocMerge.merge(afterM2, transferDoc, owner, member, "晚升级B", 2500)
+        assertEquals(newOwner, afterTransfer.ownerDevice)
+        assertFalse(afterTransfer.legacyClaim)
+    }
 }
 
 /** 复用一个真正旧格式（v1）的空间数据，避免依赖 PairCode.newSpace 的随机输出。 */
