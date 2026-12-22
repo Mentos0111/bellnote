@@ -677,6 +677,50 @@ class SyncSpaceDocTest {
         assertTrue(r.doc.device(member)!!.viaLegacy)
         assertEquals(4L, r.doc.roleSeqCaps[member])
     }
+
+    @Test
+    fun 审查B1R7_晚升级老成员先收到非域主稳定文档_保留claim_收到域主文档后仍能采纳() {
+        val m = admin
+        val seedB = SpaceDocMerge.legacySeed(member, "晚升级B", 1000)
+        // 非域主 M 转发域主的稳定文档（owner=O、publisher=M、rev=3）
+        val stableFromM = SpaceDoc(
+            name = "空间", ownerDevice = owner, epoch = 0, legacyClaim = false, revision = 3,
+            devices = listOf(
+                SpaceDevice(owner, "O", SyncRole.OWNER),
+                SpaceDevice(m, "M", SyncRole.MEMBER)
+            ),
+            publisher = m
+        )
+        val afterM = SpaceDocMerge.merge(seedB, stableFromM, m, member, "晚升级B", 2000)
+        assertEquals("非域主文档不能把 B 锁成域主", member, afterM.ownerDevice)
+        assertTrue("非域主文档不能清掉临时域主主张", afterM.legacyClaim)
+        // 真域主 O 的文档随后到达（rev=4）：仍能采纳，owner 变成 O
+        val ownerDoc = stableFromM.copy(
+            revision = 4, publisher = owner,
+            devices = listOf(
+                SpaceDevice(owner, "O", SyncRole.OWNER),
+                SpaceDevice(m, "M", SyncRole.MEMBER),
+                SpaceDevice(member, "晚升级B", SyncRole.MEMBER, viaLegacy = true)
+            )
+        )
+        val afterO = SpaceDocMerge.merge(afterM, ownerDoc, owner, member, "晚升级B", 3000)
+        assertEquals(owner, afterO.ownerDevice)
+        assertFalse(afterO.legacyClaim)
+    }
+
+    @Test
+    fun 审查B1R7_离线导出文档带publisher_晚升级收到域主导出包可采纳() {
+        val seedB = SpaceDocMerge.legacySeed(member, "晚升级B", 1000)
+        // exportPackage 现在会给导出文档 copy(publisher = deviceId)；这里模拟这份离线包
+        val exported = SpaceDoc(
+            name = "空间", ownerDevice = owner, epoch = 0, legacyClaim = false, revision = 2,
+            devices = listOf(SpaceDevice(owner, "O", SyncRole.OWNER)),
+            publisher = owner
+        )
+        val after = SpaceDocMerge.merge(seedB, exported, owner, member, "晚升级B", 2000)
+        assertEquals(owner, after.ownerDevice)
+        assertFalse(after.legacyClaim)
+    }
 }
 
 /** 复用一个真正旧格式（v1）的空间数据，避免依赖 PairCode.newSpace 的随机输出。 */

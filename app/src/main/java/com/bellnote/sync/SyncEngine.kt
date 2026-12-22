@@ -741,6 +741,7 @@ class SyncEngine(context: Context) {
         val versions = SyncVisibility.filterOutgoingVersions(doc, all, deviceId)
         if (versions.size >= SyncLimits.MAX_VERSIONS) throw SyncFormatException("too-many-versions")
         val outgoingDoc = doc?.touchLocal(deviceId, SyncPrefs.deviceName(app), System.currentTimeMillis())
+            ?.copy(publisher = deviceId)
         val snapshot = SyncSnapshot.encode(versions, outgoingDoc)
         val encrypted = SyncCrypto.encrypt(snapshot, space.keyBytes())
         SyncPrefs.setLastResult(app, "已导出同步包：${versions.size} 个版本，${encrypted.size} 字节")

@@ -303,13 +303,16 @@ object SpaceDocMerge {
 
         var owner = prevOwner
         // 迁移期临时自称只用于第一次相遇：任何一次合并后都锁定为确定域主，不再长期保留 claim。
-        var legacyClaim = false
         // 本地还是老空间的临时自称，但对方已经是稳定文档（legacyClaim=false）：直接采纳对方的域主。
         // B1-R：只有发送者就是 incoming 文档写明的域主时才采纳它的稳定文档；
         // 新设备（待分配、刚加入）转发的稳定文档不能触发迁移采纳，否则它会用空设备表/空水位
         // 覆盖掉老空间的 viaLegacy 标记与降级水位。
         val migrationAdopt = local.legacyClaim && !incoming.legacyClaim && incOwner.isNotEmpty() &&
             incoming.revision >= local.revision && snd == incOwner
+        // B1-R7 ownerConfirm: keep legacyClaim until the real owner doc arrives.
+        val ownerConfirm = local.legacyClaim && !incoming.legacyClaim && incOwner.isNotEmpty() &&
+            incoming.revision >= local.revision && incOwner == prevOwner
+        var legacyClaim = local.legacyClaim && !migrationAdopt && !bothLegacy && !ownerConfirm
         var name = local.name
         var epoch = maxOf(local.epoch, incoming.epoch)
         var revision = local.revision
