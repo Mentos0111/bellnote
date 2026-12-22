@@ -2740,5 +2740,8 @@ struct Index {
     }
     .width('100%')
     .height('100%')
+    // 根容器自己也要有底色，否则扩出去的只是透明层；只铺背景，不改内容安全区。
+    .backgroundColor(T.windowBg)
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
   }
 }

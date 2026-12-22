@@ -437,6 +437,9 @@ export function applySystemBars(ctx: common.UIAbilityContext): void {
     window.getLastWindow(ctx).then((win: window.Window) => {
       hilog.info(LOG_DOMAIN, LOG_TAG, 'bars got window');
       try {
+        // 全面屏手势导航条区域不吃 navigationBarColor，露的是窗口底色：一并设成页面底色。
+        win.setWindowBackgroundColor(bg);
+        hilog.info(LOG_DOMAIN, LOG_TAG, 'window background set %{public}s', bg);
         win.setWindowSystemBarProperties({
           statusBarColor: bg,
           statusBarContentColor: dark ? '#FFFFFF' : '#000000',
