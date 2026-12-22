@@ -686,6 +686,12 @@ object SyncDocMergeEngine {
         return SyncAccessRules.canEditEvent(role, version.deviceId, creator, creatorLeft)
     }
 
+    private fun forEachMax(a: Collection<SyncVersion>, b: Collection<SyncVersion>, device: String): Long =
+        maxOf(
+            a.filter { it.deviceId == device }.maxOfOrNull { it.seq } ?: 0L,
+            b.filter { it.deviceId == device }.maxOfOrNull { it.seq } ?: 0L
+        )
+
     fun prepare(
         localDoc: SpaceDoc,
         localVersions: Collection<SyncVersion>,
@@ -701,7 +707,23 @@ object SyncDocMergeEngine {
         for (v in localVersions) ids.add(v.todoId)
         for (v in incomingVersions) ids.add(v.todoId)
         // 有版本但没元数据 = 旧数据：自动已勾选、名单全部设备、创建者归域主。
-        val doc = SpaceDocMerge.legacyAutoCheck(merged, ids)
+        var doc = SpaceDocMerge.legacyAutoCheck(merged, ids)
+        // B1-R 旧空间迁移：旧版 App 没有角色门槛，任何老设备在升级前改/删别人的事项都是合法历史。
+        // 首次确定域主时，把已知每个 viaLegacy 老设备的当前最大 seq 记为水位；
+        // 之后新设备（localVersions 为空）收到这些历史版本（含删除墓碑）也按水位接受，不因 creator 归域主而拒。
+        val legacyDevices = doc.devices.filter { it.viaLegacy }.map { it.deviceId }.toSet()
+        if (legacyDevices.isNotEmpty()) {
+            val caps = HashMap(doc.roleSeqCaps)
+            // 只给还没写水位的旧设备固化一次；已有的水位不能因为后来收到更多版本就抬高，
+            // 否则迁移后新写的越权版本也会被算成「历史合法」。
+            for (v in localVersions) if (v.deviceId in legacyDevices && caps[v.deviceId] == null) {
+                caps[v.deviceId] = forEachMax(localVersions, incomingVersions, v.deviceId)
+            }
+            for (v in incomingVersions) if (v.deviceId in legacyDevices && caps[v.deviceId] == null) {
+                caps[v.deviceId] = forEachMax(localVersions, incomingVersions, v.deviceId)
+            }
+            if (caps != doc.roleSeqCaps) doc = doc.copy(roleSeqCaps = caps)
+        }
         // 旧版 App（v1/v2 快照、没有空间文档）在老空间迁移期不按作者过滤：那时没有角色概念。
         val legacyIncoming = incomingDoc == null && (localDoc.legacyClaim || localDoc.ownerDevice.isEmpty())
         var rejected = 0

@@ -576,6 +576,47 @@ class SyncSpaceDocTest {
         assertNotNull(demotedOwn)
         assertEquals(9L, demotedOwn!!.roleSeqCaps[member])
     }
+
+    @Test
+    fun 审查B1R_旧空间迁移给老设备写水位_新设备收旧成员编辑与删除墓碑不复活() {
+        val seedA = SpaceDocMerge.legacySeed(owner, "老手机A", 1000)
+        val seedB = SpaceDocMerge.legacySeed(member, "老手机B", 1000)
+        val aDoc = SpaceDocMerge.merge(seedA, seedB.copy(publisher = member), member, owner, "老手机A", 2000)
+        val bDoc = SpaceDocMerge.merge(seedB, seedA.copy(publisher = owner), owner, member, "老手机B", 2000)
+        assertTrue(bDoc.devices.first { it.deviceId == member }.viaLegacy)
+        val t = id(100)
+        val editV = version(t, member, seq = 5, title = "老成员升级前改的标题")
+        val delV = version(t, member, seq = 6, title = "老成员升级前删除墓碑").copy(
+            content = TodoContent.TOMBSTONE.copy(title = content("老成员升级前删除墓碑").title)
+        )
+        // 域主收到老成员的两条历史版本（升级前合法、无角色门槛）：首次迁移记下老成员水位 6
+        val migrated = SyncDocMergeEngine.prepare(
+            aDoc, emptyList(), listOf(editV, delV), bDoc.copy(publisher = member),
+            member, owner, "老手机A", 5000
+        )
+        assertEquals(6L, migrated.doc.roleSeqCaps[member])
+        assertEquals(2, migrated.incomingVersions.size)
+        // 新设备 D（localVersions 为空、非 legacyClaim）加入后收到域主完整快照：编辑与墓碑都按水位接受，不复活
+        val fresh = id(6)
+        val ownerDoc = migrated.doc.copy(
+            devices = migrated.doc.devices + SpaceDevice(fresh, "新手机", SyncRole.MEMBER),
+            revision = migrated.doc.revision + 1
+        )
+        val r = SyncDocMergeEngine.prepare(
+            ownerDoc, emptyList(), listOf(editV, delV), ownerDoc.copy(publisher = owner),
+            owner, fresh, "新手机", 6000
+        )
+        assertEquals(0, r.rejectedUnauthorized)
+        assertTrue(r.incomingVersions.any { it.key == editV.key })
+        assertTrue(r.incomingVersions.any { it.key == delV.key })
+        // 迁移完成后老成员再新写的越权版本（seq>6、改的不是自己创建的事项）仍拒绝
+        val newBad = version(id(101), member, seq = 7, title = "迁移后越权新写")
+        val r2 = SyncDocMergeEngine.prepare(
+            migrated.doc, emptyList(), listOf(newBad), migrated.doc.copy(publisher = member),
+            member, owner, "老手机A", 7000
+        )
+        assertTrue(r2.incomingVersions.none { it.key == newBad.key })
+    }
 }
 
 /** 复用一个真正旧格式（v1）的空间数据，避免依赖 PairCode.newSpace 的随机输出。 */
