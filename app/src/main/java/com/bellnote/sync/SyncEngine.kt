@@ -344,6 +344,10 @@ class SyncEngine(context: Context) {
         val reportDiff = fresh.plan.diff
         val text = "导入：新增 ${reportDiff.added} / 修改 ${reportDiff.changed} / 删除 ${reportDiff.deleted} / 冲突 ${reportDiff.conflicts}"
         SyncPrefs.setLastResult(app, text)
+        // 同步把数据落进日历/账本后，通知正开着的首页重查列表（以前安卓要切走再回来才看得到新事项）
+        if (reportDiff.added > 0 || reportDiff.changed > 0 || reportDiff.deleted > 0) {
+            TodoEvents.notifyChanged("同步")
+        }
         // 离线导入 / 用户确认后（事务已提交）→ 自动联网一次；在线收回来的包在 syncNow 末尾
         // 统一按“状态是否还要回发”决定，不再从远端落库反过来触发一轮。
         if (requestAutoSync) SyncAutoSync.request(app)
@@ -374,6 +378,7 @@ class SyncEngine(context: Context) {
         }
         val failures = processPendingCalendarLocked() + reconcileCalendarLocked()
         refreshSummaryCacheLocked()
+        if (added > 0 || changed > 0 || deleted > 0) TodoEvents.notifyChanged("同步恢复")
         MaterializeReport(added, changed, deleted, failures)
     }
 
@@ -406,6 +411,7 @@ class SyncEngine(context: Context) {
         reconcileCalendarLocked()
         refreshSummaryCacheLocked()
         SyncPrefs.setLastResult(app, "已选定冲突版本，并生成覆盖所有旧分支的新版本")
+        TodoEvents.notifyChanged("同步选版本")
         SyncAutoSync.request(app)
         true
     }

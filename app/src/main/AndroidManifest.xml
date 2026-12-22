@@ -30,10 +30,14 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.NtfyCalendar">
 
+        <!--
+            点桌面图标必须回到首页：singleTask 会把盖在首页上面的旧编辑页/子页清掉；
+            singleTop 时系统只是把上次停着的任务原样拿回来，会直接看见上次没退出的编辑页。
+        -->
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
             android:theme="@style/Theme.NtfyCalendar.Home">
             <meta-data
                 android:name="android.app.shortcuts"
