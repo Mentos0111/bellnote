@@ -504,12 +504,15 @@ class SyncSpaceDocTest {
         val delV = version(t, admin, seq = 6, title = "管理员删除的墓碑").copy(
             content = TodoContent.TOMBSTONE.copy(title = content("管理员删除的墓碑").title)
         )
-        // 之后域主把 admin 降为成员
-        val demoted = base.copy(
-            devices = base.devices.map { if (it.deviceId == admin) it.copy(role = SyncRole.MEMBER) else it },
+        // 之后域主把 admin 降为成员：降级水位 = 降级时该设备已写到的最大 seq(6)
+        val withEvent = base.copy(
             events = mapOf(t to EventMeta(t, member, EventSyncPolicy.ALL_DEVICES, rev = 3, updatedBy = owner))
         )
-        assertFalse("按当前角色算 admin 已无权改别人事项", SyncDocMergeEngine.authorAllowed(demoted, editV))
+        val demoted = SpaceDocMerge.assignRole(withEvent, owner, admin, SyncRole.MEMBER, maxSeqForDevice = 6)!!
+        assertEquals(6L, demoted.roleSeqCaps[admin])
+        // 水位内 seq5（编辑）与 seq6（删除墓碑）是降级前合法历史：按水位放行
+        assertTrue(SyncDocMergeEngine.authorAllowed(demoted, editV))
+        assertTrue(SyncDocMergeEngine.authorAllowed(demoted, delV))
         // 已在本机历史里的版本必须保留，不能被降级擦掉（否则修改回滚/删除墓碑被擦导致复活）
         val r = SyncDocMergeEngine.prepare(
             demoted, listOf(editV, delV), emptyList(), demoted.copy(publisher = owner),
@@ -518,15 +521,18 @@ class SyncSpaceDocTest {
         assertEquals(0, r.rejectedUnauthorized)
         assertTrue(r.localVersions.any { it.key == editV.key })
         assertTrue(r.localVersions.any { it.key == delV.key })
-        // 别的设备已经收到过的同 key 历史版本（本地版本表里也有）同样放行
-        val r2 = SyncDocMergeEngine.prepare(
-            demoted, listOf(editV), listOf(editV), demoted.copy(publisher = owner),
-            owner, owner, "域主手机", 5000
+        // 新加入/离线后回来的设备 localVersions 为空：也按权威水位接受这些修改与删除墓碑
+        assertEquals(0, r.rejectedUnauthorized)
+        val fresh = SyncDocMergeEngine.prepare(
+            demoted, emptyList(), listOf(editV, delV), demoted.copy(publisher = owner),
+            owner, admin, "新平板", 5000
         )
-        assertEquals(0, r2.rejectedUnauthorized)
-        assertTrue(r2.incomingVersions.any { it.key == editV.key })
-        // 降级之后新写、本地从没见过的越权版本仍要拒
+        assertEquals("新设备也必须接受降级前合法历史", 0, fresh.rejectedUnauthorized)
+        assertTrue("编辑版本要接受", fresh.incomingVersions.any { it.key == editV.key })
+        assertTrue("删除墓碑要接受，不能因被拒而复活的旧版本", fresh.incomingVersions.any { it.key == delV.key })
+        // 降级之后新写、seq 超过水位的越权版本仍要拒（管理者身份已失效）
         val newBad = version(t, admin, seq = 7, title = "降级后离线乱改")
+        assertFalse(SyncDocMergeEngine.authorAllowed(demoted, newBad))
         val r3 = SyncDocMergeEngine.prepare(
             demoted, listOf(editV), listOf(newBad), demoted.copy(publisher = admin),
             admin, owner, "域主手机", 5000

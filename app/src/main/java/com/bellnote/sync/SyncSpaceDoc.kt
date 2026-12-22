@@ -68,7 +68,13 @@ data class SpaceDoc(
      * 域主每次改这些字段 +1；只有可信域主（或本地认可的前任域主）发布、且 revision 不低于本地的文档，
      * 才能改受保护字段。旧包/乱序重放因此不会把角色或空间名回退。
      */
-    val revision: Long = 0
+    val revision: Long = 0,
+    /**
+     * 角色降级水位（B1-R）：某设备被降级时，记录它在降级前已经写到的最大 seq。
+     * 只要版本 seq ≤ 水位，就是降级前任内合法历史（含删除墓碑），所有设备（含新设备）都必须接受；
+     * seq > 水位 才是降级后新写的越权版本，按当前角色拒绝。缺省空 = 从没降级过。
+     */
+    val roleSeqCaps: Map<String, Long> = emptyMap()
 ) {
     fun device(deviceId: String): SpaceDevice? = devices.firstOrNull { it.deviceId == deviceId }
 
@@ -103,6 +109,7 @@ data class SpaceDoc(
             ownerDevice == other.ownerDevice &&
             legacyClaim == other.legacyClaim &&
             leftDevices == other.leftDevices &&
+            roleSeqCaps == other.roleSeqCaps &&
             devices.map(::norm).sortedBy { it.deviceId } == other.devices.map(::norm).sortedBy { it.deviceId }
     }
 
@@ -144,6 +151,7 @@ object SpaceDocCodec {
             ).joinToString("\t")).append('\n')
         }
         for (id in doc.leftDevices.sorted()) sb.append("left=").append(id).append('\n')
+        for ((id, cap) in doc.roleSeqCaps.toSortedMap()) sb.append("cap=").append(id).append('\t').append(cap).append('\n')
         for ((id, m) in doc.events.toSortedMap()) {
             val targets = if (m.policy.targets == null) "A" else "S" + m.policy.targets.sorted().joinToString(",")
             sb.append("ev=").append(listOf(
@@ -168,6 +176,7 @@ object SpaceDocCodec {
         val devices = ArrayList<SpaceDevice>()
         val events = LinkedHashMap<String, EventMeta>()
         val left = LinkedHashSet<String>()
+        val caps = LinkedHashMap<String, Long>()
         try {
             for (i in 1 until lines.size) {
                 val line = lines[i]
@@ -184,6 +193,11 @@ object SpaceDocCodec {
                     "rev" -> revision = (value.toLongOrNull() ?: 0L).coerceAtLeast(0L)
                     "pub" -> publisher = if (SyncIds.isHexId(value)) value else ""
                     "left" -> if (SyncIds.isHexId(value)) left.add(value)
+                    "cap" -> {
+                        val p = value.split('\t')
+                        val cap = p.getOrNull(1)?.toLongOrNull()
+                        if (p.size >= 2 && SyncIds.isHexId(p[0]) && cap != null && cap >= 0) caps[p[0]] = cap
+                    }
                     "dev" -> {
                         val p = value.split('\t')
                         if (p.size >= 5 && SyncIds.isHexId(p[0])) {
@@ -230,7 +244,8 @@ object SpaceDocCodec {
             events = events,
             leftDevices = left,
             publisher = publisher,
-            revision = revision
+            revision = revision,
+            roleSeqCaps = caps
         )
     }
 
@@ -409,6 +424,17 @@ object SpaceDocMerge {
         }
         left.remove(owner)
 
+        // 4.5) 角色降级水位：权威文档整体接管；并列期按设备取较高水位（历史合法版本只增不减）。
+        val caps = LinkedHashMap<String, Long>()
+        if (acceptProtected) {
+            caps.putAll(incoming.roleSeqCaps)
+        } else {
+            caps.putAll(local.roleSeqCaps)
+            for ((id, c) in incoming.roleSeqCaps) caps[id] = maxOf(caps[id] ?: 0L, c)
+            // 老并列迁移时也保留本机已知水位
+            for ((id, c) in local.roleSeqCaps) caps[id] = maxOf(caps[id] ?: 0L, c)
+        }
+
         // 5) 事项设置（不属于受保护字段：按角色各自可改，按 (rev, updatedBy) 取新并确定性收敛）
         val events = LinkedHashMap<String, EventMeta>()
         events.putAll(local.events)
@@ -454,7 +480,8 @@ object SpaceDocMerge {
             events = events,
             leftDevices = left,
             publisher = "",
-            revision = revision
+            revision = revision,
+            roleSeqCaps = caps
         )
         // 域主在合并中吸收了别人的公告（新设备加入、成员改名、退出公告、迁移并列）→ revision+1，
         // 这份更新后的受保护状态才会被其余设备接受；无变化时只保留收到的新 revision。
@@ -528,13 +555,28 @@ object SpaceDocMerge {
     }
 
     /** 域主分配/升降角色（不能直接造第二个域主，转让走 transferOwner）。 */
-    fun assignRole(doc: SpaceDoc, actor: String, deviceId: String, role: SyncRole): SpaceDoc? {
+    fun assignRole(
+        doc: SpaceDoc,
+        actor: String,
+        deviceId: String,
+        role: SyncRole,
+        maxSeqForDevice: Long = 0L
+    ): SpaceDoc? {
         if (actor != doc.ownerDevice) return null
         if (deviceId == doc.ownerDevice || role == SyncRole.OWNER) return null
         val target = doc.device(deviceId) ?: return null
         if (target.role == SyncRole.PENDING && role == SyncRole.PENDING) return null
         if (deviceId in doc.leftDevices) return null
         val devices = doc.devices.map { if (it.deviceId == deviceId) it.copy(role = role) else it }
+        // 权限调低（管理者→成员/待分配，成员→待分配）时记下该设备此前写到的最大 seq：
+        // 水位以内的版本是降级前任内合法历史（所有设备含新设备必须接受），水位以上才按新角色拒绝。
+        val caps = LinkedHashMap(doc.roleSeqCaps)
+        val wasPrivileged = target.role == SyncRole.ADMIN // 仅管理者能改别人事项；成员本来只能改自己的
+        val becomesLess = role == SyncRole.MEMBER || role == SyncRole.PENDING
+        if (wasPrivileged && becomesLess) {
+            caps[deviceId] = maxOf(caps[deviceId] ?: 0L, maxSeqForDevice)
+            return doc.copy(devices = devices, revision = doc.revision + 1L, roleSeqCaps = caps)
+        }
         return doc.copy(devices = devices, revision = doc.revision + 1L)
     }
 
@@ -614,6 +656,10 @@ object SyncDocMergeEngine {
      * - 成员 / 待分配 / 已不在名单里的设备改别人的事项 → 拒绝（被降级设备离线期间的越权修改在这里被拒）。
      */
     fun authorAllowed(doc: SpaceDoc, version: SyncVersion): Boolean {
+        // B1-R：降级前任内写下的合法历史（含删除墓碑）一律按水位放行，新设备/滞后设备也一致收敛；
+        // 只有 seq 超过水位的、降级后新写的越权版本才按当前角色拒绝。
+        val cap = doc.roleSeqCaps[version.deviceId]
+        if (cap != null && version.seq <= cap) return true
         val role = doc.roleOf(version.deviceId)
         if (role == SyncRole.PENDING) return false
         val meta = doc.events[version.todoId]

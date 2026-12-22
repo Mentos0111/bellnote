@@ -511,7 +511,8 @@ class SyncEngine(context: Context) {
         SyncPrefs.space(app) ?: throw SyncFormatException("not-enabled")
         ensureMigratedLocked()
         val doc = SyncPrefs.spaceDoc(app) ?: return@withLock false
-        val next = SpaceDocMerge.assignRole(doc, SyncPrefs.deviceId(app), deviceId, role)
+        val maxSeq = repo.loadVersions().filter { it.deviceId == deviceId }.maxOfOrNull { it.seq } ?: 0L
+        val next = SpaceDocMerge.assignRole(doc, SyncPrefs.deviceId(app), deviceId, role, maxSeqForDevice = maxSeq)
             ?: throw SyncFormatException(if (role == SyncRole.OWNER) "use-transfer" else "not-owner")
         SyncPrefs.saveSpaceDoc(app, next)
         SyncPrefs.setLastResult(app, "已更新设备角色")
