@@ -28,9 +28,14 @@ import {
   ImportPlan, SyncLedger, TodoOutcome, planImport, sha256Hex
 } from './SyncMath';
 import {
-  decodeSnapshot, encodeSnapshot, encodePairCode, decodePairCode, newSpace, SyncSpace, SCOPE_BELLNOTE,
-  SCOPE_ALL_CALENDAR
+  decodeSnapshot, decodeSnapshotWithDoc, encodeSnapshot, encodePairCode, decodePairCode, newSpace, rotateSpace,
+  SyncSpace, SCOPE_BELLNOTE, SCOPE_ALL_CALENDAR
 } from './SyncCodec';
+import {
+  SpaceDoc, SpaceDevice, EventMeta, EventSyncPolicy, SpaceDocCodec, SpaceDocMerge, SyncAccessRules,
+  SyncVisibility, SyncDocMergeEngine, SyncSpaceName, SyncDeviceName, ROLE_OWNER, ROLE_ADMIN, ROLE_PENDING,
+  roleLabel, allDevicesPolicy
+} from './SpaceDoc';
 import { decryptPackage, encryptPackage } from './SyncCrypto';
 import {
   NtfySyncWire, RemoteSyncTracker, SyncEnvelopeGrouper, TrackerState, WireException, advanceCursor, describeNetError,
@@ -218,6 +223,15 @@ export class SyncStatus {
   lastNetSummary: string = '';
   lastNetErrorAt: number = 0;
   scope: string = SCOPE_BELLNOTE;
+  spaceName: string = '';
+  role: string = ROLE_PENDING;
+  ownerDevice: string = '';
+  myDeviceId: string = '';
+  myDeviceName: string = '';
+  devices: SpaceDevice[] = [];
+  leftDevices: string[] = [];
+  epoch: number = 0;
+  legacyClaim: boolean = false;
 }
 
 export class NetSyncResult {
@@ -241,6 +255,44 @@ export class ExportResult {
 export class ImportInspection {
   bytes: Uint8Array = new Uint8Array(0);
   plan: ImportPlan = new ImportPlan();
+  /** 合并后要落盘的空间文档（v1/v2 旧包也 merge 出本机文档）。 */
+  doc: SpaceDoc | null = null;
+  /** 合并后本机不再可见、需要清掉本机副本的 todoId（非创建者）。 */
+  hiddenTodoIds: string[] = [];
+}
+
+/** 编辑页读某条待办的同步设置。 */
+export class EventPolicyInfo {
+  syncEnabled: boolean = false;
+  role: string = ROLE_PENDING;
+  todoId: string = '';
+  enabled: boolean = false;
+  /** null = 全部设备；非 null = 指定设备 id 列表（启用时才有效）。 */
+  targets: string[] | null = null;
+  canEdit: boolean = false;
+  creatorIsMe: boolean = true;
+  existsInSpace: boolean = false;
+}
+
+/** 空间页读设备/角色/空间名。 */
+export class SpaceInfo {
+  enabled: boolean = false;
+  name: string = '';
+  role: string = ROLE_PENDING;
+  myDeviceId: string = '';
+  myDeviceName: string = '';
+  ownerDevice: string = '';
+  epoch: number = 0;
+  devices: SpaceDevice[] = [];
+  leftDevices: string[] = [];
+  pairCode: string = '';
+}
+
+class OutgoingBundle {
+  versions: SyncVersion[] = [];
+  doc: SpaceDoc | null = null;
+  bytes: Uint8Array = new Uint8Array(0);
+  digest: string = '';
 }
 
 export class ApplyReport {
@@ -423,7 +475,162 @@ export class SyncEngine {
     s.topic = topic;
     s.keyBase64 = key;
     s.scope = await this.getStr(p, 'scope', SCOPE_BELLNOTE);
+    const sn = await this.getStr(p, 'space_name', '');
+    s.spaceName = sn.length > 0 ? sn : null;
+    s.ownerDevice = await this.getStr(p, 'owner_device', '');
+    s.epoch = Math.floor(await this.getNum(p, 'epoch', 0));
     return s;
+  }
+
+  /** 读空间文档（BNDOC1 文本存 Preferences 的 space_doc）。缺失返回 null；坏了 fail-closed。 */
+  private async loadDoc(p: preferences.Preferences): Promise<SpaceDoc | null> {
+    const raw = await this.getStr(p, 'space_doc', '');
+    if (raw.length === 0) {
+      return null;
+    }
+    const doc = SpaceDocCodec.decode(raw);
+    if (doc === null) {
+      throw new SyncLocalException('space-doc-read-failed');
+    }
+    return doc;
+  }
+
+  private async saveDoc(p: preferences.Preferences, doc: SpaceDoc): Promise<void> {
+    await p.put('space_doc', SpaceDocCodec.encode(doc));
+  }
+
+  /**
+   * 老空间迁移（幂等）：没有空间文档时，用老版本表造 legacySeed（老已同步事项自动已勾选、名单全部设备、
+   * 创建者归域主、空间名「我的空间」），并把空间名/域主/epoch 写进旧空间字段让配对码带上 v3 元数据。
+   */
+  private async ensureMigratedLocked(p: preferences.Preferences): Promise<SpaceDoc | null> {
+    const space = await this.loadSpace(p);
+    if (space === null) {
+      return null;
+    }
+    let doc = await this.loadDoc(p);
+    if (doc !== null) {
+      return doc;
+    }
+    const deviceId = await this.getStr(p, 'device_id', '');
+    if (!isHexId(deviceId)) {
+      return null;
+    }
+    const nameRaw = await this.getStr(p, 'device_name', '');
+    const name = nameRaw.trim().length > 0 ? nameRaw : '我的设备';
+    const now = Date.now();
+    doc = SpaceDocMerge.legacySeed(deviceId, name, now);
+    const ids: string[] = [];
+    try {
+      const vs = await this.loadVersions(p);
+      for (let i = 0; i < vs.length; i++) {
+        ids.push(vs[i].todoId);
+      }
+    } catch (e) {
+      // 老版本表坏了：迁移仍先落名/域主，后续同步入口会按旧逻辑 fail-closed。
+    }
+    doc = SpaceDocMerge.legacyAutoCheck(doc, ids);
+    if (doc.name.trim().length === 0) {
+      doc.name = SyncSpaceName.DEFAULT_OLD_SPACE;
+    }
+    await this.saveDoc(p, doc);
+    await p.put('space_name', doc.name);
+    await p.put('owner_device', doc.ownerDevice);
+    await p.put('epoch', doc.epoch);
+    await p.flush();
+    return doc;
+  }
+
+  /** 供编辑页/同步页在打开前确保旧数据已迁移（幂等）。 */
+  async ensureMigrated(): Promise<void> {
+    const release = await SYNC_GATE.acquire();
+    try {
+      const p = await this.prefs();
+      await this.ensureMigratedLocked(p);
+    } finally {
+      release();
+    }
+  }
+
+  /** 公开：当前空间文档（只读副本，UI 用）。 */
+  async spaceInfo(): Promise<SpaceInfo> {
+    const release = await SYNC_GATE.acquire();
+    try {
+      return await this.spaceInfoLocked();
+    } finally {
+      release();
+    }
+  }
+
+  private async spaceInfoLocked(): Promise<SpaceInfo> {
+    const info = new SpaceInfo();
+    const p = await this.prefs();
+    const space = await this.loadSpace(p);
+    if (space === null) {
+      return info;
+    }
+    const doc = await this.ensureMigratedLocked(p);
+    const deviceId = await this.getStr(p, 'device_id', '');
+    info.enabled = true;
+    info.myDeviceId = deviceId;
+    info.role = doc === null ? ROLE_PENDING : doc.roleOf(deviceId);
+    const my = doc === null ? null : doc.device(deviceId);
+    info.myDeviceName = my !== null ? my.name : await this.getStr(p, 'device_name', '');
+    info.name = doc !== null && doc.name.length > 0 ? doc.name :
+      (space.spaceName !== null ? space.spaceName : '');
+    info.ownerDevice = doc !== null ? doc.ownerDevice : space.ownerDevice;
+    info.epoch = doc !== null ? doc.epoch : space.epoch;
+    if (doc !== null) {
+      for (let i = 0; i < doc.devices.length; i++) {
+        info.devices.push(doc.devices[i].clone());
+      }
+      doc.leftDevices.forEach((id: string) => {
+        info.leftDevices.push(id);
+      });
+    }
+    if (doc !== null && SyncAccessRules.canInvite(info.role)) {
+      info.pairCode = await this.encodeFullPairCode(space, doc);
+    }
+    return info;
+  }
+
+  private async encodeFullPairCode(space: SyncSpace, doc: SpaceDoc | null): Promise<string> {
+    try {
+      const full = new SyncSpace();
+      full.server = space.server;
+      full.spaceId = space.spaceId;
+      full.topic = space.topic;
+      full.keyBase64 = space.keyBase64;
+      full.scope = space.scope;
+      if (doc !== null) {
+        full.spaceName = doc.name.length > 0 ? doc.name : SyncSpaceName.DEFAULT_OLD_SPACE;
+        full.ownerDevice = doc.ownerDevice;
+        full.epoch = doc.epoch;
+      } else {
+        full.spaceName = space.spaceName;
+        full.ownerDevice = space.ownerDevice;
+        full.epoch = space.epoch;
+      }
+      return encodePairCode(full);
+    } catch (e) {
+      return '';
+    }
+  }
+
+  /** 组装要发出去的快照：只含 outgoing 可见版本 + 带本机名字/发布者标记的空间文档。 */
+  private buildOutgoing(doc: SpaceDoc | null, versions: SyncVersion[], deviceId: string,
+    deviceName: string, now: number): OutgoingBundle {
+    const b = new OutgoingBundle();
+    b.versions = SyncVisibility.filterOutgoingVersions(doc, versions, deviceId);
+    let pub: SpaceDoc | null = null;
+    if (doc !== null) {
+      pub = doc.touchLocal(deviceId, deviceName, now);
+      pub.publisher = deviceId;
+    }
+    b.doc = pub;
+    b.bytes = encodeSnapshot(b.versions, pub);
+    b.digest = sha256Hex(b.bytes);
+    return b;
   }
 
   private async setLastResult(p: preferences.Preferences, text: string, at: number): Promise<void> {
@@ -435,7 +642,10 @@ export class SyncEngine {
     const p = await this.prefs();
     const st = new SyncStatus();
     const space = await this.loadSpace(p);
-    const versions = await this.loadVersions(p);
+    const doc = await this.ensureMigratedLocked(p);
+    const deviceId = await this.getStr(p, 'device_id', '');
+    const allVersions = await this.loadVersions(p);
+    const versions = SyncVisibility.filterLocalVersions(doc, allVersions, deviceId);
     const ledger = new SyncLedger(versions);
     st.enabled = space !== null;
     st.spaceId = space === null ? '' : space.spaceId;
@@ -450,6 +660,23 @@ export class SyncEngine {
     st.lastNetSummary = await this.getStr(p, 'net_last_summary', '');
     st.lastNetErrorAt = await this.getNum(p, 'net_last_error_at', 0);
     st.scope = await this.getStr(p, 'scope', SCOPE_BELLNOTE);
+    st.myDeviceId = deviceId;
+    st.role = doc === null ? ROLE_PENDING : doc.roleOf(deviceId);
+    st.ownerDevice = doc !== null ? doc.ownerDevice : (space !== null ? space.ownerDevice : '');
+    const my = doc === null ? null : doc.device(deviceId);
+    const savedName = await this.getStr(p, 'device_name', '');
+    st.myDeviceName = my !== null ? my.name : savedName;
+    st.spaceName = doc !== null ? doc.name : (space !== null && space.spaceName !== null ? space.spaceName : '');
+    st.epoch = doc !== null ? doc.epoch : (space === null ? 0 : space.epoch);
+    st.legacyClaim = doc !== null ? doc.legacyClaim : false;
+    if (doc !== null) {
+      for (let i = 0; i < doc.devices.length; i++) {
+        st.devices.push(doc.devices[i].clone());
+      }
+      doc.leftDevices.forEach((id: string) => {
+        st.leftDevices.push(id);
+      });
+    }
     await p.put('cached_conflicts', st.conflictCount);
     await p.flush();
     return st;
@@ -461,11 +688,15 @@ export class SyncEngine {
     if (space === null) {
       return '';
     }
-    try {
-      return encodePairCode(space);
-    } catch (e) {
-      return '';
+    const doc = await this.ensureMigratedLocked(p);
+    if (doc !== null) {
+      const deviceId = await this.getStr(p, 'device_id', '');
+      // 待分配不能生成配对码；已分配到角色的任何设备都可以邀请。
+      if (!SyncAccessRules.canInvite(doc.roleOf(deviceId))) {
+        return '';
+      }
     }
+    return await this.encodeFullPairCode(space, doc);
   }
 
   /** 自动同步 runner 用：同步是否已开启（读偏好，不做别的）。 */
@@ -541,16 +772,16 @@ export class SyncEngine {
     return skipped;
   }
 
-  async createSpace(serverInput: string, scope: string): Promise<void> {
+  async createSpace(serverInput: string, scope: string, spaceName: string = ''): Promise<void> {
     const release = await SYNC_GATE.acquire();
     try {
-      await this.createSpaceLocked(serverInput, scope);
+      await this.createSpaceLocked(serverInput, scope, spaceName);
     } finally {
       release();
     }
   }
 
-  private async createSpaceLocked(serverInput: string, scope: string): Promise<void> {
+  private async createSpaceLocked(serverInput: string, scope: string, spaceName: string): Promise<void> {
     const p = await this.prefs();
     if (await this.getBool(p, 'enabled', false)) {
       throw new SyncFormatException('already-enabled');
@@ -559,11 +790,16 @@ export class SyncEngine {
     if (scope === SCOPE_ALL_CALENDAR) {
       throw new SyncFormatException('calendar-unsupported');
     }
+    const validName = SyncSpaceName.valid(spaceName);
+    if (validName === null) {
+      throw new SyncFormatException('bad-space-name');
+    }
     const check = checkEndpoint(serverInput);
     if (!check.ok) {
       throw new SyncFormatException('bad-server');
     }
-    const space = newSpace(check.normalized, SCOPE_BELLNOTE);
+    const deviceId = newSyncId();
+    const space = newSpace(check.normalized, SCOPE_BELLNOTE, validName, deviceId, 0);
     await p.clear();
     await this.resetStaging(p);
     await p.put('enabled', true);
@@ -572,21 +808,25 @@ export class SyncEngine {
     await p.put('topic', space.topic);
     await p.put('key_b64', space.keyBase64);
     await p.put('scope', space.scope);
-    const deviceId = newSyncId();
     await p.put('device_id', deviceId);
-    await p.flush();
-    try {
-      await this.bootstrapVersions(p, deviceId);
-    } catch (e) {
-      // 读账本失败：把刚写进去的配置清掉，保持「未开启」，不留下半配置
-      await p.clear();
-      await p.flush();
-      if (e instanceof SyncFormatException) {
-        throw e as SyncFormatException;
-      }
-      throw new SyncLocalException('ledger-read-failed');
-    }
-    await this.setLastResult(p, '已新建同步空间', Date.now());
+    await p.put('device_name', '我的设备');
+    await p.put('space_name', validName);
+    await p.put('owner_device', deviceId);
+    await p.put('epoch', 0);
+    const doc = new SpaceDoc();
+    doc.name = validName;
+    doc.ownerDevice = deviceId;
+    doc.epoch = 0;
+    doc.legacyClaim = false;
+    const me = new SpaceDevice();
+    me.deviceId = deviceId;
+    me.name = '我的设备';
+    me.role = ROLE_OWNER;
+    me.viaLegacy = false;
+    doc.devices.push(me);
+    await this.saveDoc(p, doc);
+    // 新空间：每条事项默认不勾 → 不生成任何同步版本（已有待办保持仅本机）。
+    await this.setLastResult(p, '已新建同步空间「' + validName + '」', Date.now());
     await p.flush();
   }
 
@@ -619,18 +859,26 @@ export class SyncEngine {
     await p.put('key_b64', space.keyBase64);
     await p.put('scope', space.scope);
     await p.put('device_id', deviceId);
-    await p.flush();
-    try {
-      await this.bootstrapVersions(p, deviceId);
-    } catch (e) {
-      await p.clear();
-      await p.flush();
-      if (e instanceof SyncFormatException) {
-        throw e as SyncFormatException;
-      }
-      throw new SyncLocalException('ledger-read-failed');
-    }
-    await this.setLastResult(p, '已加入同步空间', Date.now());
+    await p.put('device_name', '我的设备');
+    const legacyCode = !space.hasV3Meta();
+    const displayName = space.spaceName !== null ? space.spaceName : SyncSpaceName.UNNAMED_LEGACY_JOIN;
+    await p.put('space_name', displayName);
+    await p.put('owner_device', space.ownerDevice);
+    await p.put('epoch', space.epoch);
+    const doc = new SpaceDoc();
+    doc.name = displayName;
+    doc.ownerDevice = space.ownerDevice;
+    doc.epoch = space.epoch;
+    doc.legacyClaim = legacyCode;
+    const me = new SpaceDevice();
+    me.deviceId = deviceId;
+    me.name = '我的设备';
+    me.role = ROLE_PENDING;
+    me.viaLegacy = legacyCode;
+    doc.devices.push(me);
+    await this.saveDoc(p, doc);
+    // 加入时本机已有事项默认不勾（从零开始勾）；旧快照导入时再按老数据迁移。
+    await this.setLastResult(p, '已加入同步空间「' + displayName + '」（待分配）', Date.now());
     await p.flush();
   }
 
@@ -649,6 +897,485 @@ export class SyncEngine {
     const p = await this.prefs();
     await p.clear();
     await p.flush();
+  }
+
+  // ---------------- 空间名 / 设备 / 角色 / 换锁（对齐 Android SyncEngine 3.22.1） ----------------
+
+  /** 域主改空间名（1～20 字）。 */
+  async renameSpace(rawName: string): Promise<boolean> {
+    const release = await SYNC_GATE.acquire();
+    try {
+      const p = await this.prefs();
+      if (await this.loadSpace(p) === null) {
+        throw new SyncFormatException('not-enabled');
+      }
+      const doc = await this.ensureMigratedLocked(p);
+      if (doc === null) {
+        return false;
+      }
+      if (SyncSpaceName.valid(rawName) === null) {
+        throw new SyncFormatException('bad-space-name');
+      }
+      const deviceId = await this.getStr(p, 'device_id', '');
+      const next = SpaceDocMerge.rename(doc, deviceId, rawName);
+      if (next === null) {
+        throw new SyncFormatException('not-owner');
+      }
+      await this.saveDoc(p, next);
+      await p.put('space_name', next.name);
+      await this.setLastResult(p, '已改空间名为「' + next.name + '」', Date.now());
+      await p.flush();
+      return true;
+    } finally {
+      release();
+    }
+  }
+
+  /** 本机改名（同步到别的设备）。 */
+  async renameDevice(rawName: string): Promise<boolean> {
+    const release = await SYNC_GATE.acquire();
+    try {
+      const p = await this.prefs();
+      if (await this.loadSpace(p) === null) {
+        throw new SyncFormatException('not-enabled');
+      }
+      const doc = await this.ensureMigratedLocked(p);
+      if (doc === null) {
+        return false;
+      }
+      const valid = SyncDeviceName.valid(rawName);
+      if (valid === null) {
+        throw new SyncFormatException('bad-device-name');
+      }
+      const deviceId = await this.getStr(p, 'device_id', '');
+      const next = SpaceDocMerge.renameDevice(doc, deviceId, valid);
+      if (next === null) {
+        throw new SyncFormatException('bad-device-name');
+      }
+      await this.saveDoc(p, next);
+      await p.put('device_name', valid);
+      await p.flush();
+      return true;
+    } finally {
+      release();
+    }
+  }
+
+  /** 域主分配 / 升降角色（不能直接造第二个域主；转让走 transferOwner）。 */
+  async assignRole(deviceId: string, role: string): Promise<boolean> {
+    const release = await SYNC_GATE.acquire();
+    try {
+      const p = await this.prefs();
+      if (await this.loadSpace(p) === null) {
+        throw new SyncFormatException('not-enabled');
+      }
+      const doc = await this.ensureMigratedLocked(p);
+      if (doc === null) {
+        return false;
+      }
+      const actor = await this.getStr(p, 'device_id', '');
+      const next = SpaceDocMerge.assignRole(doc, actor, deviceId, role);
+      if (next === null) {
+        throw new SyncFormatException(role === ROLE_OWNER ? 'use-transfer' : 'not-owner');
+      }
+      await this.saveDoc(p, next);
+      await p.flush();
+      return true;
+    } finally {
+      release();
+    }
+  }
+
+  /** 域主转让：新域主必须是已分配角色的设备；原域主变管理者。 */
+  async transferOwner(newOwnerDevice: string): Promise<boolean> {
+    const release = await SYNC_GATE.acquire();
+    try {
+      const p = await this.prefs();
+      if (await this.loadSpace(p) === null) {
+        throw new SyncFormatException('not-enabled');
+      }
+      const doc = await this.ensureMigratedLocked(p);
+      if (doc === null) {
+        return false;
+      }
+      const actor = await this.getStr(p, 'device_id', '');
+      const next = SpaceDocMerge.transferOwner(doc, actor, newOwnerDevice);
+      if (next === null) {
+        throw new SyncFormatException('transfer-failed');
+      }
+      await this.saveDoc(p, next);
+      await p.put('space_name', next.name);
+      await p.put('owner_device', next.ownerDevice);
+      await p.put('epoch', next.epoch);
+      await this.setLastResult(p, '已转让域主；原域主现在是管理者', Date.now());
+      await p.flush();
+      return true;
+    } finally {
+      release();
+    }
+  }
+
+  /** 换锁公用：留下旧空间字段，改空间名/域主，然后重新生成钥匙+主题，epoch 用新文档的值。 */
+  private async applyRotationLocked(p: preferences.Preferences, oldSpace: SyncSpace,
+    nextDoc: SpaceDoc): Promise<SyncSpace> {
+    const withMeta = new SyncSpace();
+    withMeta.server = oldSpace.server;
+    withMeta.spaceId = oldSpace.spaceId;
+    withMeta.topic = oldSpace.topic;
+    withMeta.keyBase64 = oldSpace.keyBase64;
+    withMeta.scope = oldSpace.scope;
+    withMeta.spaceName = nextDoc.name;
+    withMeta.ownerDevice = nextDoc.ownerDevice;
+    withMeta.epoch = Math.max(0, nextDoc.epoch - 1);
+    const rotated = rotateSpace(withMeta);
+    rotated.epoch = nextDoc.epoch;
+    rotated.spaceName = nextDoc.name;
+    rotated.ownerDevice = nextDoc.ownerDevice;
+    await p.put('server', rotated.server);
+    await p.put('space_id', rotated.spaceId);
+    await p.put('topic', rotated.topic);
+    await p.put('key_b64', rotated.keyBase64);
+    await p.put('scope', rotated.scope);
+    await p.put('space_name', rotated.spaceName === null ? '' : rotated.spaceName);
+    await p.put('owner_device', rotated.ownerDevice);
+    await p.put('epoch', rotated.epoch);
+    // 换锁后其余设备要用新配对码重新加入：清空旧的已见快照/摘要/游标，避免旧主题的游标挡住新内容。
+    await p.put('published_digest', '');
+    await p.put('seen_snapshots', '');
+    await p.put('last_fetch_seconds', 0);
+    await p.put('backfill_pending', true);
+    await p.put('last_published_at', 0);
+    const savedDoc = new SpaceDoc();
+    savedDoc.name = nextDoc.name;
+    savedDoc.ownerDevice = nextDoc.ownerDevice;
+    savedDoc.epoch = nextDoc.epoch;
+    savedDoc.legacyClaim = nextDoc.legacyClaim;
+    savedDoc.devices = nextDoc.devices;
+    savedDoc.events = nextDoc.events;
+    savedDoc.leftDevices = nextDoc.leftDevices;
+    savedDoc.publisher = '';
+    await this.saveDoc(p, savedDoc);
+    return rotated;
+  }
+
+  /**
+   * 域主移出设备：真吊销 —— 立刻换新钥匙 + 新中转主题 + 新配对码（epoch+1）；设备名单移除它，
+   * 它创建的事项标为创建者已离场；双方本机数据都不删。
+   */
+  async removeDevice(targetDeviceId: string): Promise<boolean> {
+    const release = await SYNC_GATE.acquire();
+    try {
+      const p = await this.prefs();
+      const space = await this.loadSpace(p);
+      if (space === null) {
+        throw new SyncFormatException('not-enabled');
+      }
+      const doc = await this.ensureMigratedLocked(p);
+      if (doc === null) {
+        return false;
+      }
+      const actor = await this.getStr(p, 'device_id', '');
+      if (actor !== doc.ownerDevice) {
+        throw new SyncFormatException('not-owner');
+      }
+      if (targetDeviceId === actor) {
+        throw new SyncFormatException('must-transfer');
+      }
+      const remove = new Set<string>();
+      remove.add(targetDeviceId);
+      const next = SpaceDocMerge.rotate(doc, actor, remove);
+      if (next === null) {
+        throw new SyncFormatException('bad-device');
+      }
+      await this.applyRotationLocked(p, space, next);
+      await this.setLastResult(p, '已移出设备并换锁：旧配对码已作废，请把新配对码当面给其余设备重新加入', Date.now());
+      await p.flush();
+      return true;
+    } finally {
+      release();
+    }
+  }
+
+  /** 有设备主动退出后，域主确认换锁（移除已退出的设备，重新生成钥匙/主题/配对码）。 */
+  async rotateForLeftDevices(): Promise<number> {
+    const release = await SYNC_GATE.acquire();
+    try {
+      const p = await this.prefs();
+      const space = await this.loadSpace(p);
+      if (space === null) {
+        throw new SyncFormatException('not-enabled');
+      }
+      const doc = await this.ensureMigratedLocked(p);
+      if (doc === null) {
+        return 0;
+      }
+      const actor = await this.getStr(p, 'device_id', '');
+      if (actor !== doc.ownerDevice) {
+        throw new SyncFormatException('not-owner');
+      }
+      if (doc.leftDevices.size === 0) {
+        return 0;
+      }
+      const count = doc.leftDevices.size;
+      const next = SpaceDocMerge.rotateAll(doc, actor, doc.leftDevices);
+      if (next === null) {
+        throw new SyncFormatException('not-owner');
+      }
+      await this.applyRotationLocked(p, space, next);
+      await this.setLastResult(p, '已换锁：旧配对码作废，其余设备请用新配对码重新加入', Date.now());
+      await p.flush();
+      return count;
+    } finally {
+      release();
+    }
+  }
+
+  /**
+   * 用域主的新配对码重新加入（保留本机数据）：同一空间、更新的换锁代数才允许；只换钥匙/主题/
+   * 空间名/域主/代数 + 重置联网游标，本机待办、版本、勾选设置全部保留。
+   */
+  async rejoinSpace(rawCode: string): Promise<void> {
+    const release = await SYNC_GATE.acquire();
+    try {
+      const p = await this.prefs();
+      const cur = await this.loadSpace(p);
+      if (cur === null) {
+        throw new SyncFormatException('not-enabled');
+      }
+      const doc = await this.ensureMigratedLocked(p);
+      if (doc === null) {
+        throw new SyncFormatException('not-enabled');
+      }
+      const decoded = decodePairCode(rawCode);
+      if (decoded.spaceId !== cur.spaceId) {
+        throw new SyncFormatException('not-same-space');
+      }
+      if (decoded.epoch <= doc.epoch) {
+        throw new SyncFormatException('code-not-newer');
+      }
+      const deviceId = await this.getStr(p, 'device_id', '');
+      const name = (decoded.spaceName !== null && SyncSpaceName.valid(decoded.spaceName) !== null) ?
+        decoded.spaceName : doc.name;
+      const owner = decoded.ownerDevice.length > 0 ? decoded.ownerDevice : doc.ownerDevice;
+      const devices: SpaceDevice[] = [];
+      for (let i = 0; i < doc.devices.length; i++) {
+        const d = doc.devices[i].clone();
+        if (d.deviceId === deviceId) {
+          d.role = deviceId === owner ? ROLE_OWNER : ROLE_PENDING;
+        }
+        devices.push(d);
+      }
+      await p.put('server', decoded.server);
+      await p.put('space_id', decoded.spaceId);
+      await p.put('topic', decoded.topic);
+      await p.put('key_b64', decoded.keyBase64);
+      await p.put('scope', decoded.scope);
+      await p.put('space_name', name);
+      await p.put('owner_device', owner);
+      await p.put('epoch', decoded.epoch);
+      doc.name = name;
+      doc.ownerDevice = owner;
+      doc.epoch = decoded.epoch;
+      doc.legacyClaim = false;
+      doc.devices = devices;
+      doc.publisher = '';
+      await this.saveDoc(p, doc);
+      // 新主题：旧游标/摘要不该挡住新内容。
+      await p.put('published_digest', '');
+      await p.put('seen_snapshots', '');
+      await p.put('last_fetch_seconds', 0);
+      await p.put('backfill_pending', true);
+      await this.setLastResult(p, '已用新配对码重新加入「' + name + '」（本机数据保留，待域主确认角色）', Date.now());
+      await p.flush();
+    } finally {
+      release();
+    }
+  }
+
+  /**
+   * 主动退出：先保存一条「我已退出」公告（下一次同步发给域主，域主看到后提示换锁），
+   * 然后立刻在本机停用并保留全部本机数据。域主必须先转让域主（不能主动退出）。
+   * 返回退出公告是否成功发出（没网时为 false，请让域主手动换锁）。
+   */
+  async exitSpace(): Promise<boolean> {
+    let prepared = false;
+    const release = await SYNC_GATE.acquire();
+    try {
+      const p = await this.prefs();
+      if (await this.loadSpace(p) === null) {
+        throw new SyncFormatException('not-enabled');
+      }
+      const doc = await this.ensureMigratedLocked(p);
+      if (doc === null) {
+        return false;
+      }
+      const actor = await this.getStr(p, 'device_id', '');
+      if (doc.roleOf(actor) === ROLE_OWNER) {
+        throw new SyncFormatException('owner-must-transfer');
+      }
+      doc.leftDevices.add(actor);
+      doc.publisher = '';
+      await this.saveDoc(p, doc);
+      await p.flush();
+      prepared = true;
+    } finally {
+      release();
+    }
+    let notified = false;
+    if (prepared) {
+      try {
+        const r = await this.syncNow();
+        notified = r.ok;
+      } catch (e) {
+        notified = false;
+      }
+    }
+    await this.disable();
+    return notified;
+  }
+
+  // ---------------- 每条事项的勾选 / 发给谁（编辑页） ----------------
+
+  private async ledgerIdForEventLocked(eventId: string): Promise<number> {
+    const ledger = await loadLedger(this.ctx);
+    if (ledger === null) {
+      throw new SyncLocalException('ledger-read-failed');
+    }
+    for (let i = 0; i < ledger.length; i++) {
+      if (ledger[i].eventId === eventId) {
+        return ledger[i].id;
+      }
+    }
+    return -1;
+  }
+
+  /** 编辑页打开时读这条待办的同步设置（没有空间/待分配 → syncEnabled 或 canEdit 为 false）。 */
+  async policyForEvent(eventId: string): Promise<EventPolicyInfo> {
+    const release = await SYNC_GATE.acquire();
+    try {
+      const info = new EventPolicyInfo();
+      const p = await this.prefs();
+      const space = await this.loadSpace(p);
+      if (space === null) {
+        return info;
+      }
+      info.syncEnabled = true;
+      const doc = await this.ensureMigratedLocked(p);
+      const deviceId = await this.getStr(p, 'device_id', '');
+      info.role = doc === null ? ROLE_PENDING : doc.roleOf(deviceId);
+      if (doc === null) {
+        return info;
+      }
+      const ledgerId = await this.ledgerIdForEventLocked(eventId);
+      if (ledgerId < 0) {
+        return info;
+      }
+      const links = await this.loadLinks(p);
+      let todoId = '';
+      for (let i = 0; i < links.length; i++) {
+        if (links[i].ledgerId === ledgerId) {
+          todoId = links[i].todoId;
+          break;
+        }
+      }
+      if (todoId.length === 0) {
+        info.canEdit = info.role !== ROLE_PENDING;
+        return info;
+      }
+      info.todoId = todoId;
+      info.existsInSpace = true;
+      const meta = doc.metaOf(todoId);
+      info.canEdit = SyncVisibility.canEditEvent(doc, todoId, deviceId);
+      if (meta === null) {
+        info.creatorIsMe = true;
+        return info;
+      }
+      info.enabled = meta.policy.enabled;
+      if (meta.policy.targets !== null) {
+        info.targets = Array.from(meta.policy.targets);
+      }
+      const creator = meta.creatorDevice.length > 0 ? meta.creatorDevice : doc.ownerDevice;
+      info.creatorIsMe = creator === deviceId;
+      return info;
+    } finally {
+      release();
+    }
+  }
+
+  /**
+   * 保存一条待办的同步策略（勾选 / 取消勾选 / 发给谁）。
+   * 权限：域主/管理者可改任何；成员只能改自己创建的；待分配不能改。
+   * 勾上但还没有同步版本时，下一次 captureLocal 会用本机当前内容补第一条版本。
+   */
+  async setPolicyForEvent(eventId: string, enabled: boolean, targets: string[] | null): Promise<void> {
+    const release = await SYNC_GATE.acquire();
+    try {
+      const p = await this.prefs();
+      if (await this.loadSpace(p) === null) {
+        throw new SyncFormatException('not-enabled');
+      }
+      const doc = await this.ensureMigratedLocked(p);
+      if (doc === null) {
+        throw new SyncFormatException('not-enabled');
+      }
+      const deviceId = await this.getStr(p, 'device_id', '');
+      const role = doc.roleOf(deviceId);
+      if (role === ROLE_PENDING) {
+        throw new SyncFormatException('pending-role');
+      }
+      const ledgerId = await this.ledgerIdForEventLocked(eventId);
+      if (ledgerId < 0) {
+        throw new SyncFormatException('ledger-read-failed');
+      }
+      const links = await this.loadLinks(p);
+      let todoId = '';
+      for (let i = 0; i < links.length; i++) {
+        if (links[i].ledgerId === ledgerId) {
+          todoId = links[i].todoId;
+          break;
+        }
+      }
+      if (todoId.length === 0) {
+        todoId = newSyncId();
+        const link = new SyncLink();
+        link.todoId = todoId;
+        link.ledgerId = ledgerId;
+        links.push(link);
+        await this.saveLinks(p, links);
+      }
+      const meta = doc.metaOf(todoId);
+      const creator = (meta !== null && meta.creatorDevice.length > 0) ? meta.creatorDevice : deviceId;
+      if (meta !== null && !SyncVisibility.canEditEvent(doc, todoId, deviceId)) {
+        throw new SyncFormatException('no-permission');
+      }
+      const allowed = doc.assignedDevices();
+      allowed.add(creator);
+      allowed.add(deviceId);
+      const policy = new EventSyncPolicy();
+      if (enabled) {
+        policy.enabled = true;
+        if (targets === null) {
+          policy.targets = null;
+        } else {
+          const cleaned = new Set<string>();
+          for (let i = 0; i < targets.length; i++) {
+            if (allowed.has(targets[i])) {
+              cleaned.add(targets[i]);
+            }
+          }
+          policy.targets = cleaned;
+        }
+      } else {
+        policy.enabled = false;
+        policy.targets = null;
+      }
+      const next = SpaceDocMerge.withEventPolicy(doc, todoId, creator, policy, deviceId);
+      await this.saveDoc(p, next);
+      await this.setLastResult(p, enabled ? '已勾选同步' : '已取消同步勾选（本机保留）', Date.now());
+      await p.flush();
+    } finally {
+      release();
+    }
   }
 
   /**
@@ -690,6 +1417,15 @@ export class SyncEngine {
     if (!/^[0-9a-f]{32}$/.test(deviceId)) {
       throw new SyncLocalException('sync-not-ready');
     }
+    const doc = await this.ensureMigratedLocked(p);
+    if (doc !== null && doc.roleOf(deviceId) === ROLE_PENDING) {
+      // 待分配：不生成任何新版本（老版本原样留着，分配角色后再按规则过滤发出）。
+      out.versions = versions;
+      out.links = links;
+      out.baseline = baseline;
+      out.nextSeq = Math.floor(await this.getNum(p, 'next_seq', 0));
+      return out;
+    }
     let nextSeq = Math.floor(await this.getNum(p, 'next_seq', 0));
     const sl = new SyncLedger(versions);
     const ledgerById = new Map<number, LedgerEntry>();
@@ -716,6 +1452,15 @@ export class SyncEngine {
       const expected = (baseRow !== undefined && baseRow.content !== null) ? contentFromStored(baseRow.content) : null;
       const entry = ledgerById.get(link.ledgerId);
       const current = entry === undefined ? null : contentFromLedger(entry);
+      const meta = doc === null ? null : doc.metaOf(link.todoId);
+      if (doc !== null && (meta === null || !meta.policy.enabled)) {
+        // 未勾选 / 仅本机：不生成新版本；本机原件与已有基线保留。
+        outLinks.push(link);
+        if (baseRow !== undefined) {
+          outBase.push(baseRow);
+        }
+        continue;
+      }
       if (outcome.conflict) {
         // 冲突未决：不捕捉本机改动、不覆盖账本、不动 baseline
         outLinks.push(link);
@@ -725,7 +1470,20 @@ export class SyncEngine {
         continue;
       }
       if (baseRow === undefined) {
-        // 没有落账基线（不该出现）：不把它当本地改动
+        // 刚勾选同步、还没有任何版本：用本机当前内容补第一条版本，别人才会收到。
+        if (current !== null && validateContent(current).length === 0) {
+          nextSeq++;
+          sl.localVersion(link.todoId, current, deviceId, nextSeq);
+          const row = new BaselineRow();
+          row.todoId = link.todoId;
+          row.content = contentToStored(current);
+          outBase.push(row);
+        } else if (current === null) {
+          const row = new BaselineRow();
+          row.todoId = link.todoId;
+          row.content = null;
+          outBase.push(row);
+        }
         outLinks.push(link);
         continue;
       }
@@ -768,29 +1526,8 @@ export class SyncEngine {
         // 删除后不再需要链接；下一次 outcome 会把它清掉
       }
     }
-    // 2) 账本里没有被链接的新行：当成新待办
-    for (let i = 0; i < ledger.length; i++) {
-      const e = ledger[i];
-      if (linkedLedgerIds.has(e.id)) {
-        continue;
-      }
-      const content = contentFromLedger(e);
-      if (validateContent(content).length > 0) {
-        out.skipped++;
-        continue;
-      }
-      nextSeq++;
-      const todoId = newSyncId();
-      sl.localVersion(todoId, content, deviceId, nextSeq);
-      const link = new SyncLink();
-      link.todoId = todoId;
-      link.ledgerId = e.id;
-      outLinks.push(link);
-      const row = new BaselineRow();
-      row.todoId = todoId;
-      row.content = contentToStored(content);
-      outBase.push(row);
-    }
+    // 2) 账本里没有被链接的新行：新待办默认不勾（仅本机），不自动生成同步版本。
+    //    只有在编辑页勾选后，setPolicyForEvent 才建链接+元数据，由上面的“刚勾选”分支补第一条版本。
     out.versions = sl.all();
     out.links = outLinks;
     out.baseline = outBase;
@@ -957,13 +1694,30 @@ export class SyncEngine {
     }
     const cap = await this.captureLocal(p);
     const now = Date.now();
-    await this.saveVersions(p, cap.versions);
+    const doc = await this.ensureMigratedLocked(p);
+    const deviceId = await this.getStr(p, 'device_id', '');
+    const hidden: string[] = [];
+    for (let i = 0; i < cap.versions.length; i++) {
+      const id = cap.versions[i].todoId;
+      if (!SyncVisibility.localVisible(doc, id, deviceId) && hidden.indexOf(id) < 0) {
+        hidden.push(id);
+      }
+    }
+    let pruneFailures = 0;
+    if (hidden.length > 0) {
+      pruneFailures = await this.pruneHidden(p, hidden, cap.links, cap.baseline);
+    }
+    const visible = SyncVisibility.filterLocalVersions(doc, cap.versions, deviceId);
+    await this.saveVersions(p, visible);
     await this.saveLinks(p, cap.links);
     await this.saveBaseline(p, cap.baseline);
     await p.put('next_seq', cap.nextSeq);
-    const sl = new SyncLedger(cap.versions);
+    const sl = new SyncLedger(visible);
     await this.recoverPending();
     const rep = await this.materialize(p, sl.outcomes(), cap.links, cap.baseline);
+    if (pruneFailures > 0) {
+      rep.calendarFailures += pruneFailures;
+    }
     let pendingLeft = false;
     try {
       const rec = await recoverPendingTodoOpsCore(this.ctx);
@@ -989,8 +1743,11 @@ export class SyncEngine {
     const release = await SYNC_GATE.acquire();
     try {
       const p = await this.prefs();
+      const doc = await this.ensureMigratedLocked(p);
+      const deviceId = await this.getStr(p, 'device_id', '');
       const versions = await this.loadVersions(p);
-      return new SyncLedger(versions).conflicts();
+      const visible = SyncVisibility.filterLocalVersions(doc, versions, deviceId);
+      return new SyncLedger(visible).conflicts();
     } finally {
       release();
     }
@@ -1016,6 +1773,12 @@ export class SyncEngine {
     const space = await this.loadSpace(p);
     if (space === null) {
       throw new SyncFormatException('not-enabled');
+    }
+    const deviceIdForRole = await this.getStr(p, 'device_id', '');
+    const gateDoc = await this.ensureMigratedLocked(p);
+    // 冲突只由域主 / 管理者处理；成员不能选边（两份都留，等域主/管理者处理）。
+    if (gateDoc !== null && !SyncAccessRules.canResolveConflict(gateDoc.roleOf(deviceIdForRole))) {
+      throw new SyncFormatException('no-permission');
     }
     await this.recoverPending();
     const cap = await this.captureLocal(p);
@@ -1085,16 +1848,19 @@ export class SyncEngine {
     const cap = await this.captureLocal(p);
     const now = Date.now();
     await this.commitCapture(p, cap, now);
-    if (cap.versions.length >= MAX_VERSIONS) {
+    const doc = await this.ensureMigratedLocked(p);
+    const deviceId = await this.getStr(p, 'device_id', '');
+    const deviceName = await this.getStr(p, 'device_name', '');
+    const out = this.buildOutgoing(doc, cap.versions, deviceId, deviceName, now);
+    if (out.versions.length >= MAX_VERSIONS) {
       throw new SyncFormatException('too-many-versions');
     }
-    const snapshot = encodeSnapshot(cap.versions);
-    const encrypted = await encryptPackage(snapshot, space.keyBytes());
-    await this.setLastResult(p, '已导出同步包：' + cap.versions.length + ' 个版本，' + encrypted.length + ' 字节', now);
+    const encrypted = await encryptPackage(out.bytes, space.keyBytes());
+    await this.setLastResult(p, '已导出同步包：' + out.versions.length + ' 个版本，' + encrypted.length + ' 字节', now);
     await p.flush();
     const r = new ExportResult();
     r.bytes = encrypted;
-    r.versionCount = cap.versions.length;
+    r.versionCount = out.versions.length;
     return r;
   }
 
@@ -1115,27 +1881,43 @@ export class SyncEngine {
       throw new SyncFormatException('not-enabled');
     }
     const snapshot = await decryptPackage(packageBytes, space.keyBytes());
-    const incoming = decodeSnapshot(snapshot);
-    for (let i = 0; i < incoming.length; i++) {
-      if (incoming[i].content.kind === KIND_CALENDAR) {
+    const decoded = decodeSnapshotWithDoc(snapshot);
+    const rawIncoming = decoded.versions;
+    for (let i = 0; i < rawIncoming.length; i++) {
+      if (rawIncoming[i].content.kind === KIND_CALENDAR) {
         throw new SyncFormatException('scope-mismatch');
       }
     }
     const cap = await this.captureLocal(p);
     await this.commitCapture(p, cap, Date.now());
     const deviceId = await this.getStr(p, 'device_id', '');
+    const deviceName = await this.getStr(p, 'device_name', '');
     const ledger = await loadLedger(this.ctx);
     if (ledger === null) {
       throw new SyncLocalException('ledger-read-failed');
     }
-    const linkByTodo = new Map<string, SyncLink>();
-    for (let i = 0; i < cap.links.length; i++) {
-      linkByTodo.set(cap.links[i].todoId, cap.links[i]);
+    let localDoc = await this.ensureMigratedLocked(p);
+    if (localDoc === null) {
+      localDoc = new SpaceDoc();
+      localDoc.name = SyncSpaceName.DEFAULT_OLD_SPACE;
+      localDoc.ownerDevice = deviceId;
+    }
+    const prepared = SyncDocMergeEngine.prepare(localDoc, cap.versions, rawIncoming, decoded.doc,
+      decoded.doc !== null ? decoded.doc.publisher : '', deviceId, deviceName, Date.now());
+    const doc = prepared.doc;
+    const localVersions = prepared.localVersions;
+    const incoming = prepared.incomingVersions;
+    const knownIds = new Set<string>();
+    for (let i = 0; i < localVersions.length; i++) {
+      knownIds.add(localVersions[i].todoId);
+    }
+    for (let i = 0; i < incoming.length; i++) {
+      knownIds.add(incoming[i].todoId);
     }
     const active = new ActiveList();
     for (let i = 0; i < ledger.length; i++) {
       const e = ledger[i];
-      // 用 ledgerId 找所属 todoId（link 里 ledgerId 对应）；找不到说明未链接的新行（已被 capture 成版本）
+      // 用 ledgerId 找所属 todoId（link 里 ledgerId 对应）；只算文档允许本机看见的版本。
       let foundTodo = '';
       for (let j = 0; j < cap.links.length; j++) {
         if (cap.links[j].ledgerId === e.id) {
@@ -1143,7 +1925,7 @@ export class SyncEngine {
           break;
         }
       }
-      if (foundTodo.length === 0) {
+      if (foundTodo.length === 0 || !knownIds.has(foundTodo)) {
         continue;
       }
       const entry = new ActiveEntry();
@@ -1151,10 +1933,19 @@ export class SyncEngine {
       entry.content = contentFromLedger(e);
       active.items.push(entry);
     }
-    const plan = planImport(cap.versions, active.items, incoming, deviceId);
+    const plan = planImport(localVersions, active.items, incoming, deviceId);
     const insp = new ImportInspection();
     insp.bytes = packageBytes;
     insp.plan = plan;
+    insp.doc = doc;
+    const hidden: string[] = [];
+    for (let i = 0; i < cap.versions.length; i++) {
+      const id = cap.versions[i].todoId;
+      if (!SyncVisibility.localVisible(doc, id, deviceId) && hidden.indexOf(id) < 0) {
+        hidden.push(id);
+      }
+    }
+    insp.hiddenTodoIds = hidden;
     return insp;
   }
 
@@ -1175,7 +1966,9 @@ export class SyncEngine {
       throw new SyncFormatException('not-enabled');
     }
     const fresh = await this.inspectImportLocked(inspection.bytes);
-    if (fresh.plan.fingerprint !== inspection.plan.fingerprint) {
+    const freshDocText = fresh.doc === null ? '' : SpaceDocCodec.encode(fresh.doc);
+    const inspDocText = inspection.doc === null ? '' : SpaceDocCodec.encode(inspection.doc);
+    if (fresh.plan.fingerprint !== inspection.plan.fingerprint || freshDocText !== inspDocText) {
       throw new SyncFormatException('preview-stale');
     }
     const plan = fresh.plan;
@@ -1203,12 +1996,22 @@ export class SyncEngine {
       }
     });
     await this.saveVersions(p, plan.mergedVersions);
+    if (fresh.doc !== null) {
+      await this.saveDoc(p, fresh.doc);
+    }
     await this.saveLinks(p, links);
     await p.put('next_seq', cap.nextSeq);
     await p.flush();
     const merged = new SyncLedger(plan.mergedVersions);
     await this.recoverPending();
     const rep = await this.materialize(p, plan.outcomes, links, baseline);
+    // 被移出名单 / 取消勾选 / 待分配看不到的事项：非创建者本机的同步副本删掉（创建者本机保留）。
+    if (fresh.hiddenTodoIds.length > 0) {
+      const pruneFail = await this.pruneHidden(p, fresh.hiddenTodoIds, links, baseline);
+      if (pruneFail > 0) {
+        rep.calendarFailures += pruneFail;
+      }
+    }
     let pendingLeft = false;
     try {
       const rec = await recoverPendingTodoOpsCore(this.ctx);
@@ -1234,6 +2037,64 @@ export class SyncEngine {
     await this.setLastResult(p, resultText, Date.now());
     await p.flush();
     return rep;
+  }
+
+  /**
+   * 清理「文档不让本机看见」的同步副本：删本机日历/账本那条 + 链接 + 基线。
+   * 只由 applyImport 在合并后的文档不再让本机可见时调用；创建者本机 localVisible 永远 true，不会被清。
+   * 返回没删成功的条数（下一次恢复/同步会重试）。
+   */
+  private async pruneHidden(p: preferences.Preferences, hiddenIds: string[], links: SyncLink[],
+    baseline: BaselineRow[]): Promise<number> {
+    let failed = 0;
+    const ledger = await loadLedger(this.ctx);
+    if (ledger === null) {
+      return hiddenIds.length;
+    }
+    for (let h = 0; h < hiddenIds.length; h++) {
+      const todoId = hiddenIds[h];
+      let linkIdx = -1;
+      for (let i = 0; i < links.length; i++) {
+        if (links[i].todoId === todoId) {
+          linkIdx = i;
+          break;
+        }
+      }
+      for (let i = baseline.length - 1; i >= 0; i--) {
+        if (baseline[i].todoId === todoId) {
+          baseline.splice(i, 1);
+        }
+      }
+      if (linkIdx < 0) {
+        continue;
+      }
+      const ledgerId = links[linkIdx].ledgerId;
+      let entry: LedgerEntry | null = null;
+      for (let i = 0; i < ledger.length; i++) {
+        if (ledger[i].id === ledgerId) {
+          entry = ledger[i];
+          break;
+        }
+      }
+      if (entry === null) {
+        links.splice(linkIdx, 1);
+        continue;
+      }
+      try {
+        const r = await deleteTodoWithLedgerCore(this.ctx, entry.eventId, false);
+        if (r.ok) {
+          links.splice(linkIdx, 1);
+        } else {
+          failed++;
+        }
+      } catch (e) {
+        failed++;
+      }
+    }
+    await this.saveLinks(p, links);
+    await this.saveBaseline(p, baseline);
+    await p.flush();
+    return failed;
   }
 
   /**
@@ -1372,7 +2233,11 @@ export class SyncEngine {
         received++;
         tracker.markSeen(snapId);
         const cur = await this.loadVersions(p);
-        tracker.onIncomingApplied(snapDigest, sha256Hex(encodeSnapshot(cur)));
+        const curDoc = await this.ensureMigratedLocked(p);
+        const curDev = await this.getStr(p, 'device_id', '');
+        const curName = await this.getStr(p, 'device_name', '');
+        const curOut = this.buildOutgoing(curDoc, cur, curDev, curName, Date.now());
+        tracker.onIncomingApplied(snapDigest, curOut.digest);
       } catch (e) {
         if (e instanceof SyncLocalException) {
           error = (e as SyncLocalException).code;
@@ -1404,19 +2269,23 @@ export class SyncEngine {
     const pendingChunkTime = grouper.pendingMinTimeSeconds();
     let localVersions: SyncVersion[] = [];
     let localDigest = '';
+    let outgoing: OutgoingBundle | null = null;
     if (error.length === 0) {
       try {
         localVersions = await this.loadVersions(p);
-        localDigest = sha256Hex(encodeSnapshot(localVersions));
+        const docNow = await this.ensureMigratedLocked(p);
+        const devNow = await this.getStr(p, 'device_id', '');
+        const nameNow = await this.getStr(p, 'device_name', '');
+        outgoing = this.buildOutgoing(docNow, localVersions, devNow, nameNow, Date.now());
+        localDigest = outgoing.digest;
       } catch (e) {
         error = e instanceof SyncLocalException ? (e as SyncLocalException).code : 'internal-error';
         advance = false;
       }
     }
-    if (error.length === 0 && tracker.shouldPublish(localDigest, Date.now())) {
+    if (error.length === 0 && outgoing !== null && tracker.shouldPublish(localDigest, Date.now())) {
       try {
-        const snapshot = encodeSnapshot(localVersions);
-        const encrypted = await encryptPackage(snapshot, space.keyBytes());
+        const encrypted = await encryptPackage(outgoing.bytes, space.keyBytes());
         const snapshotId = newSyncId();
         publishLines = packEnvelope(encrypted, snapshotId);
         publishDigest = localDigest;
@@ -1536,7 +2405,7 @@ class ActiveList {
 
 // ---------------- 设置页摘要 / 错误码人话（对齐 Android SyncEngine.summaryText/userMessage） ----------------
 
-export const SYNC_OFF_SUMMARY = '未开启（默认关闭）。只同步 Bellnote 自己的待办账本；开启时可选「仅 Bellnote」或「系统日历全部待办」（可写日历、今天起未结束；含参会人的只读副本不回写）。不同步日历账号、设置、AI Key、ntfy 收件设置和日志。';
+export const SYNC_OFF_SUMMARY = '未开启（默认关闭）。开启后只同步你在编辑页勾选「同步到其他设备」的事项：每条可选全部设备 / 指定设备 / 仅本机；新建待办默认不同步。不同步设置、AI Key、ntfy 收件设置和日志。';
 
 export async function syncSummaryText(ctx: common.UIAbilityContext): Promise<string> {
   try {
@@ -1545,20 +2414,20 @@ export async function syncSummaryText(ctx: common.UIAbilityContext): Promise<str
     if (enabled !== true) {
       return SYNC_OFF_SUMMARY;
     }
-    const scope = await p.get('scope', SCOPE_BELLNOTE);
-    const conflictsRaw = await p.get('cached_conflicts', 0);
-    const conflicts = typeof conflictsRaw === 'number' ? conflictsRaw as number : 0;
-    const skippedRaw = await p.get('skipped_bootstrap', 0);
-    const skipped = typeof skippedRaw === 'number' ? skippedRaw as number : 0;
-    let lines = '已开启 · ' + (scope === SCOPE_ALL_CALENDAR ? '系统日历全部待办 + Bellnote 账本' : '仅 Bellnote 账本');
+    const st = await new SyncEngine(ctx).status();
+    let lines = '已开启 · ' + (st.spaceName.length > 0 ? '空间「' + st.spaceName + '」' : '同步空间');
+    lines += ' · 我的角色：' + roleLabel(st.role) + ' · ' + st.devices.length + ' 台设备';
     lines += ' · 联网同步（端到端加密，经 ntfy 专用主题中转）';
-    lines += '\n范围：' + (scope === SCOPE_ALL_CALENDAR ? '系统日历全部待办' : '仅 Bellnote') +
-      '（改范围须先停用，再重新新建/加入）';
-    if (conflicts > 0) {
-      lines += '\n冲突待处理 ' + conflicts + ' 条，点开去选';
+    if (st.role === ROLE_PENDING) {
+      lines += '\n已加入，等域主分配角色';
+    } else {
+      lines += '\n逐条勾选同步：编辑页勾上「同步到其他设备」才发；未勾的只在本机';
     }
-    if (skipped > 0) {
-      lines += '\n有 ' + skipped + ' 条旧待办数据不合法，没纳入同步（点开看处理办法）';
+    if (st.conflictCount > 0) {
+      lines += '\n冲突待处理 ' + st.conflictCount + ' 条，点开去选';
+    }
+    if (st.skippedBootstrap > 0) {
+      lines += '\n有 ' + st.skippedBootstrap + ' 条旧待办数据不合法，没纳入同步（点开看处理办法）';
     }
     return lines;
   } catch (e) {
@@ -1643,6 +2512,48 @@ export function syncUserMessage(code: string): string {
   }
   if (code === 'calendar-unsupported') {
     return '「系统日历全部待办」范围这一版还没适配，请先选「仅 Bellnote」';
+  }
+  if (code === 'bad-space-name') {
+    return '空间名要填 1～20 个字（不能全是空白）';
+  }
+  if (code === 'bad-device-name') {
+    return '设备名要填 1～24 个字（不能全是空白）';
+  }
+  if (code === 'not-owner') {
+    return '只有域主能做这个操作';
+  }
+  if (code === 'pending-role') {
+    return '你已加入，等域主分配角色后才能同步和修改';
+  }
+  if (code === 'no-permission') {
+    return '只有创建者或域主 / 管理者能改这条事项的同步设置';
+  }
+  if (code === 'owner-must-transfer') {
+    return '域主不能直接退出：请先把域主转让给另一台已分配角色的设备，或直接停用同步';
+  }
+  if (code === 'use-transfer') {
+    return '域主只能通过「转让域主」给别人，不能直接再设一个域主';
+  }
+  if (code === 'transfer-failed') {
+    return '转让失败：对方必须是已分配角色的在线设备';
+  }
+  if (code === 'code-not-newer') {
+    return '这个配对码不是换锁后的新码（代数不够新），旧码已经作废';
+  }
+  if (code === 'not-same-space') {
+    return '这不是当前空间的配对码（空间号不同）；要换空间请先停用同步';
+  }
+  if (code === 'must-transfer') {
+    return '不能移出自己：域主请改用「转让域主」或直接停用同步';
+  }
+  if (code === 'bad-device') {
+    return '目标设备不在当前空间名单里';
+  }
+  if (code === 'bad-space-doc') {
+    return '同步包里的空间文档（空间名/设备/名单）不合法，已拒绝（没有改动本机数据）';
+  }
+  if (code === 'space-doc-read-failed') {
+    return '本机空间文档坏了；本轮没有改任何数据，可在同步页处理或停用后重新加入';
   }
   if (code === 'ledger-read-failed') {
     return '读本机账本失败，没有改动任何数据，请稍后重试';

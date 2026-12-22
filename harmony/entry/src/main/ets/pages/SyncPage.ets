@@ -17,6 +17,7 @@ import {
 import { CalendarScopeProbeResult, probeCalendarScope, probeSummaryText } from '../sync/CalendarScopeProbe';
 import { MAX_PACKAGE_BYTES, NTFY_DEFAULT, SyncFormatException, checkEndpoint } from '../sync/SyncModels';
 import { SCOPE_ALL_CALENDAR, SCOPE_BELLNOTE } from '../sync/SyncCodec';
+import { SpaceDevice, roleLabel, ROLE_OWNER, ROLE_PENDING, ROLE_ADMIN, ROLE_MEMBER } from '../sync/SpaceDoc';
 
 
 const SYNC_INTRO = '默认关闭。可选两种同步范围：① 仅 Bellnote（默认）：只同步 Bellnote 自己的待办账本（标题、开始时间、时长、备注、重复规则、是否删除）；② 系统日历全部待办：另外同步可写日历里今天起未结束的日程（含其他 App 建的全天、重复、带地点/备注的日程）。不同步本机 eventId、日历账号、设置、AI Key、ntfy 收件设置和日志。';
@@ -75,8 +76,23 @@ export struct SyncPage {
   @State busy: boolean = false;
   @State syncing: boolean = false;
   @State loadFailed: boolean = false;
+  // 同步改版：空间名 / 角色 / 设备列表
+  @State spaceName: string = '';
+  @State role: string = ROLE_PENDING;
+  @State myDeviceId: string = '';
+  @State myDeviceName: string = '';
+  @State ownerDevice: string = '';
+  @State epoch: number = 0;
+  @State devices: SpaceDevice[] = [];
+  @State leftDevices: string[] = [];
+  @State spaceNameText: string = '';
+  @State deviceNameText: string = '';
+  @State newSpaceName: string = '';
+  @State rejoinOpen: boolean = false;
+  @State rejoinCode: string = '';
   private engine: SyncEngine | null = null;
   private reloading: boolean = false;
+  private rotating: boolean = false;
 
   aboutToAppear(): void {
     const ctx = getContext(this) as common.UIAbilityContext;
@@ -119,11 +135,34 @@ export struct SyncPage {
       this.lastNetSummary = st.lastNetSummary;
       this.lastNetErrorAt = st.lastNetErrorAt;
       this.scope = st.scope;
+      this.spaceName = st.spaceName;
+      this.role = st.role;
+      this.myDeviceId = st.myDeviceId;
+      this.myDeviceName = st.myDeviceName;
+      this.ownerDevice = st.ownerDevice;
+      this.epoch = st.epoch;
+      this.devices = st.devices;
+      this.leftDevices = st.leftDevices;
+      this.spaceNameText = st.spaceName;
+      this.deviceNameText = st.myDeviceName;
+      this.pairCode = '';
       this.loaded = true;
-      if (st.enabled) {
+      if (st.enabled && st.role !== ROLE_PENDING) {
         this.pairCode = await this.engine.pairCode();
-      } else {
-        this.pairCode = '';
+      }
+      if (st.enabled && st.role === ROLE_OWNER && st.leftDevices.length > 0 && !this.rotating) {
+        // 有设备主动退出过：域主确认换锁（新钥匙/新主题/新配对码，epoch+1）。
+        this.rotating = true;
+        try {
+          const n = await this.engine.rotateForLeftDevices();
+          this.rotating = false;
+          if (n > 0) {
+            this.toast('有 ' + n + ' 台设备已退出：已换锁，旧配对码作废，请把新配对码当面给其余设备重新加入');
+            this.reloadOnBackground();
+          }
+        } catch (e) {
+          this.rotating = false;
+        }
       }
     } catch (e) {
       // 状态读失败：明确显示「读取失败」，不能显示成「未开启」的假象
@@ -162,6 +201,11 @@ export struct SyncPage {
       this.showScopeUnavailable();
       return;
     }
+    const spaceName = this.newSpaceName.trim();
+    if (spaceName.length === 0 || spaceName.length > 20) {
+      this.toast('先填空间名（1～20 个字）');
+      return;
+    }
     const input = this.serverText.trim().length === 0 ? NTFY_DEFAULT : this.serverText;
     const check = checkEndpoint(input);
     if (!check.ok) {
@@ -175,7 +219,7 @@ export struct SyncPage {
     }
     this.busy = true;
     const engine = this.engine;
-    engine.createSpace(check.normalized, SCOPE_BELLNOTE).then(() => {
+    engine.createSpace(check.normalized, SCOPE_BELLNOTE, spaceName).then(() => {
       this.busy = false;
       requestAutoSync();
       this.reloadAndThen(true);
@@ -274,6 +318,224 @@ export struct SyncPage {
         this.codeOf(e), this.joinCode.trim().length);
       this.toast('加入失败：' + this.describeError(e));
     });
+  }
+
+  // ---------------- 空间名 / 设备 / 角色 / 换锁重配 / 退出 ----------------
+
+  private async saveSpaceName(): Promise<void> {
+    if (this.busy || this.syncing || this.engine === null) {
+      return;
+    }
+    const name = this.spaceNameText.trim();
+    if (name.length === 0 || name.length > 20) {
+      this.toast('空间名要填 1～20 个字');
+      return;
+    }
+    this.busy = true;
+    try {
+      await this.engine.renameSpace(name);
+      this.busy = false;
+      this.toast('已改空间名为「' + name + '」');
+      this.reloadOnBackground();
+    } catch (e) {
+      this.busy = false;
+      this.toast('改名失败：' + this.describeError(e));
+    }
+  }
+
+  private async saveDeviceName(): Promise<void> {
+    if (this.busy || this.syncing || this.engine === null) {
+      return;
+    }
+    const name = this.deviceNameText.trim();
+    if (name.length === 0 || name.length > 24) {
+      this.toast('设备名要填 1～24 个字');
+      return;
+    }
+    this.busy = true;
+    try {
+      await this.engine.renameDevice(name);
+      this.busy = false;
+      this.toast('已改本机设备名');
+      this.reloadOnBackground();
+    } catch (e) {
+      this.busy = false;
+      this.toast('改名失败：' + this.describeError(e));
+    }
+  }
+
+  private async assignRole(deviceId: string, role: string): Promise<void> {
+    if (this.busy || this.syncing || this.engine === null) {
+      return;
+    }
+    this.busy = true;
+    try {
+      await this.engine.assignRole(deviceId, role);
+      this.busy = false;
+      this.toast('已把该设备设为' + roleLabel(role));
+      this.reloadOnBackground();
+    } catch (e) {
+      this.busy = false;
+      this.toast('改角色失败：' + this.describeError(e));
+    }
+  }
+
+  private confirmTransfer(deviceId: string): void {
+    AlertDialog.show({
+      title: '转让域主？',
+      message: '转让后新域主可以改空间名、管理设备；你（原域主）会变成管理者。',
+      primaryButton: {
+        value: '转让',
+        action: () => {
+          this.doTransfer(deviceId);
+        }
+      },
+      secondaryButton: { value: '取消', action: () => {
+      } }
+    });
+  }
+
+  private async doTransfer(deviceId: string): Promise<void> {
+    if (this.busy || this.syncing || this.engine === null) {
+      return;
+    }
+    this.busy = true;
+    try {
+      await this.engine.transferOwner(deviceId);
+      this.busy = false;
+      this.toast('已转让域主；原域主现在是管理者');
+      this.reloadOnBackground();
+    } catch (e) {
+      this.busy = false;
+      this.toast('转让失败：' + this.describeError(e));
+    }
+  }
+
+  private confirmRemove(deviceId: string): void {
+    AlertDialog.show({
+      title: '移出设备并换锁？',
+      message: '会立刻换新钥匙、新中转主题和新配对码，旧配对码作废；被移出的设备解不开新内容，但它本机数据不删。' +
+        '空间名、设备名单和其余设备本机数据保留，其余设备都要用新配对码重新加入才能继续同步。',
+      primaryButton: {
+        value: '移出并换锁',
+        action: () => {
+          this.doRemove(deviceId);
+        }
+      },
+      secondaryButton: { value: '取消', action: () => {
+      } }
+    });
+  }
+
+  private async doRemove(deviceId: string): Promise<void> {
+    if (this.busy || this.syncing || this.engine === null) {
+      return;
+    }
+    this.busy = true;
+    try {
+      await this.engine.removeDevice(deviceId);
+      this.busy = false;
+      this.toast('已移出设备并换锁：旧配对码已作废，请把新配对码当面给其余设备重新加入');
+      this.reloadOnBackground();
+    } catch (e) {
+      this.busy = false;
+      this.toast('移出失败：' + this.describeError(e));
+    }
+  }
+
+  private openDeviceActions(d: SpaceDevice): void {
+    if (this.role !== ROLE_OWNER || d.deviceId === this.myDeviceId || this.busy || this.syncing) {
+      return;
+    }
+    const sheets: SheetInfo[] = [];
+    if (d.role !== ROLE_ADMIN) {
+      sheets.push({ title: '设为管理者', action: () => {
+        this.assignRole(d.deviceId, ROLE_ADMIN);
+      } });
+    }
+    if (d.role !== ROLE_MEMBER) {
+      sheets.push({ title: '设为成员', action: () => {
+        this.assignRole(d.deviceId, ROLE_MEMBER);
+      } });
+    }
+    if (d.role !== ROLE_PENDING) {
+      sheets.push({ title: '转让域主', action: () => {
+        this.confirmTransfer(d.deviceId);
+      } });
+    }
+    sheets.push({ title: '移出并换锁', action: () => {
+      this.confirmRemove(d.deviceId);
+    } });
+    ActionSheet.show({
+      title: this.editDeviceTitle(d),
+      message: '',
+      sheets: sheets,
+      cancel: () => {
+      }
+    });
+  }
+
+  private editDeviceTitle(d: SpaceDevice): string {
+    const n = d.name.length > 0 ? d.name : ('设备 ' + d.deviceId.substring(0, 6));
+    return n + '（' + roleLabel(d.role) + '）';
+  }
+
+  private confirmExit(): void {
+    AlertDialog.show({
+      title: '退出同步空间？',
+      message: '退出前会发一条「我已退出」公告（下次同步时域主会看到并提示换锁），然后本机立即停用同步；' +
+        '本机待办和日历全部保留。要再回来得让域主用新配对码重新邀请。',
+      primaryButton: {
+        value: '退出',
+        action: () => {
+          this.doExit();
+        }
+      },
+      secondaryButton: { value: '取消', action: () => {
+      } }
+    });
+  }
+
+  private async doExit(): Promise<void> {
+    if (this.busy || this.syncing || this.engine === null) {
+      return;
+    }
+    this.busy = true;
+    try {
+      const notified = await this.engine.exitSpace();
+      this.busy = false;
+      this.toast(notified ? '已退出并停用；已通知域主换锁，本机数据保留' :
+        '已退出并停用；退出公告没发出，请让域主手动换锁，本机数据保留');
+      await this.refresh();
+    } catch (e) {
+      this.busy = false;
+      this.toast('退出失败：' + this.describeError(e));
+    }
+  }
+
+  private doRejoin(): void {
+    if (this.busy || this.syncing || this.engine === null) {
+      return;
+    }
+    this.busy = true;
+    this.engine.rejoinSpace(this.rejoinCode).then(() => {
+      this.busy = false;
+      this.rejoinOpen = false;
+      this.rejoinCode = '';
+      this.toast('已用新配对码重新加入（本机数据保留），等收到域主快照恢复角色');
+      requestAutoSync();
+      this.reloadOnBackground();
+    }).catch((e: Object) => {
+      this.busy = false;
+      this.toast('重新加入失败：' + this.describeError(e));
+    });
+  }
+
+  private lastSyncLabel(at: number): string {
+    if (at <= 0) {
+      return '还没同步过';
+    }
+    return '上次同步 ' + formatTime(at);
   }
 
   // ---------------- 配对码 / 复制 ----------------
@@ -872,6 +1134,21 @@ export struct SyncPage {
       }
 
       this.hint(SCOPE_EXPLAIN, 4)
+      this.formLabel('空间名（创建必填，1～20 个字；之后只有域主能改，加入方不能改）', 8)
+      TextInput({ text: this.newSpaceName, placeholder: '给空间起个名字（可重名）' })
+        .width('100%')
+        .height(48)
+        .fontSize(15)
+        .fontColor(T.textPrimary)
+        .placeholderColor(T.textSecondary)
+        .backgroundColor(T.surface)
+        .borderRadius(14)
+        .border({ width: 1, color: T.cardStroke })
+        .padding({ left: 12, right: 12 })
+        .margin({ top: 6 })
+        .onChange((value: string) => {
+          this.newSpaceName = value;
+        })
       this.formLabel(SERVER_LABEL, 8)
       TextInput({ text: this.serverText, placeholder: 'https://ntfy.sh' })
         .width('100%')

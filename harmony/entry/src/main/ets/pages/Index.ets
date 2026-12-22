@@ -37,6 +37,8 @@ import {
 import { ConfigCodePage } from './ConfigCodePage';
 import { FeedbackPage } from './FeedbackPage';
 import { notifySyncApplied, requestAutoSync, setAutoSyncContext, setSyncAppliedListener } from '../sync/SyncAuto';
+import { EventPolicyInfo, SpaceInfo, SyncEngine } from '../sync/SyncEngine';
+import { SpaceDevice, roleLabel, ROLE_PENDING } from '../sync/SpaceDoc';
 import { requestNtfyWorkSync } from '../ntfy/NtfyWorkSchedule';
 import { refreshNtfyPrefs } from '../ntfy/NtfyReceive';
 import {
@@ -113,6 +115,17 @@ struct Index {
   /** 「✦ 让 AI 再认一次」：设置里同时开了 ai_allow + ai_text 才显示（对齐 EditActivity）。 */
   @State aiTextRetryVisible: boolean = false;
   @State aiRetryRunning: boolean = false;
+  // 每条事项的「同步到其他设备」：默认不勾；同步关闭/待分配/无权限时显示但置灰。
+  @State editSyncAvailable: boolean = false;
+  @State editSyncCanEdit: boolean = true;
+  @State editSyncRole: string = '';
+  @State editSyncOn: boolean = false;
+  /** 0 = 全部设备；1 = 指定设备；2 = 仅本机（等同不勾）。 */
+  @State editSyncTargetMode: number = 0;
+  @State editSyncDevices: SpaceDevice[] = [];
+  @State editSyncSelected: string[] = [];
+  @State editSyncOriginalOn: boolean = false;
+  @State editSyncOriginalMode: number = 0;
   /** 换肤信号：Theme.setThemeMode / 系统深浅变化会改它的值；奇偶分支切换 = 整套页面重建（对齐 Android recreate）。 */
   @StorageLink('bellnoteThemeEpoch') themeEpoch: number = 0;
   private themeReady: boolean = false;
@@ -151,6 +164,10 @@ struct Index {
       // 自动同步上下文拿不到就不自动（手动同步/同步页照旧）
     }
     this.restoreUi();
+    if (this.screen === 'edit') {
+      // 旋转/重建后重新读这条的同步设置，避免把已勾选事项误存成未勾选。
+      this.loadEditSyncPolicy(this.editExistingId);
+    }
     this.bootstrap();
     // 冷启动首帧后补一次系统栏颜色（状态栏/导航栏跟着当前深浅）。
     try {
@@ -673,6 +690,129 @@ struct Index {
     }
   }
 
+  /** 打开编辑页时读这条事项的同步设置（同步关闭/待分配/无权限 → 勾选框显示但置灰）。 */
+  private async loadEditSyncPolicy(eventId: string): Promise<void> {
+    this.editSyncAvailable = false;
+    this.editSyncCanEdit = true;
+    this.editSyncRole = '';
+    this.editSyncOn = false;
+    this.editSyncOriginalOn = false;
+    this.editSyncTargetMode = 0;
+    this.editSyncOriginalMode = 0;
+    this.editSyncDevices = [];
+    this.editSyncSelected = [];
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const engine = new SyncEngine(ctx);
+      const info: SpaceInfo = await engine.spaceInfo();
+      if (!info.enabled) {
+        this.editSyncRole = ROLE_PENDING;
+        return;
+      }
+      this.editSyncRole = info.role;
+      this.editSyncAvailable = info.role !== ROLE_PENDING;
+      this.editSyncDevices = info.devices;
+      if (eventId.length === 0) {
+        return;
+      }
+      const pol: EventPolicyInfo = await engine.policyForEvent(eventId);
+      this.editSyncAvailable = pol.syncEnabled && pol.role !== ROLE_PENDING;
+      this.editSyncCanEdit = pol.canEdit;
+      this.editSyncOn = pol.enabled;
+      this.editSyncOriginalOn = pol.enabled;
+      if (pol.enabled) {
+        if (pol.targets === null) {
+          this.editSyncTargetMode = 0;
+        } else {
+          this.editSyncTargetMode = 1;
+          this.editSyncSelected = pol.targets.slice();
+        }
+        this.editSyncOriginalMode = this.editSyncTargetMode;
+      }
+    } catch (e) {
+      // 读不到同步设置：保持默认不勾 + 不可改（不猜、不误发）。
+      this.editSyncAvailable = false;
+      this.editSyncCanEdit = false;
+    }
+  }
+
+  /** 保存待办后写同步策略；返回是否写成功（失败要如实提示，不能假装已同步）。 */
+  private async saveEditSyncPolicy(ctx: common.UIAbilityContext, eventId: string): Promise<boolean> {
+    if (!this.editSyncAvailable || !this.editSyncCanEdit) {
+      return true;
+    }
+    if (eventId.length === 0) {
+      return false;
+    }
+    const enabled = this.editSyncOn && this.editSyncTargetMode !== 2;
+    let targets: string[] | null = null;
+    if (enabled && this.editSyncTargetMode === 1) {
+      targets = this.editSyncSelected.slice();
+    }
+    try {
+      const engine = new SyncEngine(ctx);
+      await engine.setPolicyForEvent(eventId, enabled, targets);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  private toggleEditSync(): void {
+    if (!this.editSyncAvailable || !this.editSyncCanEdit) {
+      return;
+    }
+    this.editSyncOn = !this.editSyncOn;
+    if (this.editSyncOn && this.editSyncTargetMode === 2) {
+      this.editSyncTargetMode = 0;
+    }
+  }
+
+  private setEditSyncMode(mode: number): void {
+    if (!this.editSyncAvailable || !this.editSyncCanEdit) {
+      return;
+    }
+    this.editSyncTargetMode = mode;
+    if (mode === 2) {
+      this.editSyncOn = false;
+    } else {
+      this.editSyncOn = true;
+    }
+  }
+
+  private isEditSyncDeviceSelected(id: string): boolean {
+    return this.editSyncSelected.indexOf(id) >= 0;
+  }
+
+  private toggleEditSyncDevice(id: string): void {
+    const idx = this.editSyncSelected.indexOf(id);
+    if (idx >= 0) {
+      this.editSyncSelected.splice(idx, 1);
+      this.editSyncSelected = this.editSyncSelected.slice();
+    } else {
+      this.editSyncSelected.push(id);
+      this.editSyncSelected = this.editSyncSelected.slice();
+    }
+  }
+
+  private editSyncReasonText(): string {
+    if (!this.editSyncAvailable) {
+      if (this.editSyncRole === ROLE_PENDING) {
+        return '已加入，等域主分配角色；分配前不能同步';
+      }
+      return '同步未开启：先去「跨设备同步」新建或加入空间，才能勾选';
+    }
+    if (!this.editSyncCanEdit) {
+      return '别人创建的事项：只有创建者、域主或管理者能改同步设置';
+    }
+    return '新建默认不同步；勾上才会发给其他设备';
+  }
+
+  private editSyncDeviceLabel(d: SpaceDevice): string {
+    const n = d.name.length > 0 ? d.name : ('设备 ' + d.deviceId.substring(0, 6));
+    return n + '（' + roleLabel(d.role) + '）';
+  }
+
   private openEditNew(title: string, startMillis: number, durationMinutes: number, repeatIndex: number,
     note: string): void {
     this.screen = 'edit';
@@ -684,6 +824,7 @@ struct Index {
     this.editDurationText = durationMinutes.toString();
     this.editRepeatIndex = repeatIndex;
     this.stashUi();
+    this.loadEditSyncPolicy('');
   }
 
   private openEditExisting(item: TodoItem): void {
@@ -697,6 +838,7 @@ struct Index {
     const idx = REPEAT_LABELS.indexOf(item.repeat);
     this.editRepeatIndex = idx >= 0 ? idx : 0;
     this.stashUi();
+    this.loadEditSyncPolicy(item.id);
   }
 
   private backHome(): void {
@@ -787,6 +929,7 @@ struct Index {
       }
       return;
     }
+    let savedEventId = this.editExistingId;
     if (this.editExistingId.length > 0) {
       const item = new TodoItem(this.editExistingId, titleText, this.editStartMillis, duration, note, repeat);
       const updated = await updateTodoWithLedger(ctx, this.editExistingId, item, '', 'manual', 0);
@@ -807,6 +950,7 @@ struct Index {
         }
         return;
       }
+      savedEventId = updated.eventId.length > 0 ? updated.eventId : this.editExistingId;
       if (updated.unverified) {
         this.toast('日历已更新，但没核对成功，请稍后重新对账确认');
       } else {
@@ -823,7 +967,12 @@ struct Index {
         }
         return;
       }
+      savedEventId = added.eventId;
       this.toast('已写入日历，双提醒已设置');
+    }
+    const policyOk = await this.saveEditSyncPolicy(ctx, savedEventId);
+    if (!policyOk) {
+      this.toast('待办已保存，但同步设置没保存成功；请到「跨设备同步」检查后再编辑一次');
     }
     const refreshed = await loadCalendarTodos(ctx);
     if (refreshed.ok) {
@@ -835,6 +984,11 @@ struct Index {
     this.editDurationText = '60';
     this.editRepeatIndex = 0;
     this.editStartMillis = defaultEditStart(Date.now());
+    this.editSyncOn = false;
+    this.editSyncOriginalOn = false;
+    this.editSyncTargetMode = 0;
+    this.editSyncOriginalMode = 0;
+    this.editSyncSelected = [];
     if (this.editReturnScreen === 'allEvents') {
       this.editReturnScreen = '';
       this.screen = 'allEvents';
@@ -1876,6 +2030,140 @@ struct Index {
   }
 
   @Builder
+  editSyncTargetRow(label: string, mode: number, hint: string) {
+    Row() {
+      Stack() {
+        if (this.editSyncOn && this.editSyncTargetMode === mode) {
+          Row()
+            .width(8)
+            .height(8)
+            .borderRadius(4)
+            .backgroundColor(T.accent)
+        }
+      }
+      .width(18)
+      .height(18)
+      .borderRadius(9)
+      .border({ width: 1.5, color: (this.editSyncOn && this.editSyncTargetMode === mode) ? T.accent : T.textSecondary })
+      .margin({ right: 8 })
+
+      Column() {
+        Text(label)
+          .fontSize(14)
+          .fontColor(T.textPrimary)
+        Text(hint)
+          .fontSize(11)
+          .fontColor(T.textSecondary)
+          .margin({ top: 1 })
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .padding({ top: 6, bottom: 6 })
+    .alignItems(VerticalAlign.Center)
+    .onClick(() => {
+      this.setEditSyncMode(mode);
+    })
+  }
+
+  @Builder
+  editSyncCard() {
+    Column() {
+      Row() {
+        Stack() {
+          Row()
+            .width(20)
+            .height(20)
+            .borderRadius(3)
+            .backgroundColor(this.editSyncOn ? T.accent : Color.Transparent)
+            .border({ width: 1.5, color: this.editSyncOn ? T.accent : T.textSecondary })
+          if (this.editSyncOn) {
+            Text('✓')
+              .fontSize(13)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(T.onPrimary)
+          }
+        }
+        .width(24)
+        .height(24)
+
+        Text('同步到其他设备')
+          .fontSize(15)
+          .fontColor((this.editSyncAvailable && this.editSyncCanEdit) ? T.textPrimary : T.textSecondary)
+          .margin({ left: 8 })
+          .layoutWeight(1)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        this.toggleEditSync();
+      })
+
+      Text(this.editSyncReasonText())
+        .width('100%')
+        .fontSize(12)
+        .lineHeight(18)
+        .fontColor(T.textSecondary)
+        .margin({ top: 6 })
+
+      if (this.editSyncAvailable && this.editSyncCanEdit && this.editSyncOn) {
+        this.editSyncTargetRow('全部设备', 0, '现在及以后分配到角色的设备都发')
+        this.editSyncTargetRow('指定设备', 1, '只发给下面勾选的设备')
+        this.editSyncTargetRow('仅本机', 2, '等同不勾选，只留在本机')
+        if (this.editSyncTargetMode === 1) {
+          Text('发给这些设备：')
+            .width('100%')
+            .fontSize(12)
+            .fontColor(T.textSecondary)
+            .margin({ top: 6, bottom: 2 })
+          ForEach(this.editSyncDevices, (d: SpaceDevice) => {
+            if (d.role !== ROLE_PENDING) {
+              Row() {
+                Stack() {
+                  Row()
+                    .width(18)
+                    .height(18)
+                    .borderRadius(3)
+                    .backgroundColor(this.isEditSyncDeviceSelected(d.deviceId) ? T.accent : Color.Transparent)
+                    .border({ width: 1.5, color: this.isEditSyncDeviceSelected(d.deviceId) ? T.accent : T.textSecondary })
+                  if (this.isEditSyncDeviceSelected(d.deviceId)) {
+                    Text('✓')
+                      .fontSize(12)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(T.onPrimary)
+                  }
+                }
+                .width(22)
+                .height(22)
+
+                Text(this.editSyncDeviceLabel(d))
+                  .fontSize(13)
+                  .fontColor(T.textPrimary)
+                  .margin({ left: 8 })
+                  .layoutWeight(1)
+              }
+              .width('100%')
+              .padding({ top: 5, bottom: 5 })
+              .alignItems(VerticalAlign.Center)
+              .onClick(() => {
+                this.toggleEditSyncDevice(d.deviceId);
+              })
+            }
+          }, (d: SpaceDevice) => d.deviceId)
+        }
+      }
+    }
+    .width('100%')
+    .padding(16)
+    .backgroundColor(T.card)
+    .borderRadius(15)
+    .border({ width: 1, color: T.cardEdge })
+    .margin({ top: 12 })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
   editBody() {
     Column() {
       this.editTopBar()
@@ -2014,6 +2302,8 @@ struct Index {
           .borderRadius(15)
           .border({ width: 1, color: T.cardEdge })
           .margin({ top: 12 })
+
+          this.editSyncCard()
 
           Button('保存到日历', { type: ButtonType.Normal })
             .width('100%')

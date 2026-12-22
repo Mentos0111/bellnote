@@ -8,11 +8,13 @@ import {
   newSyncId, utf8Bytes, validateVersion, validateVersions
 } from './SyncModels';
 import { compareVersion, registerSnapshotEncoder } from './SyncMath';
+import { SyncSpaceName, SpaceDoc, SpaceDocCodec, SyncDeviceName } from './SpaceDoc';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
 export const SNAP_MAGIC = 'BNSNAP01';
 export const SNAP_V1 = 1;
 export const SNAP_V2 = 2;
+export const SNAP_V3 = 3;
 
 class Sink {
   private buf: number[] = [];
@@ -168,7 +170,7 @@ function writeVersion(sink: Sink, v: SyncVersion, format: number): void {
     sink.str(c.note);
   }
   sink.str(c.repeat);
-  if (format === SNAP_V2) {
+  if (format !== SNAP_V1) {
     sink.str(c.kind);
     sink.bool(c.allDay);
     sink.bool(c.location !== null);
@@ -213,7 +215,7 @@ function readVersion(src: Source, format: number): SyncVersion {
   const hasNote = src.bool();
   c.note = hasNote ? src.str() : null;
   c.repeat = src.str();
-  if (format === SNAP_V2) {
+  if (format !== SNAP_V1) {
     c.kind = src.str();
     c.allDay = src.bool();
     c.location = src.bool() ? src.str() : null;
@@ -226,19 +228,25 @@ function readVersion(src: Source, format: number): SyncVersion {
   return v;
 }
 
-export function encodeSnapshot(versions: SyncVersion[]): Uint8Array {
+/**
+ * 编码快照。doc=null 时保持旧行为（v1/v2）；doc 非空时编 v3（v2 的版本记录 + 末尾空间文档字符串）。
+ * 旧调用方 encodeSnapshot(versions) 不受影响。
+ */
+export function encodeSnapshot(versions: SyncVersion[], doc: SpaceDoc | null = null): Uint8Array {
   const sorted = versions.slice();
   sorted.sort((a: SyncVersion, b: SyncVersion) => compareVersion(a, b));
   const err = validateVersions(sorted);
   if (err.length > 0) {
     throw new SyncFormatException(err);
   }
-  let format = SNAP_V1;
+  let allV1 = true;
   for (let i = 0; i < sorted.length; i++) {
     if (!isV1Content(sorted[i].content)) {
-      throw new SyncFormatException('bad-kind');
+      allV1 = false;
+      break;
     }
   }
+  const format = doc !== null ? SNAP_V3 : (allV1 ? SNAP_V1 : SNAP_V2);
   const sink = new Sink();
   sink.raw(utf8Bytes(SNAP_MAGIC));
   sink.u8(format);
@@ -247,7 +255,10 @@ export function encodeSnapshot(versions: SyncVersion[]): Uint8Array {
     if (i > 0 && compareVersion(sorted[i - 1], sorted[i]) >= 0) {
       throw new SyncFormatException('bad-order');
     }
-    writeVersion(sink, sorted[i], format);
+    writeVersion(sink, sorted[i], format === SNAP_V3 ? SNAP_V2 : format);
+  }
+  if (format === SNAP_V3 && doc !== null) {
+    sink.str(SpaceDocCodec.encode(doc));
   }
   const out = sink.toBytes();
   if (out.length > MAX_SNAPSHOT_BYTES) {
@@ -256,7 +267,13 @@ export function encodeSnapshot(versions: SyncVersion[]): Uint8Array {
   return out;
 }
 
-export function decodeSnapshot(bytes: Uint8Array): SyncVersion[] {
+export class DecodedSnapshot {
+  versions: SyncVersion[] = [];
+  doc: SpaceDoc | null = null;
+}
+
+/** 解出「版本 + 随包空间文档」；v1/v2 的 doc 为 null。校验与 Android decodeWithDoc 一致。 */
+export function decodeSnapshotWithDoc(bytes: Uint8Array): DecodedSnapshot {
   if (bytes.length > MAX_SNAPSHOT_BYTES) {
     throw new SyncFormatException('too-large');
   }
@@ -266,7 +283,7 @@ export function decodeSnapshot(bytes: Uint8Array): SyncVersion[] {
     throw new SyncFormatException('bad-magic');
   }
   const format = src.u8();
-  if (format !== SNAP_V1 && format !== SNAP_V2) {
+  if (format !== SNAP_V1 && format !== SNAP_V2 && format !== SNAP_V3) {
     throw new SyncFormatException('bad-version');
   }
   const count = src.i32();
@@ -276,8 +293,9 @@ export function decodeSnapshot(bytes: Uint8Array): SyncVersion[] {
   const out: SyncVersion[] = [];
   const keys = new Set<string>();
   let prev: SyncVersion | null = null;
+  const versionFormat = format === SNAP_V3 ? SNAP_V2 : format;
   for (let i = 0; i < count; i++) {
-    const v = readVersion(src, format);
+    const v = readVersion(src, versionFormat);
     const err = validateVersion(v);
     if (err.length > 0) {
       throw new SyncFormatException(err);
@@ -292,13 +310,40 @@ export function decodeSnapshot(bytes: Uint8Array): SyncVersion[] {
     out.push(v);
     prev = v;
   }
+  const res = new DecodedSnapshot();
+  res.versions = out;
+  if (format === SNAP_V3) {
+    const raw = src.str();
+    const doc = SpaceDocCodec.decode(raw);
+    if (doc === null) {
+      throw new SyncFormatException('bad-space-doc');
+    }
+    if (doc.ownerDevice.length > 0 && !/^[0-9a-f]{32}$/.test(doc.ownerDevice)) {
+      throw new SyncFormatException('bad-space-doc');
+    }
+    for (let i = 0; i < doc.devices.length; i++) {
+      if (!/^[0-9a-f]{32}$/.test(doc.devices[i].deviceId)) {
+        throw new SyncFormatException('bad-space-doc');
+      }
+    }
+    doc.events.forEach((m, id) => {
+      if (!/^[0-9a-f]{32}$/.test(id)) {
+        throw new SyncFormatException('bad-space-doc');
+      }
+    });
+    res.doc = doc;
+  }
   if (src.remaining() !== 0) {
     throw new SyncFormatException('trailing-bytes');
   }
-  return out;
+  return res;
 }
 
-registerSnapshotEncoder(encodeSnapshot);
+export function decodeSnapshot(bytes: Uint8Array): SyncVersion[] {
+  return decodeSnapshotWithDoc(bytes).versions;
+}
+
+registerSnapshotEncoder((vers: SyncVersion[]) => encodeSnapshot(vers));
 
 // ---------------- 配对码 / 同步空间 ----------------
 
@@ -316,9 +361,19 @@ export class SyncSpace {
   topic: string = '';
   keyBase64: string = '';
   scope: string = SCOPE_BELLNOTE;
+  /** 空间名（v3 配对码携带）；null = 旧码/未命名。 */
+  spaceName: string | null = null;
+  /** 域主设备号（v3 携带）；空 = 旧码。 */
+  ownerDevice: string = '';
+  /** 换锁代数；每换一次钥匙 +1。 */
+  epoch: number = 0;
 
   keyBytes(): Uint8Array {
     return base64UrlDecode(this.keyBase64);
+  }
+
+  hasV3Meta(): boolean {
+    return this.spaceName !== null || this.ownerDevice.length > 0 || this.epoch > 0;
   }
 }
 
@@ -358,10 +413,20 @@ function writePairStr(out: number[], s: string): void {
   }
 }
 
-export function newSpace(server: string, scope: string): SyncSpace {
+export function newSpace(server: string, scope: string, spaceName: string | null = null,
+  ownerDevice: string = '', epoch: number = 0): SyncSpace {
   const check = checkEndpoint(server);
   if (!check.ok) {
     throw new SyncFormatException('bad-server');
+  }
+  if (spaceName !== null && SyncSpaceName.valid(spaceName) === null) {
+    throw new SyncFormatException('bad-space-name');
+  }
+  if (ownerDevice.length > 0 && !/^[0-9a-f]{32}$/.test(ownerDevice)) {
+    throw new SyncFormatException('bad-owner');
+  }
+  if (epoch < 0) {
+    throw new SyncFormatException('bad-version');
   }
   const space = new SyncSpace();
   space.server = check.normalized;
@@ -369,7 +434,17 @@ export function newSpace(server: string, scope: string): SyncSpace {
   space.spaceId = newSyncId();
   space.keyBase64 = base64UrlNoPad(newRandomBytes(KEY_BYTES));
   space.scope = scope;
+  space.spaceName = spaceName;
+  space.ownerDevice = ownerDevice;
+  space.epoch = epoch;
   return space;
+}
+
+/** 换锁：同一个空间（空间号不变）、全新随机主题 + 新 256 位钥匙、epoch+1；空间名/域主保留。 */
+export function rotateSpace(space: SyncSpace): SyncSpace {
+  const fresh = newSpace(space.server, space.scope, space.spaceName, space.ownerDevice, space.epoch + 1);
+  fresh.spaceId = space.spaceId;
+  return fresh;
 }
 
 export function encodePairCode(space: SyncSpace): string {
@@ -387,21 +462,43 @@ export function encodePairCode(space: SyncSpace): string {
   if (key.length !== KEY_BYTES) {
     throw new SyncFormatException('bad-key');
   }
+  const v3 = space.hasV3Meta();
+  if (v3) {
+    if (space.spaceName !== null && SyncSpaceName.valid(space.spaceName) === null) {
+      throw new SyncFormatException('bad-space-name');
+    }
+    if (space.ownerDevice.length > 0 && !/^[0-9a-f]{32}$/.test(space.ownerDevice)) {
+      throw new SyncFormatException('bad-owner');
+    }
+    if (space.epoch < 0) {
+      throw new SyncFormatException('bad-version');
+    }
+  } else if (space.scope !== SCOPE_BELLNOTE) {
+    // 无 v3 元数据时仍只出「仅 Bellnote」v1 码（与旧版逐字节一致）；系统日历范围未实现，不出 v2 码。
+    throw new SyncFormatException('bad-scope');
+  }
   const body: number[] = [];
   const magic = utf8Bytes(PAIR_MAGIC);
   for (let i = 0; i < magic.length; i++) {
     body.push(magic[i]);
   }
-  // 仅 Bellnote 编 v1（与旧版逐字节一致）；系统日历范围未实现，不出 v2 码（防止对方按 v2 误收）。
-  if (space.scope !== SCOPE_BELLNOTE) {
-    throw new SyncFormatException('bad-scope');
-  }
-  body.push(1);
+  const version = v3 ? 3 : 1;
+  body.push(version);
   writePairStr(body, space.server);
   writePairStr(body, space.spaceId);
   writePairStr(body, space.topic);
   for (let i = 0; i < key.length; i++) {
     body.push(key[i] & 0xff);
+  }
+  if (version === 3) {
+    body.push(space.scope === SCOPE_ALL_CALENDAR ? 1 : 0);
+    writePairStr(body, space.spaceName === null ? '' : space.spaceName);
+    writePairStr(body, space.ownerDevice);
+    const e = space.epoch;
+    body.push((e >>> 24) & 0xff);
+    body.push((e >>> 16) & 0xff);
+    body.push((e >>> 8) & 0xff);
+    body.push(e & 0xff);
   }
   const payload = new Uint8Array(body);
   const crc = crc32(payload);
@@ -481,7 +578,7 @@ export function decodePairCode(raw: string): SyncSpace {
     throw new SyncFormatException('bad-pair-code');
   }
   const version = src.u8();
-  if (version !== 1 && version !== 2) {
+  if (version !== 1 && version !== 2 && version !== 3) {
     hilog.warn(0x0001, 'BellnoteSync', 'pair decode bad version=%{public}d', version);
     throw new SyncFormatException('bad-version');
   }
@@ -501,6 +598,31 @@ export function decodePairCode(raw: string): SyncSpace {
     } else {
       throw new SyncFormatException('bad-scope');
     }
+  }
+  if (version === 3) {
+    const rawName = src.str(MAX_SERVER_BYTES);
+    if (rawName.length > 0) {
+      const validName = SyncSpaceName.valid(rawName);
+      if (validName === null) {
+        throw new SyncFormatException('bad-space-name');
+      }
+      space.spaceName = validName;
+    } else {
+      space.spaceName = null;
+    }
+    space.ownerDevice = src.str(64);
+    if (space.ownerDevice.length > 0 && !/^[0-9a-f]{32}$/.test(space.ownerDevice)) {
+      throw new SyncFormatException('bad-pair-code');
+    }
+    const a = src.u8();
+    const b = src.u8();
+    const c = src.u8();
+    const d = src.u8();
+    const epoch = a * 16777216 + (b << 16) + (c << 8) + d;
+    if (epoch < 0) {
+      throw new SyncFormatException('bad-version');
+    }
+    space.epoch = epoch;
   }
   if (src.remaining() !== 0) {
     hilog.warn(0x0001, 'BellnoteSync', 'pair decode trailing remaining=%{public}d', src.remaining());
