@@ -575,11 +575,15 @@ export class SpaceDocMerge {
     const localViaLegacy = mineDevice !== null && mineDevice.viaLegacy;
 
     let owner = prevOwner;
-    let legacyClaim = false;
     // B1-R：只有发送者就是 incoming 文档写明的域主时才采纳稳定文档；
     // 待分配新设备转发的稳定文档不能用空设备表/空水位清掉老空间的 viaLegacy 标记。
     const migrationAdopt = local.legacyClaim && !incoming.legacyClaim && incOwner.length > 0 &&
       incoming.revision >= local.revision && snd === incOwner;
+    // 晚升级老设备先收到「非域主转发的稳定文档」（owner 字段仍写真域主）：
+    // 只在它确认本地自称域主没变时清 claim；若写的是别人，保留 claim 等真域主文档到达。
+    const ownerConfirm = local.legacyClaim && !incoming.legacyClaim && incOwner.length > 0 &&
+      incoming.revision >= local.revision && incOwner === prevOwner;
+    let legacyClaim = local.legacyClaim && !migrationAdopt && !bothLegacy && !ownerConfirm;
     let name = local.name;
     const epoch = Math.max(local.epoch, incoming.epoch);
     let revision = local.revision;
