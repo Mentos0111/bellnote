@@ -41,6 +41,7 @@ import com.bellnote.util.Permissions
 import com.bellnote.util.StatusColors
 import com.bellnote.util.TimeFormat
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
 
@@ -718,7 +719,12 @@ class MainActivity : AppCompatActivity() {
             return
         }
         Thread {
-            val items = repository.queryOwnEvents()
+            val now = System.currentTimeMillis()
+            val items = repository.queryHomeEvents(
+                TodoStore(this).activeEventIds(),
+                now - TimeUnit.DAYS.toMillis(7),
+                now + TimeUnit.DAYS.toMillis(120)
+            )
             runOnUiThread {
                 adapter.submit(items)
                 emptyView.text = getString(R.string.main_empty)

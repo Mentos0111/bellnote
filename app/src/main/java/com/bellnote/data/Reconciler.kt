@@ -160,7 +160,7 @@ object Reconciler {
     fun run(context: Context): ReconcileReport {
         val store = TodoStore(context)
         val repository = CalendarRepository(context)
-        val calendar = repository.queryOwnEvents()
+        val calendar = repository.queryManagedEvents(store.activeEventIds())
         val imported = importBaselineIfNeeded(context, store, calendar)
         val local = store.all()
         val pendingIds = try {

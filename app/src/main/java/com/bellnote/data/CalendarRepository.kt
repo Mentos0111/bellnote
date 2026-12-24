@@ -188,7 +188,8 @@ class CalendarRepository(private val context: Context) {
     fun loadEvent(eventId: Long): TodoItem? {
         val projection = arrayOf(
             Events._ID, Events.TITLE, Events.DTSTART, Events.DTEND,
-            Events.DURATION, Events.RRULE, Events.DESCRIPTION, Events.CALENDAR_ID
+            Events.DURATION, Events.RRULE, Events.DESCRIPTION, Events.CALENDAR_ID,
+            Events.ALL_DAY
         )
         return try {
             context.contentResolver.query(
@@ -216,7 +217,8 @@ class CalendarRepository(private val context: Context) {
                     durationMinutes = duration,
                     note = stripDescription(descriptionCol.let { if (it >= 0) cursor.getString(it) else null }),
                     repeat = RepeatRule.fromRaw(rrule),
-                    calendarId = if (cursor.getColumnIndex(Events.CALENDAR_ID) >= 0) cursor.getLong(cursor.getColumnIndex(Events.CALENDAR_ID)) else -1L
+                    calendarId = if (cursor.getColumnIndex(Events.CALENDAR_ID) >= 0) cursor.getLong(cursor.getColumnIndex(Events.CALENDAR_ID)) else -1L,
+                    allDay = cursor.getColumnIndex(Events.ALL_DAY).let { it >= 0 && !cursor.isNull(it) && cursor.getInt(it) == 1 }
                 )
             }
         } catch (e: Exception) {
@@ -244,7 +246,8 @@ class CalendarRepository(private val context: Context) {
     fun queryOwnEvents(calendarId: Long? = null): List<TodoItem> {
         val projection = arrayOf(
             Events._ID, Events.TITLE, Events.DTSTART, Events.DTEND,
-            Events.DURATION, Events.RRULE, Events.DESCRIPTION, Events.CALENDAR_ID
+            Events.DURATION, Events.RRULE, Events.DESCRIPTION, Events.CALENDAR_ID,
+            Events.ALL_DAY
         )
         val items = mutableListOf<TodoItem>()
         try {
@@ -284,6 +287,25 @@ class CalendarRepository(private val context: Context) {
         return items
     }
 
+    /**
+     * 「Bellnote 管理的待办」= own 事件 ∪ 活跃账本 eventId 对应的事件（如「全部日程」里纳入管理的）。
+     * 不改外部事件本身，只是把它们读回来；单个 eventId 取不到/抛异常只跳过那一条。
+     */
+    fun queryManagedEvents(ledgerEventIds: Set<Long>): List<TodoItem> =
+        mergeManaged(queryOwnEvents(), ledgerEventIds) { id -> loadEvent(id) }
+
+    /**
+     * 首页组合查询：上一轮 managed（自己建的 + 已纳入的，**不受时间范围限制**）
+     * ∪ 范围内全部可写日历事件（含系统日历 / 其它 App 建的，只读日历不进来）。
+     * 按 id 去重（managed 优先）、按 startMillis 升序。
+     * 对账仍走 [queryManagedEvents]，不要用这个方法，免得系统日历事件污染对账口径。
+     */
+    fun queryHomeEvents(ledgerEventIds: Set<Long>, fromMillis: Long, toMillis: Long): List<TodoItem> {
+        val managed = queryManagedEvents(ledgerEventIds)
+        val visible = listAllEvents(fromMillis, toMillis).map { HomeEvents.fromEventInfo(it) }
+        return HomeEvents.merge(managed, visible)
+    }
+
     // ---------------- 全部日程（不只本 App 写的） ----------------
 
     data class EventInfo(
@@ -296,7 +318,9 @@ class CalendarRepository(private val context: Context) {
         /** 是不是 Bellnote 写过的事件 */
         val isOwn: Boolean,
         val allDay: Boolean,
-        val note: String?
+        val note: String?,
+        /** 从 RRULE 读出的重复规则，首页卡片显示用（默认不重复，不破旧构造）。 */
+        val repeat: RepeatRule = RepeatRule.NONE
     )
 
     /**
@@ -308,7 +332,8 @@ class CalendarRepository(private val context: Context) {
         if (calendars.isEmpty()) return emptyList()
         val projection = arrayOf(
             Events._ID, Events.TITLE, Events.DTSTART, Events.DTEND, Events.DURATION,
-            Events.DESCRIPTION, Events.ORGANIZER, Events.CALENDAR_ID, Events.ALL_DAY
+            Events.DESCRIPTION, Events.ORGANIZER, Events.CALENDAR_ID, Events.ALL_DAY,
+            Events.RRULE
         )
         val items = mutableListOf<EventInfo>()
         try {
@@ -326,6 +351,7 @@ class CalendarRepository(private val context: Context) {
                 val organizerIdx = cursor.getColumnIndex(Events.ORGANIZER)
                 val calIdx = cursor.getColumnIndex(Events.CALENDAR_ID)
                 val allDayIdx = cursor.getColumnIndex(Events.ALL_DAY)
+                val rruleIdx = cursor.getColumnIndex(Events.RRULE)
                 while (cursor.moveToNext()) {
                     if (idIdx < 0 || startIdx < 0) continue
                     val calendarId = if (calIdx >= 0) cursor.getLong(calIdx) else -1L
@@ -344,7 +370,8 @@ class CalendarRepository(private val context: Context) {
                             calendarName = calendar.displayName,
                             isOwn = isOwnMarker(description, organizer),
                             allDay = allDayIdx >= 0 && cursor.getInt(allDayIdx) == 1,
-                            note = stripDescription(description)
+                            note = stripDescription(description),
+                            repeat = RepeatRule.fromRaw(if (rruleIdx >= 0) cursor.getString(rruleIdx) else null)
                         )
                     )
                 }
@@ -696,6 +723,7 @@ class CalendarRepository(private val context: Context) {
         val rruleIdx = cursor.getColumnIndex(Events.RRULE)
         val descIdx = cursor.getColumnIndex(Events.DESCRIPTION)
         val calIdx = cursor.getColumnIndex(Events.CALENDAR_ID)
+        val allDayIdx = cursor.getColumnIndex(Events.ALL_DAY)
         while (cursor.moveToNext()) {
             if (idIdx < 0 || startIdx < 0) continue
             val start = cursor.getLong(startIdx)
@@ -714,7 +742,8 @@ class CalendarRepository(private val context: Context) {
                     durationMinutes = duration,
                     note = stripDescription(if (descIdx >= 0) cursor.getString(descIdx) else null),
                     repeat = RepeatRule.fromRaw(rrule),
-                    calendarId = if (calIdx >= 0) cursor.getLong(calIdx) else -1L
+                    calendarId = if (calIdx >= 0) cursor.getLong(calIdx) else -1L,
+                    allDay = allDayIdx >= 0 && !cursor.isNull(allDayIdx) && cursor.getInt(allDayIdx) == 1
                 )
             )
         }
@@ -850,5 +879,29 @@ class CalendarRepository(private val context: Context) {
         const val SYNC_ACCOUNT_NAME = "bellnote-sync@local"
 
         const val NTFY_PACKAGE = "io.heckel.ntfy"
+
+        /**
+         * 纯逻辑：把 own 列表与账本 eventId 补读回来的事件并起来。
+         * 按 id 去重（own 优先）、按 startMillis 升序；非正 id 不读，
+         * 单条读完为空或抛异常只跳过它，不影响其它条目。
+         */
+        fun mergeManaged(
+            own: List<TodoItem>,
+            ledgerEventIds: Set<Long>,
+            load: (Long) -> TodoItem?
+        ): List<TodoItem> {
+            val byId = LinkedHashMap<Long, TodoItem>()
+            for (item in own) byId.putIfAbsent(item.id, item)
+            for (id in ledgerEventIds) {
+                if (id <= 0 || byId.containsKey(id)) continue
+                val item = try {
+                    load(id)
+                } catch (e: Exception) {
+                    null
+                }
+                if (item != null) byId[item.id] = item
+            }
+            return byId.values.sortedBy { it.startMillis }
+        }
     }
 }

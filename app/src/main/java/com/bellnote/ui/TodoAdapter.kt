@@ -10,11 +10,11 @@ import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.bellnote.R
 import com.bellnote.data.DayGroups
+import com.bellnote.data.HomeEvents
 import com.bellnote.data.Prefs
 import com.bellnote.data.RepeatRule
 import com.bellnote.data.TodoItem
 import com.bellnote.util.StatusColors
-import com.bellnote.util.TimeFormat
 
 /**
  * 主页待办列表：按「今天 / 明天 / 后天 / 已过期 / 具体日期」分组，条目多了也不糊。
@@ -234,9 +234,8 @@ class TodoAdapter(
 
     private fun bindItem(holder: ItemHolder, item: TodoItem) {
         holder.title.text = item.title
-        holder.time.text = TimeFormat.clock(item.startMillis)
-        val repeatSuffix = if (item.repeat == RepeatRule.NONE) "" else " · ${item.repeat.label}"
-        holder.duration.text = "${item.durationMinutes} 分$repeatSuffix"
+        holder.time.text = HomeEvents.timeText(item)
+        holder.duration.text = HomeEvents.durationText(item)
         val note = item.note
         if (note.isNullOrBlank()) {
             holder.note.visibility = View.GONE

@@ -120,6 +120,19 @@ class ReconcilerTest {
     }
 
     @Test
+    fun `纳入管理后账本 eventId 在 managed 日历里不算已删`() {
+        val diffs = Reconciler.compare(listOf(local(eventId = 100L)), listOf(calendar(id = 100L)))
+        assertTrue(diffs.isEmpty())
+    }
+
+    @Test
+    fun `纳入管理后账本 eventId 不在 managed 日历里仍算已删`() {
+        val diffs = Reconciler.compare(listOf(local(eventId = 100L)), emptyList())
+        assertEquals(1, diffs.size)
+        assertEquals(DiffKind.REMOVED, diffs[0].kind)
+    }
+
+    @Test
     fun `多条混合差异一次报全`() {
         val diffs = Reconciler.compare(
             listOf(

@@ -1,4 +1,4 @@
-﻿package com.bellnote.data
+package com.bellnote.data
 
 /**
  * 存储/兜底用的最小长度（5 分钟）：日历事件读回来缺失时长、或手填低于这个值时用它。
@@ -36,7 +36,9 @@ data class TodoItem(
     val durationMinutes: Int,
     val note: String?,
     val repeat: RepeatRule,
-    val calendarId: Long
+    val calendarId: Long,
+    /** 系统日历的 ALL_DAY：首页显示「全天 / N 天」而不是点钟。默认 false 不破旧构造。 */
+    val allDay: Boolean = false
 ) {
     /** 转回可写入的形状，对账「补齐 / 修正」时用。 */
     fun toSpec(): TodoSpec = TodoSpec(
