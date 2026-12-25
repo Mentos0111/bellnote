@@ -7,4 +7,6 @@
     <cache-path name="photos" path="photos/" />
     <!-- 反馈包：zip 交给系统分享面板时要用 content:// -->
     <cache-path name="feedback" path="feedback/" />
+    <!-- 应用内更新：下载好的 APK 只放 App 私有目录，经 FileProvider 交给系统安装器 -->
+    <files-path name="updates" path="updates/" />
 </paths>

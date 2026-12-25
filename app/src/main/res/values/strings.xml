@@ -148,7 +148,7 @@
     <string name="version_new_title">发现新版本</string>
     <string name="version_new_subtitle">%1$s  →  %2$s（可以用新版了）</string>
     <string name="version_updated_subtitle">这一版更新了什么</string>
-    <string name="version_new_message">新版本 %1$s（当前 %2$s）\n\n%3$s\n\n点「去下载」会打开浏览器，从国内直链下载安装包。</string>
+    <string name="version_new_message">新版本 %1$s（当前 %2$s）\n\n%3$s\n\n点「去下载」会在 App 里直接下载，下完后打开系统安装界面（需要允许 Bellnote 安装应用）。</string>
     <string name="version_new_no_notes">这一版主要是修问题和优化细节。</string>
     <string name="version_go_download">去下载</string>
     <string name="version_later">以后再说</string>
@@ -267,4 +267,22 @@
     <string name="ntfy_guide_next">下一步</string>
     <string name="ntfy_guide_done">开始用</string>
     <string name="ntfy_guide_skip">以后再说</string>
+
+    <!-- 应用内更新下载（不跳浏览器） -->
+    <string name="apk_update_download_title">正在下载更新</string>
+    <string name="apk_update_progress_prepare">正在准备下载…</string>
+    <string name="apk_update_cancel">取消</string>
+    <string name="apk_update_cancelled">已取消下载</string>
+    <string name="apk_update_failed_title">更新没下载成功</string>
+    <string name="apk_update_download_failed">网络没通或服务器暂时没响应。请检查网络后再点「去下载」重试。</string>
+    <string name="apk_update_verify_failed">安装包没通过校验，已删除，请重试</string>
+    <string name="apk_update_permission_title">需要允许安装应用</string>
+    <string name="apk_update_permission_message">要在 App 里装更新，需要先允许 Bellnote 安装应用。\n\n点「去设置」，打开「允许来自此来源的应用」，回来就能继续安装。</string>
+    <string name="apk_update_go_settings">去设置</string>
+    <string name="apk_update_permission_still_needed">还没允许 Bellnote 安装应用，开好后回来会自动继续</string>
+    <string name="apk_update_settings_failed">打不开系统设置，请到系统设置里允许 Bellnote 安装应用</string>
+    <string name="apk_update_install_failed">打不开系统安装界面，请稍后重试</string>
+    <string name="apk_update_file_missing">更新安装包不在了，请重新点「去下载」</string>
+    <string name="apk_update_already_running">正在下载更新，请稍等</string>
+    <string name="apk_update_ok">知道了</string>
 </resources>

@@ -1,10 +1,8 @@
 package com.bellnote.ui
 
 import android.app.Activity
-import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
-import android.net.Uri
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -88,7 +86,7 @@ object UpdateCenter {
             ),
             body = body,
             primaryText = activity.getString(R.string.version_go_download),
-            primaryAction = { openDownload(activity, info.downloadUrl) },
+            primaryAction = { ApkUpdater.start(activity, info) },
             secondaryText = activity.getString(R.string.version_later),
             secondaryAction = { Prefs.setUpdateDismissedCode(activity, info.versionCode) },
         )
@@ -186,15 +184,6 @@ object UpdateCenter {
                 )
             }
             activity.runOnUiThread { onDone(info) }
-        }
-    }
-
-    private fun openDownload(activity: Activity, url: String) {
-        val target = url.ifBlank {
-            "https://gitee.com/Mentos0111/bellnote/releases/download/latest/bellnote-latest.apk"
-        }
-        runCatching {
-            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
         }
     }
 }
