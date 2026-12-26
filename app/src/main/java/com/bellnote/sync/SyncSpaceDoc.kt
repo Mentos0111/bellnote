@@ -427,7 +427,11 @@ object SpaceDocMerge {
                     var merged = mine
                     if (d.deviceId == snd) {
                         // 发布者只能改自己的名字 / 最近同步时间；角色来自域主文档。
-                        if (d.name.isNotEmpty()) merged = merged.copy(name = d.name)
+                        // 自报名字只接受不旧于本机 revision 的文档：同 revision 的成员自改名照常接受，
+                        // 更旧的快照是回声/重放，不能把域主刚设的新名字盖回旧名。
+                        if (d.name.isNotEmpty() && incoming.revision >= local.revision) {
+                            merged = merged.copy(name = d.name)
+                        }
                         merged = merged.copy(lastSyncAt = maxOf(mine.lastSyncAt, now))
                     }
                     if (d.viaLegacy) merged = merged.copy(viaLegacy = true)

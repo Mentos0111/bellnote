@@ -708,7 +708,9 @@ export class SpaceDocMerge {
         } else {
           const merged = existing.clone();
           if (d.deviceId === snd) {
-            if (d.name.length > 0) {
+            // 自报名字只接受不旧于本机 revision 的文档：同 revision 的成员自改名照常接受，
+            // 更旧的快照是回声/重放，不能把域主刚设的新名字盖回旧名。
+            if (d.name.length > 0 && incoming.revision >= local.revision) {
               merged.name = d.name;
             }
             merged.lastSyncAt = Math.max(existing.lastSyncAt, now);

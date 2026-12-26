@@ -56,4 +56,42 @@ class SyncOwnerRenameDeviceTest {
         val afterStale = SpaceDocMerge.merge(selfRenamed, staleOwnerDoc, owner, member, "我的新名字", 6000)
         assertEquals("我的新名字", afterStale.device(member)?.name)
     }
+
+    @Test
+    fun owner_renamed_member_newName_survives_members_olderRevision_echo() {
+        val renamed = SpaceDocMerge.renameDeviceByOwner(doc(), owner, member, "妈妈的手机")!!
+        assertEquals(5L, renamed.revision)
+        // 成员改名前的旧 revision 快照（仍是旧名）在域主改名之后才回来
+        val oldMemberSnapshot = doc().copy(publisher = member)
+        val merged = SpaceDocMerge.merge(renamed, oldMemberSnapshot, member, owner, "域主手机", 5000)
+        assertEquals("旧 revision 的成员快照不能把域主设的新名盖回旧名", "妈妈的手机", merged.device(member)?.name)
+        assertEquals("旧回声不能让域主文档 revision 回退或虚增", 5L, merged.revision)
+    }
+
+    @Test
+    fun anySenders_olderRevision_echo_cannot_rollBack_ownName_sameRevision_selfRename_stillAccepted() {
+        val admin = id(2)
+        val local = doc().copy(
+            revision = 5,
+            devices = listOf(
+                SpaceDevice(owner, "域主新手机", SyncRole.OWNER),
+                SpaceDevice(admin, "管理者手机", SyncRole.ADMIN),
+                SpaceDevice(member, "未命名设备", SyncRole.MEMBER)
+            )
+        )
+        // 任意发送者（这里是域主）改名前的旧 revision 快照，不能把本机已记录的新名盖回旧名
+        val oldOwnerSnapshot = doc().copy(publisher = owner)
+        val merged = SpaceDocMerge.merge(local, oldOwnerSnapshot, owner, admin, "管理者手机", 5000)
+        assertEquals("旧 revision 的发送者快照不能回退其新名", "域主新手机", merged.device(owner)?.name)
+        assertEquals(5L, merged.revision)
+
+        // 普通成员自改名不 bump revision：同 revision 的发送者自报名字仍须接受
+        val before = doc()
+        val memberRenamed = SpaceDocMerge.renameDevice(before, member, "成员自改名")!!
+        assertEquals(4L, memberRenamed.revision)
+        val accepted = SpaceDocMerge.merge(
+            before, memberRenamed.copy(publisher = member), member, owner, "域主手机", 6000
+        )
+        assertEquals("同 revision 的成员自改名仍须接受", "成员自改名", accepted.device(member)?.name)
+    }
 }
