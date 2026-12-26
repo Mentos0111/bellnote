@@ -724,7 +724,7 @@ export class SpaceDocMerge {
           if (d.deviceId === snd) {
             // 只按名字自己的来源版本 nameRev 判新旧：域主改别的东西抬高文档 revision，不会丢掉
             // 成员还没被域主收到的自改名；旧快照的 revision 低于名字来源版本时则必须忽略。
-            if (d.name.length > 0 && incoming.revision >= existing.nameRev) {
+            if (d.name.length > 0 && d.name !== existing.name && incoming.revision >= existing.nameRev) {
               merged.name = d.name;
               merged.nameRev = Math.max(existing.nameRev, incoming.revision);
               senderNameAccepted = true;

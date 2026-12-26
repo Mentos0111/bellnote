@@ -444,7 +444,7 @@ object SpaceDocMerge {
                         // 发布者只能改自己的名字 / 最近同步时间；角色来自域主文档。
                         // 名字有自己的来源版本 nameRev：域主改别的东西把文档 revision 抬高，不会丢掉
                         // 成员还没被域主收到的自改名；旧快照的 revision 低于名字来源版本时则必须忽略。
-                        if (d.name.isNotEmpty() && incoming.revision >= mine.nameRev) {
+                        if (d.name.isNotEmpty() && d.name != mine.name && incoming.revision >= mine.nameRev) {
                             merged = merged.copy(
                                 name = d.name,
                                 nameRev = maxOf(mine.nameRev, incoming.revision)

@@ -166,4 +166,38 @@ class SyncOwnerRenameDeviceTest {
         assertEquals("新格式新名", merged.device(member)?.name)
         assertEquals(5L, merged.revision)
     }
+
+    @Test
+    fun sameNameBackfill_afterOwnerUnrelatedBump_doesNotRaiseNameRev_orBlockMembersNextSameRevisionRename() {
+        // 升级后旧 wire 兜底：双方 rev=4，所有设备 nameRev=4。
+        val base = doc().copy(devices = doc().devices.map { it.copy(nameRev = 4L) })
+        val ownerBumped = SpaceDocMerge.rename(base, owner, "新空间名")!!
+        assertEquals(5L, ownerBumped.revision)
+
+        // 成员收到域主 rev=5 文档（本地 rev=5，nameRev 仍为 4），随后自动回补一份同名的 rev=5 快照。
+        val memberAfterBump = SpaceDocMerge.merge(
+            base, ownerBumped.copy(publisher = owner), owner, member, "未命名设备", 5000
+        )
+        assertEquals(5L, memberAfterBump.revision)
+        assertEquals(4L, memberAfterBump.device(member)?.nameRev)
+        val ownerAfterBackfill = SpaceDocMerge.merge(
+            ownerBumped, memberAfterBump.copy(publisher = member), member, owner, "域主手机", 5100
+        )
+        // 同名回补不是改名：不得把 nameRev 4→5、不得把域主文档虚增到 rev=6。
+        assertEquals(5L, ownerAfterBackfill.revision)
+        assertEquals(4L, ownerAfterBackfill.device(member)?.nameRev)
+
+        // 成员在 rev=5 自改名（nameRev=max(4,5)=5）必须仍被域主接受，并广播 rev=6。
+        val memberSelfRenamed = SpaceDocMerge.renameDevice(memberAfterBump, member, "成员下一个新名")!!
+        assertEquals(5L, memberSelfRenamed.revision)
+        val ownerAfterRename = SpaceDocMerge.merge(
+            ownerAfterBackfill, memberSelfRenamed.copy(publisher = member), member, owner, "域主手机", 5200
+        )
+        assertEquals("成员下一个新名", ownerAfterRename.device(member)?.name)
+        assertEquals(6L, ownerAfterRename.revision)
+        val memberFinal = SpaceDocMerge.merge(
+            memberSelfRenamed, ownerAfterRename.copy(publisher = owner), owner, member, "成员下一个新名", 5300
+        )
+        assertEquals("成员下一个新名", memberFinal.device(member)?.name)
+    }
 }
