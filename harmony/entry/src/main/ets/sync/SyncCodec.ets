@@ -15,6 +15,8 @@ export const SNAP_MAGIC = 'BNSNAP01';
 export const SNAP_V1 = 1;
 export const SNAP_V2 = 2;
 export const SNAP_V3 = 3;
+/** v4：v2 的版本记录 + 空间文档 i32 长度 + 原始 UTF-8 字节（不再受 16KB 字符串上限）；小文档仍编 v3。 */
+export const SNAP_V4 = 4;
 
 class Sink {
   private buf: number[] = [];
@@ -246,7 +248,10 @@ export function encodeSnapshot(versions: SyncVersion[], doc: SpaceDoc | null = n
       break;
     }
   }
-  const format = doc !== null ? SNAP_V3 : (allV1 ? SNAP_V1 : SNAP_V2);
+  const docText = doc !== null ? SpaceDocCodec.encode(doc) : '';
+  const docBytes = doc !== null ? utf8Bytes(docText) : new Uint8Array(0);
+  const format = doc !== null ? (docBytes.length > MAX_STRING_BYTES ? SNAP_V4 : SNAP_V3) :
+    (allV1 ? SNAP_V1 : SNAP_V2);
   const sink = new Sink();
   sink.raw(utf8Bytes(SNAP_MAGIC));
   sink.u8(format);
@@ -255,10 +260,16 @@ export function encodeSnapshot(versions: SyncVersion[], doc: SpaceDoc | null = n
     if (i > 0 && compareVersion(sorted[i - 1], sorted[i]) >= 0) {
       throw new SyncFormatException('bad-order');
     }
-    writeVersion(sink, sorted[i], format === SNAP_V3 ? SNAP_V2 : format);
+    writeVersion(sink, sorted[i], format === SNAP_V3 || format === SNAP_V4 ? SNAP_V2 : format);
   }
-  if (format === SNAP_V3 && doc !== null) {
-    sink.str(SpaceDocCodec.encode(doc));
+  if (format === SNAP_V3) {
+    sink.str(docText);
+  } else if (format === SNAP_V4) {
+    if (docBytes.length > MAX_SNAPSHOT_BYTES) {
+      throw new SyncFormatException('too-large');
+    }
+    sink.i32(docBytes.length);
+    sink.raw(docBytes);
   }
   const out = sink.toBytes();
   if (out.length > MAX_SNAPSHOT_BYTES) {
@@ -283,7 +294,7 @@ export function decodeSnapshotWithDoc(bytes: Uint8Array): DecodedSnapshot {
     throw new SyncFormatException('bad-magic');
   }
   const format = src.u8();
-  if (format !== SNAP_V1 && format !== SNAP_V2 && format !== SNAP_V3) {
+  if (format !== SNAP_V1 && format !== SNAP_V2 && format !== SNAP_V3 && format !== SNAP_V4) {
     throw new SyncFormatException('bad-version');
   }
   const count = src.i32();
@@ -293,7 +304,7 @@ export function decodeSnapshotWithDoc(bytes: Uint8Array): DecodedSnapshot {
   const out: SyncVersion[] = [];
   const keys = new Set<string>();
   let prev: SyncVersion | null = null;
-  const versionFormat = format === SNAP_V3 ? SNAP_V2 : format;
+  const versionFormat = format === SNAP_V3 || format === SNAP_V4 ? SNAP_V2 : format;
   for (let i = 0; i < count; i++) {
     const v = readVersion(src, versionFormat);
     const err = validateVersion(v);
@@ -312,8 +323,17 @@ export function decodeSnapshotWithDoc(bytes: Uint8Array): DecodedSnapshot {
   }
   const res = new DecodedSnapshot();
   res.versions = out;
-  if (format === SNAP_V3) {
-    const raw = src.str();
+  if (format === SNAP_V3 || format === SNAP_V4) {
+    let raw = '';
+    if (format === SNAP_V3) {
+      raw = src.str();
+    } else {
+      const n = src.i32();
+      if (n < 0 || n > MAX_SNAPSHOT_BYTES) {
+        throw new SyncFormatException('bad-space-doc');
+      }
+      raw = decodeUtf8Strict(src.raw(n));
+    }
     const doc = SpaceDocCodec.decode(raw);
     if (doc === null) {
       throw new SyncFormatException('bad-space-doc');

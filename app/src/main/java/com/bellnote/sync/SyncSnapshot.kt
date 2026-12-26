@@ -24,6 +24,11 @@ object SyncSnapshot {
     const val FORMAT_VERSION_V2 = 2
     /** v3 = v2 的版本记录 + 末尾一个「空间文档」字符串（设备/角色/空间名/每条事项同步设置），不含待办正文。 */
     const val FORMAT_VERSION_V3 = 3
+    /**
+     * v4 = v2 的版本记录 + 末尾「空间文档」的 i32 长度 + 原始 UTF-8 字节。
+     * 空间文档不再受 u16 字符串 16KB 上限；小文档仍编 v3，尽量让旧客户端直接能读。
+     */
+    const val FORMAT_VERSION_V4 = 4
 
     /**
      * 旧签名（不带空间文档）：保持 v1/v2 逐字节兼容。
@@ -32,8 +37,11 @@ object SyncSnapshot {
     fun encode(versions: List<SyncVersion>, doc: SpaceDoc? = null): ByteArray {
         val sorted = versions.sortedWith(compareBy({ it.todoId }, { it.deviceId }, { it.seq }))
         SyncValidate.versions(sorted)?.let { throw SyncFormatException(it, "invalid snapshot: $it") }
+        val docText = doc?.let { SpaceDocCodec.encode(it) }
+        val docBytes = docText?.let { utf8(it) }
         val format = when {
             doc == null -> if (sorted.all { isV1Content(it.content) }) FORMAT_VERSION else FORMAT_VERSION_V2
+            docBytes!!.size > SyncLimits.MAX_STRING_BYTES -> FORMAT_VERSION_V4
             else -> FORMAT_VERSION_V3
         }
         val sink = Sink()
@@ -49,7 +57,14 @@ object SyncSnapshot {
             writeVersion(sink, v, format)
             prev = v
         }
-        if (format == FORMAT_VERSION_V3) sink.str(SpaceDocCodec.encode(doc!!))
+        if (format == FORMAT_VERSION_V3) {
+            sink.str(docText!!)
+        } else if (format == FORMAT_VERSION_V4) {
+            val bytes = docBytes!!
+            if (bytes.size > SyncLimits.MAX_SNAPSHOT_BYTES) throw SyncFormatException("too-large")
+            sink.i32(bytes.size)
+            sink.raw(bytes)
+        }
         val out = sink.toByteArray()
         if (out.size > SyncLimits.MAX_SNAPSHOT_BYTES) throw SyncFormatException("too-large")
         return out
@@ -62,7 +77,9 @@ object SyncSnapshot {
         val magic = src.raw(MAGIC.size)
         if (!magic.contentEquals(MAGIC)) throw SyncFormatException("bad-magic")
         val version = src.u8()
-        if (version != FORMAT_VERSION && version != FORMAT_VERSION_V2 && version != FORMAT_VERSION_V3) {
+        if (version != FORMAT_VERSION && version != FORMAT_VERSION_V2 &&
+            version != FORMAT_VERSION_V3 && version != FORMAT_VERSION_V4
+        ) {
             throw SyncFormatException("bad-version")
         }
         val count = src.i32()
@@ -70,7 +87,11 @@ object SyncSnapshot {
         val out = ArrayList<SyncVersion>(minOf(count, 4096))
         val keys = HashSet<String>()
         var prev: SyncVersion? = null
-        val versionFormat = if (version == FORMAT_VERSION_V3) FORMAT_VERSION_V2 else version
+        val versionFormat = if (version == FORMAT_VERSION_V3 || version == FORMAT_VERSION_V4) {
+            FORMAT_VERSION_V2
+        } else {
+            version
+        }
         for (i in 0 until count) {
             val v = readVersion(src, versionFormat)
             SyncValidate.version(v)?.let { throw SyncFormatException(it, "invalid version: $it") }
@@ -81,8 +102,14 @@ object SyncSnapshot {
             prev = v
         }
         var doc: SpaceDoc? = null
-        if (version == FORMAT_VERSION_V3) {
-            val raw = src.str()
+        if (version == FORMAT_VERSION_V3 || version == FORMAT_VERSION_V4) {
+            val raw = if (version == FORMAT_VERSION_V3) {
+                src.str()
+            } else {
+                val n = src.i32()
+                if (n < 0 || n > SyncLimits.MAX_SNAPSHOT_BYTES) throw SyncFormatException("bad-space-doc")
+                decodeUtf8(src.raw(n))
+            }
             doc = SpaceDocCodec.decode(raw) ?: throw SyncFormatException("bad-space-doc")
             if (doc.ownerDevice.isNotEmpty() && !SyncIds.isHexId(doc.ownerDevice)) throw SyncFormatException("bad-space-doc")
             for (d in doc.devices) if (!SyncIds.isHexId(d.deviceId)) throw SyncFormatException("bad-space-doc")
@@ -276,5 +303,24 @@ object SyncSnapshot {
         } catch (e: CharacterCodingException) {
             throw SyncFormatException("bad-string")
         }
+    }
+}
+
+/**
+ * 两台设备共用的「内容状态指纹」：忽略各机自己的 publisher 和 lastSyncAt，只比较真正的同步内容。
+ * 收到快照时必须用同一归一化口径（不能直接 sha256 原始字节，因为原始字节里的 pub= 是发送方）。
+ */
+object SyncStateDigest {
+    fun normalizedDoc(doc: SpaceDoc?): SpaceDoc? = doc?.copy(
+        publisher = "",
+        devices = doc.devices.map { it.copy(lastSyncAt = 0L) }
+    )
+
+    fun of(versions: List<SyncVersion>, doc: SpaceDoc?): String =
+        SyncDigest.sha256Hex(SyncSnapshot.encode(versions, normalizedDoc(doc)))
+
+    fun ofSnapshot(snapshotBytes: ByteArray): String {
+        val (versions, doc) = SyncSnapshot.decodeWithDoc(snapshotBytes)
+        return of(versions, doc)
     }
 }

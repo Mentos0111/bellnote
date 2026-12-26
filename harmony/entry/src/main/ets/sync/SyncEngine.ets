@@ -642,8 +642,24 @@ export class SyncEngine {
     }
     b.doc = pub;
     b.bytes = encodeSnapshot(b.versions, pub);
-    b.digest = sha256Hex(b.bytes);
+    // 状态摘要忽略各机自己的 publisher 与 lastSyncAt；实际发布字节 b.bytes 仍带本机 publisher/touch。
+    b.digest = this.normalizedDigest(b.versions, pub);
     return b;
+  }
+
+  /** 两台设备共用的内容状态摘要：与 Android SyncStateDigest 同口径。 */
+  private normalizedDigest(versions: SyncVersion[], doc: SpaceDoc | null): string {
+    if (doc === null) {
+      return sha256Hex(encodeSnapshot(versions, null));
+    }
+    const devs: SpaceDevice[] = [];
+    for (let i = 0; i < doc.devices.length; i++) {
+      const d = doc.devices[i].clone();
+      d.lastSyncAt = 0;
+      devs.push(d);
+    }
+    const stable = SpaceDocMerge.copyDoc(doc, devs, doc.events, doc.leftDevices, '');
+    return sha256Hex(encodeSnapshot(versions, stable));
   }
 
   private async setLastResult(p: preferences.Preferences, text: string, at: number): Promise<void> {
@@ -1307,8 +1323,10 @@ export class SyncEngine {
     let notified = false;
     if (prepared) {
       try {
-        const r = await this.syncNow();
-        notified = r.ok;
+        // 退出公告只发布、不拉取/应用对方快照：避免域主文档覆盖刚写的 leftDevices，
+        // 也避免因本机在 leftDevices 中而把自己已收到的同步副本当隐藏项清掉。
+        const r = await this.syncNow(false);
+        notified = r.ok && r.sent > 0;
       } catch (e) {
         notified = false;
       }
@@ -2327,10 +2345,10 @@ export class SyncEngine {
    * 捕捉本机改动 → GET 专用主题缓存 → 组包 → 逐个新快照 inspect/apply → 需要时发布整包 → 落游标/摘要。
    * 任何失败如实返回 error 机器码，不写成功摘要。
    */
-  async syncNow(): Promise<NetSyncResult> {
+  async syncNow(pullIncoming: boolean = true): Promise<NetSyncResult> {
     const release = await SYNC_GATE.acquire();
     try {
-      return await this.syncNowLocked();
+      return await this.syncNowLocked(pullIncoming);
     } finally {
       release();
     }
@@ -2343,7 +2361,7 @@ export class SyncEngine {
    * 本机错误（SyncLocalException：ledger-read-failed/version-read-failed/links-read-failed/baseline-read-failed/
    * sync-not-ready/pending-unsynced…）与内部异常一律 error=code、游标不前进（advance=false）、ok=false、不 markSeen，下轮重试。
    */
-  private async syncNowLocked(): Promise<NetSyncResult> {
+  private async syncNowLocked(pullIncoming: boolean = true): Promise<NetSyncResult> {
     const res = new NetSyncResult();
     const p = await this.prefs();
     const space = await this.loadSpace(p);
@@ -2386,15 +2404,17 @@ export class SyncEngine {
     }
     const previousCursor = Math.floor(await this.getNum(p, 'last_fetch_seconds', 0));
     let fetched: RemoteMessage[] = [];
-    try {
-      fetched = await wire.fetchMessages(previousCursor);
-    } catch (e) {
-      const code = e instanceof WireException ? (e as WireException).reason : 'net-error';
-      await p.put('net_last_error', code);
-      await p.put('net_last_error_at', Date.now());
-      await p.flush();
-      res.error = code;
-      return res;
+    if (pullIncoming) {
+      try {
+        fetched = await wire.fetchMessages(previousCursor);
+      } catch (e) {
+        const code = e instanceof WireException ? (e as WireException).reason : 'net-error';
+        await p.put('net_last_error', code);
+        await p.put('net_last_error_at', Date.now());
+        await p.flush();
+        res.error = code;
+        return res;
+      }
     }
 
     let error = '';
@@ -2445,10 +2465,11 @@ export class SyncEngine {
       if (!tracker.isNew(snapId)) {
         continue;
       }
-      const snapDigest = sha256Hex(snapshot);
       // 第二段：inspect/apply。SyncFormatException（非 SyncLocalException）= 包内容校验不过 → 记 seen+忽略；
       // SyncLocalException / 其它异常 = 本机错误 → 不 markSeen、不前进游标、整轮失败。
       try {
+        const incomingDecoded = decodeSnapshotWithDoc(snapshot);
+        const snapDigest = this.normalizedDigest(incomingDecoded.versions, incomingDecoded.doc);
         const insp = await this.inspectImportLocked(pkg);
         const rep = await this.applyImportLocked(insp);
         res.added += rep.added;

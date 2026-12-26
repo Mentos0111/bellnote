@@ -492,6 +492,8 @@ object CalendarCapturePolicy {
 object CalendarApplyPolicy {
     enum class Action {
         SKIP_CONFLICT, SKIP_READONLY, SKIP_UNAVAILABLE, SKIP_INVALID_LOCAL, SKIP_MISSING,
+        /** 本机原件已被删，但对端在冲突里明确选了覆盖本机墓碑的活版本 → 按这个活版本重建原件。 */
+        RESTORE_ORIGINAL,
         APPLY_ORIGINAL, APPLY_MIRROR, DELETE_ORIGINAL, DELETE_MIRROR
     }
 
@@ -502,14 +504,17 @@ object CalendarApplyPolicy {
         desiredReadOnly: Boolean,
         lookupAvailable: Boolean,
         existingLocal: Boolean,
-        localValid: Boolean
+        localValid: Boolean,
+        resolvedLiveReplacesLocalTombstone: Boolean = false
     ): Action {
         if (conflict) return Action.SKIP_CONFLICT
         if (!lookupAvailable && (rowOwnerLocal || desiredPresent)) return Action.SKIP_UNAVAILABLE
         if (rowOwnerLocal) {
             if (desiredPresent) {
                 if (desiredReadOnly) return Action.SKIP_READONLY
-                if (!existingLocal) return Action.SKIP_MISSING
+                if (!existingLocal) {
+                    return if (resolvedLiveReplacesLocalTombstone) Action.RESTORE_ORIGINAL else Action.SKIP_MISSING
+                }
                 if (!localValid) return Action.SKIP_INVALID_LOCAL
                 return Action.APPLY_ORIGINAL
             }

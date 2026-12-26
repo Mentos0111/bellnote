@@ -664,7 +664,10 @@ class SyncEngine(context: Context) {
         var notified = false
         if (noticePrepared) {
             try {
-                notified = syncNow().ok
+                // 只发布带「我已退出」的快照，不拉/应用对方快照：否则域主文档会把刚写的退出公告覆盖掉，
+                // 非域主快照又可能让本机因 leftDevices 把自己已收到的同步副本清掉。
+                val result = syncNow(pullIncoming = false)
+                notified = result.ok && result.sent > 0
             } catch (e: Exception) {
                 notified = false
             }
@@ -843,6 +846,7 @@ class SyncEngine(context: Context) {
         }
         val db = repo.database()
         val deviceId0 = SyncPrefs.deviceId(app)
+        val reviveIds = reviveIdsFor(fresh.plan.outcomes, fresh.plan.mergedVersions)
         val hiddenIds = repo.loadVersions().map { it.todoId }.distinct()
             .filter { !SyncVisibility.localVisible(fresh.doc, it, deviceId0) }.toSet()
         var added = 0
@@ -852,7 +856,7 @@ class SyncEngine(context: Context) {
         try {
             for ((from, to) in fresh.plan.rekeys) repo.relinkLedger(db, from, to)
             SyncDb.replaceAll(db, fresh.plan.mergedVersions)
-            val applied = applyLedgerLocked(db, fresh.plan.outcomes)
+            val applied = applyLedgerLocked(db, fresh.plan.outcomes, reviveIds)
             added = applied.added
             changed = applied.changed
             deleted = applied.deleted
@@ -870,6 +874,8 @@ class SyncEngine(context: Context) {
                 SyncPrefs.setDeviceName(app, authoritativeName)
             }
         }
+        // 事务成功提交后才解除「删过不许复活」：对端在冲突里选活版本、且新版本严格覆盖本机墓碑。
+        for (id in reviveIds) SyncPrefs.unmarkDeletedForever(app, id)
         val calendarFailures = processPendingCalendarLocked() + reconcileCalendarLocked()
         refreshSummaryCacheLocked()
         // 报告口径用与预览同一份 diff（含系统日历记录；applyLedgerLocked 只落 Bellnote 账本）
@@ -902,6 +908,7 @@ class SyncEngine(context: Context) {
         var added = 0
         var changed = 0
         var deleted = 0
+        var reviveIds: Set<String> = emptySet()
         db.beginTransaction()
         try {
             val all = SyncDb.loadAll(db)
@@ -915,8 +922,10 @@ class SyncEngine(context: Context) {
             }
             // B5：已勾选但本机缺版本的旧待办（例如上次写一半）在这里补写；失败下次再试。
             repairMissingVersionsLocked(db)
-            val outcomes = SyncLedger(SyncVisibility.filterLocalVersions(doc, SyncDb.loadAll(db), deviceId)).outcomes()
-            val applied = applyLedgerLocked(db, outcomes)
+            val visibleNow = SyncVisibility.filterLocalVersions(doc, SyncDb.loadAll(db), deviceId)
+            val outcomes = SyncLedger(visibleNow).outcomes()
+            reviveIds = reviveIdsFor(outcomes, visibleNow)
+            val applied = applyLedgerLocked(db, outcomes, reviveIds)
             added = applied.added
             changed = applied.changed
             deleted = applied.deleted
@@ -924,6 +933,7 @@ class SyncEngine(context: Context) {
         } finally {
             db.endTransaction()
         }
+        for (id in reviveIds) SyncPrefs.unmarkDeletedForever(app, id)
         val failures = processPendingCalendarLocked() + reconcileCalendarLocked()
         refreshSummaryCacheLocked()
         if (added > 0 || changed > 0 || deleted > 0) TodoEvents.notifyChanged("同步恢复")
@@ -981,7 +991,7 @@ class SyncEngine(context: Context) {
     }
 
     private fun stateDigestLocked(): String =
-        SyncDigest.sha256Hex(SyncSnapshot.encode(outgoingVersionsLocked(), publishDocLocked()))
+        SyncStateDigest.of(outgoingVersionsLocked(), SyncPrefs.spaceDoc(app))
 
     private fun persistTrackerLocked(tracker: RemoteSyncTracker) {
         SyncPrefs.setPublishedDigest(app, tracker.publishedDigest())
@@ -999,7 +1009,7 @@ class SyncEngine(context: Context) {
      *    不每次都下载整份缓存（缓存可能超过响应上限）；重复/旧快照靠已验证的 snapshotId 忽略。
      * 发布中途失败不写 published_digest / last_published_at，下次会重新导出新 nonce 的整包重发；不写假成功。
      */
-    fun syncNow(): NetSyncResult {
+    fun syncNow(pullIncoming: Boolean = true): NetSyncResult {
         val space = SyncPrefs.space(app) ?: return NetSyncResult(false, error = "not-enabled")
         val tracker = RemoteSyncTracker(
             SyncPrefs.publishedDigest(app),
@@ -1022,7 +1032,10 @@ class SyncEngine(context: Context) {
             }
         }
         val previousCursor = SyncPrefs.lastFetchSeconds(app)
-        val fetched: List<SyncRemoteMessage> = try {
+        // 退出公告只发不拉：拉下来的对方快照会改写 leftDevices 或触发隐藏清理，退出方不应在此时应用它们。
+        val fetched: List<SyncRemoteMessage> = if (!pullIncoming) {
+            emptyList()
+        } else try {
             wire.fetchMessages(previousCursor)
         } catch (e: SyncWireException) {
             SyncPrefs.setLastNetError(app, e.reason)
@@ -1074,8 +1087,9 @@ class SyncEngine(context: Context) {
                     continue
                 }
                 if (!tracker.isNew(snapId)) continue
-                val snapDigest = SyncDigest.sha256Hex(snapshotBytes)
                 try {
+                    // 收到的快照按与 stateDigestLocked 相同的口径归一化（清 publisher、lastSyncAt 归零）。
+                    val snapDigest = SyncStateDigest.ofSnapshot(snapshotBytes)
                     val inspection = inspectImport(pkg)
                     // 远端落库不再从 applyImport 反向排一轮自动同步；本轮末尾统一判断是否回发。
                     val report = applyImport(inspection, requestAutoSync = false)
@@ -1182,11 +1196,25 @@ class SyncEngine(context: Context) {
 
     private data class LedgerApplyCounts(val added: Int, val changed: Int, val deleted: Int)
 
+    /** 对端 resolve 出覆盖本机墓碑的活版本：本次允许通过 deleted_forever，事务成功后才解标。 */
+    private fun reviveIdsFor(outcomes: List<TodoOutcome>, versions: Collection<SyncVersion>): Set<String> {
+        val localDevice = SyncPrefs.deviceId(app)
+        return outcomes.asSequence().filter {
+            SyncPrefs.isDeletedForever(app, it.todoId) &&
+                SyncAccessRules.resolvedLiveReplacesLocalTombstone(it, localDevice, versions)
+        }.map { it.todoId }.toSet()
+    }
+
     /**
      * 把合并结论写进 todos 账本行（只改行，不写版本、不碰系统日历）。
      * 必须在调用方已开的 SQLite 事务里调；同步层写行一律走 applyRemote*（不产回声版本）。
+     * [allowRevive] 仅限本次已由对端 resolve 活版本严格覆盖本机墓碑的事项；事务成功前不解除标记。
      */
-    private fun applyLedgerLocked(db: SQLiteDatabase, outcomes: List<TodoOutcome>): LedgerApplyCounts {
+    private fun applyLedgerLocked(
+        db: SQLiteDatabase,
+        outcomes: List<TodoOutcome>,
+        allowRevive: Set<String> = emptySet()
+    ): LedgerApplyCounts {
         var added = 0
         var changed = 0
         var deleted = 0
@@ -1201,8 +1229,9 @@ class SyncEngine(context: Context) {
             val activeRow = activeById[o.todoId]
             val current = activeRow?.let { contentOf(it) }
             if (desired != null) {
-                // 本机亲手删过（墓碑删除是最终的）：别的设备再发来“还活着”的旧内容也不许复活。
-                if (SyncPrefs.isDeletedForever(app, o.todoId)) continue
+                // 本机亲手删过：普通旧活版本回声不许复活；只有对端 resolve 出严格覆盖本机墓碑的
+                // 活版本（调用方已在事务成功后才解标）才放行。
+                if (SyncPrefs.isDeletedForever(app, o.todoId) && o.todoId !in allowRevive) continue
                 if (current != null && current == desired) continue
                 if (activeRow == null) {
                     val stale = store.findBySyncId(o.todoId)
@@ -1846,6 +1875,7 @@ class SyncEngine(context: Context) {
             val existing = live != null
             val localContent = live?.let { CalendarScope.toContent(it, deviceId) }
             val localValid = !existing || localContent != null
+            val resolvedLive = SyncAccessRules.resolvedLiveReplacesLocalTombstone(o, deviceId, ledger.all())
             val action = CalendarApplyPolicy.decide(
                 conflict = false,
                 desiredPresent = desired != null,
@@ -1853,7 +1883,8 @@ class SyncEngine(context: Context) {
                 desiredReadOnly = desiredReadOnly,
                 lookupAvailable = true,
                 existingLocal = existing,
-                localValid = localValid
+                localValid = localValid,
+                resolvedLiveReplacesLocalTombstone = resolvedLive
             )
             var ok = true
             when (action) {
@@ -1869,6 +1900,21 @@ class SyncEngine(context: Context) {
                     // 若还有没落库的可写远端 head，记成已对齐，让下一次 capture 能把「本机确实删了」写成墓碑传出去。
                     if (row.ownerLocal && desired != null && !desiredReadOnly) {
                         SyncDb.saveCalendarMap(db, row.copy(appliedHash = signatureForApply(desired)))
+                    }
+                }
+                CalendarApplyPolicy.Action.RESTORE_ORIGINAL -> {
+                    // 对端 resolve 的活版本已严格覆盖本机墓碑：本机删掉的原件按活版本重建，
+                    // 不能像普通 SKIP_MISSING 那样只记 appliedHash 然后让下一轮 capture 再出墓碑。
+                    val d = desired!!
+                    val newEventId = if (row.calendarId > 0) {
+                        try { calendars.insertSyncEvent(d, row.calendarId) } catch (e: Exception) { -1L }
+                    } else -1L
+                    if (newEventId > 0) {
+                        SyncDb.saveCalendarMap(
+                            db, row.copy(eventId = newEventId, appliedHash = signatureForApply(d))
+                        )
+                    } else {
+                        ok = false
                     }
                 }
                 CalendarApplyPolicy.Action.APPLY_ORIGINAL -> {

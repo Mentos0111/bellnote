@@ -160,4 +160,29 @@ class SyncSnapshotTest {
             SyncSnapshot.encode(listOf(good.copy(content = good.content.copy(title = ""))))
         }
     }
+
+    @Test
+    fun spaceDocBeyond16KB_usesV4AndRoundTrips_whileSmallDocsStayV3() {
+        fun docWith(events: Int): SpaceDoc {
+            val ids = (1..events).map { it.toString(16).padStart(32, '0') }
+            return SpaceDoc(
+                name = "大空间", ownerDevice = devA, revision = 1L,
+                devices = listOf(SpaceDevice(devA, "手机", SyncRole.OWNER)),
+                events = ids.associateWith {
+                    EventMeta(it, devA, EventSyncPolicy(enabled = true, targets = null), rev = 1L, updatedBy = devA)
+                }
+            )
+        }
+        val small = docWith(2)
+        val smallBytes = SyncSnapshot.encode(emptyList(), small)
+        assertEquals("小文档仍用 v3，老客户端可读", SyncSnapshot.FORMAT_VERSION_V3, SyncSnapshot.formatVersionOf(smallBytes))
+        assertEquals(small, SyncSnapshot.decodeWithDoc(smallBytes).second)
+
+        // 超过 u16 字符串 16KB 上限的空间文档（审查员 D 的 2 设备 147 条已复现 bad-string）。
+        val big = docWith(200)
+        val bigBytes = SyncSnapshot.encode(emptyList(), big)
+        assertEquals("超过 16KB 的空间文档用 v4 长度字段", 4, SyncSnapshot.formatVersionOf(bigBytes))
+        assertEquals(big, SyncSnapshot.decodeWithDoc(bigBytes).second)
+        expectCode("trailing-bytes") { SyncSnapshot.decodeWithDoc(bigBytes + byteArrayOf(7)) }
+    }
 }

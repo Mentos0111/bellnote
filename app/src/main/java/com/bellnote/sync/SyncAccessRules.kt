@@ -139,6 +139,24 @@ object SyncAccessRules {
         // 创建者本机那份永远不删（它永远在名单里；取消勾选也只是本地不分享）
         return (was - now) - creatorDevice
     }
+
+    /**
+     * 对端已经在冲突里明确选了「活版本」，生成的新版本严格覆盖了本机自己的墓碑。
+     * 只有这种情形才能解除本机 deleted_forever / 让缺失的本机日历原件按活版本重建；
+     * 未解决冲突、普通旧活版本回声、对端选删除，都不算。
+     */
+    fun resolvedLiveReplacesLocalTombstone(
+        outcome: TodoOutcome,
+        localDevice: String,
+        versions: Collection<SyncVersion>
+    ): Boolean {
+        if (outcome.conflict || outcome.content?.present != true) return false
+        val localTombstones = versions.filter {
+            it.todoId == outcome.todoId && it.deviceId == localDevice && !it.content.present
+        }
+        if (localTombstones.isEmpty()) return false
+        return outcome.heads.any { head -> localTombstones.any { tomb -> VersionMath.supersedes(head, tomb) } }
+    }
 }
 
 /** 空间名规则：1～20 字，仅域主可改；可重名，重名列表自动加短编号。 */
