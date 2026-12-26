@@ -69,6 +69,8 @@
 
    发完还有一个 `verify` 任务自动核对：Release 不是草稿、附件在、大小正常、有 SHA-256、说明里带版本号，任何一项不对就红。不用人肉去看。
 
+- **鸿蒙 HAP 默认不发**：只有负责人**本次发版前明确说“发鸿蒙版”**才附。没说就只发 Android APK，不补传、不让 workflow 默认带 HAP（2026-12-27 负责人定）。明确要发时，发版完成后用最新源码 `hvigor assembleHap` 编出**未签名** HAP，再手动运行 `.\tools\py.cmd scripts\attach_harmony_hap.py --tag v<版本> --file ...` 挂到同一 GitHub Release，并追加“未签名、需自行签名”的说明与 SHA-256（签名方法见 `docs\harmony-unsigned-signing.md`）。不得把未签名/调试签名包写成普通用户可直接安装，也不要擅自寻找或使用发布签名材料。
+
 - **安全问题**：报告方式写在根目录 `SECURITY.md`（GitHub 的私密报告入口）。不要在 issue 里贴复现细节。
 
 - **版本号必须先问本人**，不要自己定（2026-11-13 因自作主张发 3.18 返工过一次）。
