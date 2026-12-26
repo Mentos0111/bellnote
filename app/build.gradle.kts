@@ -15,6 +15,9 @@ plugins {
 // 不代表发布版本。改这个默认值不影响发布——发布永远以 tag 为准。
 // versionCode 由 versionName 推导：major*10000 + minor*100 + patch（3.12 → 31200），
 // 单调递增、可读、能从号反推版本，不用人肉 +1。
+// 注意（2026-12-26 负责人批准，系统复盘提案 A1）：rc 后缀不参与 versionCode ——
+// 同一数字版本的 rc.N 和正式版同码（3.22.2-rc.5/rc.6/3.22.2 都是 32202），更新提示不会弹；
+// 候选测试版请直接用下一档版本号（如 3.22.3-rc.1），不要在同一版本下继续叠 rc.N。算法不改。
 val bellnoteDefaultVersionName = "3.22.2"
 
 fun bellnoteNormalizeVersion(raw: String): String {
