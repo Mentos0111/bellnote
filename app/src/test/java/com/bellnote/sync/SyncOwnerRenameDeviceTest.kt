@@ -30,6 +30,7 @@ class SyncOwnerRenameDeviceTest {
         assertEquals(member, next.device(member)?.deviceId)
         assertEquals(SyncRole.MEMBER, next.device(member)?.role)
         assertEquals(5L, next.revision)
+        assertEquals("域主改名要把名字来源版本锚在新 revision", 5L, next.device(member)?.nameRev)
     }
 
     @Test
@@ -74,7 +75,7 @@ class SyncOwnerRenameDeviceTest {
         val local = doc().copy(
             revision = 5,
             devices = listOf(
-                SpaceDevice(owner, "域主新手机", SyncRole.OWNER),
+                SpaceDevice(owner, "域主新手机", SyncRole.OWNER, nameRev = 5),
                 SpaceDevice(admin, "管理者手机", SyncRole.ADMIN),
                 SpaceDevice(member, "未命名设备", SyncRole.MEMBER)
             )
@@ -93,5 +94,76 @@ class SyncOwnerRenameDeviceTest {
             before, memberRenamed.copy(publisher = member), member, owner, "域主手机", 6000
         )
         assertEquals("同 revision 的成员自改名仍须接受", "成员自改名", accepted.device(member)?.name)
+    }
+
+    @Test
+    fun member_selfRename_survivesOwnerUnrelatedRevisionBump() {
+        // 成员在 rev=4 自改名（普通成员按设计不升 revision）；域主还没收到，就先因别的事把文档升到 rev=5。
+        val memberRenamed = SpaceDocMerge.renameDevice(doc(), member, "成员新名")!!
+        val ownerBumped = SpaceDocMerge.rename(doc(), owner, "新空间名")!!
+        assertEquals(4L, memberRenamed.revision)
+        assertEquals(5L, ownerBumped.revision)
+
+        // 域主随后收到成员 rev=4 的旧快照：名字归属没被域主的「无关 bump」改过，仍应接受并广播 rev=6。
+        val merged = SpaceDocMerge.merge(
+            ownerBumped, memberRenamed.copy(publisher = member), member, owner, "域主手机", 5000
+        )
+        assertEquals("成员自改名不能因域主无关 revision 提升而丢失", "成员新名", merged.device(member)?.name)
+        assertEquals(6L, merged.revision)
+        assertEquals("新空间名", merged.name)
+
+        // 成员收到域主广播后，两端收敛到成员的新名。
+        val onMember = SpaceDocMerge.merge(
+            memberRenamed, merged.copy(publisher = owner), owner, member, "成员新名", 6000
+        )
+        assertEquals("成员新名", onMember.device(member)?.name)
+        assertEquals(6L, onMember.revision)
+    }
+
+    @Test
+    fun owner_rename_is_not_undone_by_member_echo_at_old_or_intermediate_revision_after_accepting_selfRename() {
+        val renamed = SpaceDocMerge.renameDeviceByOwner(doc(), owner, member, "域主新名")!!
+        // 成员改名前（rev=4）的回声不应把域主新名盖回去。
+        val oldEcho = doc().copy(publisher = member)
+        val afterOld = SpaceDocMerge.merge(renamed, oldEcho, member, owner, "域主手机", 5000)
+        assertEquals("域主新名", afterOld.device(member)?.name)
+        assertEquals(5L, afterOld.revision)
+
+        // 域主吸收成员 rev=4 自改名并广播 rev=6 后，成员收到域主无关 bump rev=5（旧名）再发出的回声，
+        // 已被锚在 rev=6 的名字来源版本挡住（晚到的 rev=5 旧名不能回退刚收下的名字）。
+        val memberRenamed = SpaceDocMerge.renameDevice(doc(), member, "成员新名")!!
+        val ownerBumped = SpaceDocMerge.rename(doc(), owner, "新空间名")!!
+        val accepted = SpaceDocMerge.merge(
+            ownerBumped, memberRenamed.copy(publisher = member), member, owner, "域主手机", 6000
+        )
+        val memberAfterOwnerBump = SpaceDocMerge.merge(
+            memberRenamed, ownerBumped.copy(publisher = owner), owner, member, "成员新名", 6100
+        )
+        val afterLateEcho = SpaceDocMerge.merge(
+            accepted, memberAfterOwnerBump.copy(publisher = member), member, owner, "域主手机", 6200
+        )
+        assertEquals("新空间名", afterLateEcho.name)
+        assertEquals("成员新名", afterLateEcho.device(member)?.name)
+        assertEquals(6L, afterLateEcho.revision)
+    }
+
+    @Test
+    fun legacy_dev_line_without_nameRev_decodes_conservatively_to_doc_revision_and_roundTrips() {
+        val renamed = SpaceDocMerge.renameDeviceByOwner(doc(), owner, member, "新格式新名")!!
+        // 模拟升级前旧客户端写出的 dev= 行（没有第 6 列 nameRev）。
+        val oldWire = SpaceDocCodec.encode(renamed).lineSequence().joinToString("\n") { line ->
+            if (line.startsWith("dev=")) line.substringBeforeLast('\t') else line
+        }
+        val decoded = SpaceDocCodec.decode(oldWire)
+        assertNotNull(decoded)
+        assertEquals("旧文档无 nameRev 时按当前 revision 保守兜底", 5L, decoded!!.device(member)?.nameRev)
+        assertEquals("新格式编解码保留 nameRev", decoded.device(member)?.nameRev, SpaceDocCodec.decode(SpaceDocCodec.encode(decoded))?.device(member)?.nameRev)
+        // 升级后：成员改名前（rev=4，旧格式）的回声仍不能把域主新名盖回去。
+        val oldEcho = SpaceDocCodec.encode(doc().copy(publisher = member)).lineSequence().joinToString("\n") { line ->
+            if (line.startsWith("dev=")) line.substringBeforeLast('\t') else line
+        }
+        val merged = SpaceDocMerge.merge(decoded, SpaceDocCodec.decode(oldEcho), member, owner, "域主手机", 7000)
+        assertEquals("新格式新名", merged.device(member)?.name)
+        assertEquals(5L, merged.revision)
     }
 }

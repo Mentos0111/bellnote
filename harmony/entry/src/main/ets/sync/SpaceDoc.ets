@@ -102,6 +102,8 @@ export class SpaceDevice {
   role: string = ROLE_PENDING;
   viaLegacy: boolean = false;
   lastSyncAt: number = 0;
+  /** 显示名自己的来源版本（对齐 Android）：域主改名写新 revision，成员自改名沿用当前 revision。 */
+  nameRev: number = 0;
 
   clone(): SpaceDevice {
     const d = new SpaceDevice();
@@ -110,6 +112,7 @@ export class SpaceDevice {
     d.role = this.role;
     d.viaLegacy = this.viaLegacy;
     d.lastSyncAt = this.lastSyncAt;
+    d.nameRev = this.nameRev;
     return d;
   }
 }
@@ -224,12 +227,14 @@ export class SpaceDoc {
     const a: string[] = [];
     for (let i = 0; i < this.devices.length; i++) {
       const d = this.devices[i];
-      a.push(d.deviceId + '|' + d.name + '|' + d.role + '|' + (d.viaLegacy ? '1' : '0'));
+      a.push(d.deviceId + '|' + d.name + '|' + d.role + '|' + (d.viaLegacy ? '1' : '0') + '|' +
+        Math.floor(d.nameRev).toString());
     }
     const b: string[] = [];
     for (let i = 0; i < other.devices.length; i++) {
       const d = other.devices[i];
-      b.push(d.deviceId + '|' + d.name + '|' + d.role + '|' + (d.viaLegacy ? '1' : '0'));
+      b.push(d.deviceId + '|' + d.name + '|' + d.role + '|' + (d.viaLegacy ? '1' : '0') + '|' +
+        Math.floor(d.nameRev).toString());
     }
     a.sort();
     b.sort();
@@ -307,7 +312,8 @@ export class SpaceDocCodec {
     for (let i = 0; i < devs.length; i++) {
       const d = devs[i];
       sb += 'dev=' + d.deviceId + '\t' + d.role + '\t' + (d.viaLegacy ? '1' : '0') + '\t' +
-        Math.floor(d.lastSyncAt).toString() + '\t' + SpaceDocCodec.enc(d.name) + '\n';
+        Math.floor(d.lastSyncAt).toString() + '\t' + SpaceDocCodec.enc(d.name) + '\t' +
+        Math.floor(d.nameRev).toString() + '\n';
     }
     const left = Array.from(doc.leftDevices);
     left.sort();
@@ -399,6 +405,9 @@ export class SpaceDocCodec {
             d.viaLegacy = p[2] === '1';
             const t = parseInt(p[3], 10);
             d.lastSyncAt = isNaN(t) ? 0 : t;
+            const nr = p.length >= 6 ? parseInt(p[5], 10) : NaN;
+            // 缺列/坏值按文档 revision 兜底，保守保护域主已设的新名不被旧快照盖回。
+            d.nameRev = p.length >= 6 && !isNaN(nr) && nr >= 0 ? nr : doc.revision;
             doc.devices.push(d);
           }
         } else if (key === 'ev') {
@@ -680,6 +689,7 @@ export class SpaceDocMerge {
 
     // 3) 设备表：可信域主的新文档是权威快照（被移出/换锁后的残留会被移除）；否则只并集+公告。
     const map = new Map<string, SpaceDevice>();
+    let senderNameAccepted = false;
     if (acceptProtected) {
       for (let i = 0; i < incoming.devices.length; i++) {
         const d = incoming.devices[i];
@@ -703,15 +713,21 @@ export class SpaceDocMerge {
         if (existing === undefined) {
           const nd = d.clone();
           nd.role = d.viaLegacy ? ROLE_MEMBER : ROLE_PENDING;
+          if (d.deviceId === snd && d.name.length > 0) {
+            senderNameAccepted = true;
+            nd.nameRev = Math.max(d.nameRev, incoming.revision);
+          }
           nd.lastSyncAt = d.deviceId === snd ? Math.max(d.lastSyncAt, now) : d.lastSyncAt;
           map.set(d.deviceId, nd);
         } else {
           const merged = existing.clone();
           if (d.deviceId === snd) {
-            // 自报名字只接受不旧于本机 revision 的文档：同 revision 的成员自改名照常接受，
-            // 更旧的快照是回声/重放，不能把域主刚设的新名字盖回旧名。
-            if (d.name.length > 0 && incoming.revision >= local.revision) {
+            // 只按名字自己的来源版本 nameRev 判新旧：域主改别的东西抬高文档 revision，不会丢掉
+            // 成员还没被域主收到的自改名；旧快照的 revision 低于名字来源版本时则必须忽略。
+            if (d.name.length > 0 && incoming.revision >= existing.nameRev) {
               merged.name = d.name;
+              merged.nameRev = Math.max(existing.nameRev, incoming.revision);
+              senderNameAccepted = true;
             }
             merged.lastSyncAt = Math.max(existing.lastSyncAt, now);
           }
@@ -744,9 +760,13 @@ export class SpaceDocMerge {
         const nd = cur.clone();
         nd.role = localDevice === owner ? ROLE_OWNER : cur.role;
         // 只有比本机更新的域主文档才能用它的名字；同 revision 的旧快照 / 我自己刚改的名字不能互相盖掉。
+        // nameRev 要跟着被采用的那个名字走。
         const ownerNewer = acceptProtected && incoming.revision > local.revision;
-        nd.name = ownerNewer ? (cur.name.trim().length > 0 ? cur.name : localName) :
-          (localName.trim().length > 0 ? localName : cur.name);
+        const keepOwnerName = ownerNewer && cur.name.trim().length > 0;
+        const prevLocal = local.device(localDevice);
+        const localNameRev = prevLocal === null ? 0 : prevLocal.nameRev;
+        nd.name = keepOwnerName ? cur.name : (localName.trim().length > 0 ? localName : cur.name);
+        nd.nameRev = keepOwnerName ? cur.nameRev : (localName.trim().length > 0 ? localNameRev : cur.nameRev);
         nd.lastSyncAt = Math.max(cur.lastSyncAt, now);
         map.set(localDevice, nd);
       }
@@ -854,6 +874,16 @@ export class SpaceDocMerge {
         doc.revision = baseRev;
       } else {
         doc.revision = baseRev + 1;
+        if (senderNameAccepted) {
+          // 域主把收到的自改名锚在自己的新 revision 上：之后同一/更旧快照不能把刚收下的名字盖回旧名。
+          for (let i = 0; i < doc.devices.length; i++) {
+            if (doc.devices[i].deviceId === snd) {
+              const nd = doc.devices[i].clone();
+              nd.nameRev = doc.revision;
+              doc.devices[i] = nd;
+            }
+          }
+        }
       }
     }
     return doc;
@@ -1103,15 +1133,17 @@ export class SpaceDocMerge {
       return null;
     }
     const devices: SpaceDevice[] = [];
+    const nextRev = doc.revision + 1;
     for (let i = 0; i < doc.devices.length; i++) {
       const d = doc.devices[i].clone();
       if (d.deviceId === targetDeviceId) {
         d.name = valid;
+        d.nameRev = nextRev;
       }
       devices.push(d);
     }
     const nd = SpaceDocMerge.copyDoc(doc, devices, doc.events, doc.leftDevices, '');
-    nd.revision = doc.revision + 1;
+    nd.revision = nextRev;
     return nd;
   }
 
@@ -1120,16 +1152,18 @@ export class SpaceDocMerge {
     if (valid === null) {
       return null;
     }
+    const nextRev = actor === doc.ownerDevice ? doc.revision + 1 : doc.revision;
     const devices: SpaceDevice[] = [];
     for (let i = 0; i < doc.devices.length; i++) {
       const d = doc.devices[i].clone();
       if (d.deviceId === actor) {
         d.name = valid;
+        d.nameRev = Math.max(d.nameRev, nextRev);
       }
       devices.push(d);
     }
     const nd = SpaceDocMerge.copyDoc(doc, devices, doc.events, doc.leftDevices, '');
-    nd.revision = actor === doc.ownerDevice ? doc.revision + 1 : doc.revision;
+    nd.revision = nextRev;
     return nd;
   }
 }

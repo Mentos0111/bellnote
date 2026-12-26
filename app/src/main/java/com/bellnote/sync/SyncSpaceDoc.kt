@@ -18,7 +18,14 @@ data class SpaceDevice(
     val role: SyncRole = SyncRole.PENDING,
     /** 用旧配对码进来的老设备：等域主分配前先当成员（规则 G）。 */
     val viaLegacy: Boolean = false,
-    val lastSyncAt: Long = 0L
+    val lastSyncAt: Long = 0L,
+    /**
+     * 这个显示名最后一次由谁在哪个文档 revision 定下（名字自己的版本，不是整份文档的 revision）。
+     * 域主改名写 incoming 的新 revision；普通成员自改名沿用当前 revision（不升文档 revision）。
+     * 合并自报名字时只比这个值，域主改别的东西把文档 revision 抬高不会误伤成员改名。
+     * 旧文档没有这列时，解码按文档当前 revision 兜底（保守，不把历史旧快照当新名）。
+     */
+    val nameRev: Long = 0L
 )
 
 /**
@@ -153,7 +160,8 @@ object SpaceDocCodec {
         sb.append("pub=").append(doc.publisher).append('\n')
         for (d in doc.devices.sortedBy { it.deviceId }) {
             sb.append("dev=").append(listOf(
-                d.deviceId, d.role.wire, if (d.viaLegacy) "1" else "0", d.lastSyncAt.toString(), enc(d.name)
+                d.deviceId, d.role.wire, if (d.viaLegacy) "1" else "0", d.lastSyncAt.toString(), enc(d.name),
+                d.nameRev.toString()
             ).joinToString("\t")).append('\n')
         }
         for (id in doc.leftDevices.sorted()) sb.append("left=").append(id).append('\n')
@@ -213,13 +221,16 @@ object SpaceDocCodec {
                     "dev" -> {
                         val p = value.split('\t')
                         if (p.size >= 5 && SyncIds.isHexId(p[0])) {
+                            val nameRevRaw = p.getOrNull(5)?.toLongOrNull()
                             devices.add(
                                 SpaceDevice(
                                     deviceId = p[0],
                                     name = dec(p[4]),
                                     role = SyncRole.fromWire(p[1]) ?: SyncRole.PENDING,
                                     viaLegacy = p[2] == "1",
-                                    lastSyncAt = p[3].toLongOrNull() ?: 0L
+                                    lastSyncAt = p[3].toLongOrNull() ?: 0L,
+                                    // 缺列/坏值按文档 revision 兜底，保守保护域主已设的新名不被旧快照盖回。
+                                    nameRev = if (nameRevRaw != null && nameRevRaw >= 0L) nameRevRaw else revision
                                 )
                             )
                         }
@@ -403,6 +414,7 @@ object SpaceDocMerge {
 
         // 3) 设备表
         val map = LinkedHashMap<String, SpaceDevice>()
+        var senderNameAccepted = false
         if (acceptProtected) {
             // B7：可信域主的新文档是设备表的权威快照 → 不在文档里的设备（被移出/换锁后残留）移除。
             for (d in incoming.devices) {
@@ -419,18 +431,25 @@ object SpaceDocMerge {
                 if (mine == null) {
                     // 非可信来源只能公告新设备：老的按成员、新的先待分配；不能自己指定角色。
                     val role = if (d.viaLegacy) SyncRole.MEMBER else SyncRole.PENDING
+                    val senderName = d.deviceId == snd && d.name.isNotEmpty()
+                    if (senderName) senderNameAccepted = true
                     map[d.deviceId] = d.copy(
                         role = role,
+                        nameRev = if (senderName) maxOf(d.nameRev, incoming.revision) else d.nameRev,
                         lastSyncAt = if (d.deviceId == snd) maxOf(d.lastSyncAt, now) else d.lastSyncAt
                     )
                 } else {
                     var merged = mine
                     if (d.deviceId == snd) {
                         // 发布者只能改自己的名字 / 最近同步时间；角色来自域主文档。
-                        // 自报名字只接受不旧于本机 revision 的文档：同 revision 的成员自改名照常接受，
-                        // 更旧的快照是回声/重放，不能把域主刚设的新名字盖回旧名。
-                        if (d.name.isNotEmpty() && incoming.revision >= local.revision) {
-                            merged = merged.copy(name = d.name)
+                        // 名字有自己的来源版本 nameRev：域主改别的东西把文档 revision 抬高，不会丢掉
+                        // 成员还没被域主收到的自改名；旧快照的 revision 低于名字来源版本时则必须忽略。
+                        if (d.name.isNotEmpty() && incoming.revision >= mine.nameRev) {
+                            merged = merged.copy(
+                                name = d.name,
+                                nameRev = maxOf(mine.nameRev, incoming.revision)
+                            )
+                            senderNameAccepted = true
                         }
                         merged = merged.copy(lastSyncAt = maxOf(mine.lastSyncAt, now))
                     }
@@ -459,12 +478,23 @@ object SpaceDocMerge {
                     lastSyncAt = now
                 )
             } else {
+                // 只有比本机更新的域主文档才能用它的名字（域主改我显示名时 revision+1）。
+                // 同 revision 的旧快照 / 我自己刚改的名字不能互相盖掉；nameRev 要跟着被采用的那个名字走。
+                val keepOwnerName = acceptProtected && incoming.revision > local.revision && cur.name.isNotBlank()
+                val chosenName = when {
+                    keepOwnerName -> cur.name
+                    localName.isNotBlank() -> localName
+                    else -> cur.name
+                }
+                val chosenNameRev = when {
+                    keepOwnerName -> cur.nameRev
+                    localName.isNotBlank() -> local.device(localDevice)?.nameRev ?: 0L
+                    else -> cur.nameRev
+                }
                 map[localDevice] = cur.copy(
                     role = if (localDevice == owner) SyncRole.OWNER else cur.role,
-                    // 只有比本机更新的域主文档才能用它的名字（域主改我显示名时 revision+1）。
-                    // 同 revision 的旧快照 / 我自己刚改的名字不能互相盖掉。
-                    name = if (acceptProtected && incoming.revision > local.revision) cur.name.ifBlank { localName }
-                    else localName.ifBlank { cur.name },
+                    name = chosenName,
+                    nameRev = chosenNameRev,
                     lastSyncAt = maxOf(cur.lastSyncAt, now)
                 )
             }
@@ -550,10 +580,18 @@ object SpaceDocMerge {
         // 这份更新后的受保护状态才会被其余设备接受；无变化时只保留收到的新 revision。
         if (localDevice.isNotEmpty() && localDevice == result.ownerDevice) {
             val baseRev = maxOf(result.revision, local.revision, if (acceptProtected) incoming.revision else 0L)
-            result = if (result.protectedEquivalent(local)) {
-                result.copy(revision = baseRev)
+            if (result.protectedEquivalent(local)) {
+                result = result.copy(revision = baseRev)
             } else {
-                result.copy(revision = baseRev + 1L)
+                val nextRev = baseRev + 1L
+                result = result.copy(revision = nextRev)
+                if (senderNameAccepted) {
+                    // 域主把收到的自改名锚在自己的新 revision 上：之后同一/更旧快照（哪怕已升到中间 revision）
+                    // 都不能再把刚收下的名字盖回旧名。
+                    result = result.copy(devices = result.devices.map {
+                        if (it.deviceId == snd) it.copy(nameRev = nextRev) else it
+                    })
+                }
             }
         }
         return result
@@ -710,9 +748,11 @@ object SpaceDocMerge {
 
     fun renameDevice(doc: SpaceDoc, actor: String, rawName: String): SpaceDoc? {
         val valid = SyncDeviceName.valid(rawName) ?: return null
-        val devices = doc.devices.map { if (it.deviceId == actor) it.copy(name = valid) else it }
-        // 域主改本机名属于受保护字段（域主设备名），bump revision；普通成员只发布自己的公告，不 bump。
         val bump = if (actor == doc.ownerDevice) doc.revision + 1L else doc.revision
+        val devices = doc.devices.map {
+            if (it.deviceId == actor) it.copy(name = valid, nameRev = maxOf(it.nameRev, bump)) else it
+        }
+        // 域主改本机名属于受保护字段（域主设备名），bump revision；普通成员只发布自己的公告，不 bump。
         return doc.copy(devices = devices, revision = bump)
     }
 
@@ -724,8 +764,11 @@ object SpaceDocMerge {
         if (actor != doc.ownerDevice) return null
         if (targetDeviceId != actor && doc.devices.none { it.deviceId == targetDeviceId }) return null
         val valid = SyncDeviceName.valid(rawName) ?: return null
-        val devices = doc.devices.map { if (it.deviceId == targetDeviceId) it.copy(name = valid) else it }
-        return doc.copy(devices = devices, revision = doc.revision + 1L)
+        val nextRev = doc.revision + 1L
+        val devices = doc.devices.map {
+            if (it.deviceId == targetDeviceId) it.copy(name = valid, nameRev = nextRev) else it
+        }
+        return doc.copy(devices = devices, revision = nextRev)
     }
 }
 
