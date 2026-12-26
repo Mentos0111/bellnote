@@ -654,6 +654,13 @@
                 android:text="@string/version_check_hint" />
 
             <Button
+                android:id="@+id/btnSimulateUpdate"
+                style="@style/BtnTonal"
+                android:layout_marginTop="10dp"
+                android:text="@string/version_simulate_entry"
+                android:visibility="gone" />
+
+            <Button
                 android:id="@+id/btnAbout"
                 style="@style/BtnTonal"
                 android:layout_marginTop="10dp"

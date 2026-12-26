@@ -21,6 +21,7 @@ import com.bellnote.ai.LocalLlm
 import com.bellnote.ai.LocalModels
 import com.bellnote.util.SidebarEntry
 import com.bellnote.util.ThemeManager
+import com.bellnote.BuildConfig
 import com.bellnote.R
 import com.bellnote.data.CalendarRepository
 import com.bellnote.data.Prefs
@@ -186,6 +187,14 @@ class SettingsActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnCheckUpdate).setOnClickListener {
             UpdateCenter.manualCheck(this) { message ->
                 if (message.isNotBlank()) toast(message)
+            }
+        }
+        // 只给测试包：编译期注入了模拟更新地址才露出入口，普通构建保持 gone。
+        val simulateUpdateUrl = BuildConfig.SIMULATE_UPDATE_URL
+        if (simulateUpdateUrl.isNotBlank()) {
+            findViewById<Button>(R.id.btnSimulateUpdate).apply {
+                visibility = View.VISIBLE
+                setOnClickListener { UpdateCenter.simulateNewVersion(this@SettingsActivity, simulateUpdateUrl) }
             }
         }
         renderNtfyEntry()

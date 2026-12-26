@@ -142,6 +142,9 @@
     <string name="version_group_title">版本信息</string>
     <string name="version_check_entry">检查更新</string>
     <string name="version_check_hint">当前版本 %1$s。每次打开 App 会自动查一次；这里可以手动再查。</string>
+    <string name="version_simulate_entry">模拟发现新版本（测试用）</string>
+    <string name="version_simulate_new_name">3.22.2-rc.4（模拟新版）</string>
+    <string name="version_simulate_new_notes">这是测试入口，不是真的有新版本。\n\n点「去下载」会下载 Gitee 上现成的 3.22.2-rc.4 安装包；装完会回到 3.22.2-rc.4，想继续用新功能请重新安装本测试包（bellnote-3.22.2-rc.6-test.apk）。\n\n流程与正式更新完全一样：App 内下载 → 校验 → 系统安装界面。</string>
     <string name="version_checking">正在检查更新…</string>
     <string name="version_check_failed">没查到更新信息：可能是网络没通，或服务器暂时没响应。过会儿再试。</string>
     <string name="version_is_latest">已是最新版（%1$s）</string>

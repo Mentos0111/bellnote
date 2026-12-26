@@ -93,6 +93,36 @@ object UpdateCenter {
     }
 
     /**
+     * 只给测试包用：绕过版本比较和「以后再说」的记忆，直接用现有的「发现新版本」弹窗。
+     * 下载地址由测试构建在编译期注入（BuildConfig.SIMULATE_UPDATE_URL），正常构建没有入口。
+     * versionCode 故意用当前版本号：Gitee 上现成的 rc.4 安装包和本测试包同为 32202，校验才过得去。
+     */
+    fun simulateNewVersion(activity: Activity, url: String) {
+        if (activity.isFinishing || dialogShowing) return
+        val info = UpdateChecker.Info(
+            versionName = activity.getString(R.string.version_simulate_new_name),
+            versionCode = UpdateChecker.currentVersionCode(activity),
+            notes = activity.getString(R.string.version_simulate_new_notes),
+            downloadUrl = url,
+        )
+        dialogShowing = true
+        showVersionDialog(
+            activity = activity,
+            title = activity.getString(R.string.version_new_title),
+            subtitle = activity.getString(
+                R.string.version_new_subtitle,
+                UpdateChecker.currentVersionName(activity),
+                info.versionName,
+            ),
+            body = UpdateChecker.prettify(info.notes),
+            primaryText = activity.getString(R.string.version_go_download),
+            primaryAction = { ApkUpdater.start(activity, info) },
+            secondaryText = activity.getString(R.string.version_later),
+            secondaryAction = { },
+        )
+    }
+
+    /**
      * 版本弹窗的统一外观：圆角卡片、版本号一行、可滚动的改动说明、右下两颗按钮。
      * 说明太长时正文最高约占屏幕 38%，超出就滚动，弹窗不会顶到屏幕外。
      */

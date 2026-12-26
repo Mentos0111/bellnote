@@ -19,8 +19,8 @@ val bellnoteDefaultVersionName = "3.22.2-rc.4"
 
 fun bellnoteNormalizeVersion(raw: String): String {
     val cleaned = raw.trim().removePrefix("v")
-    // 正式版 X.Y[.Z] 或预发布测试版 X.Y[.Z]-rc.N（CI 的 tag 正则也认这种写法）
-    require(Regex("""^\d+\.\d+(\.\d+)?(-[0-9A-Za-z.]+)?$""").matches(cleaned)) {
+    // 正式版 X.Y[.Z] 或预发布测试版 X.Y[.Z]-rc.N；本地测试包可再带 -test 这类后缀（如 3.22.2-rc.6-test）
+    require(Regex("""^\d+\.\d+(\.\d+)?(-[0-9A-Za-z.]+)*$""").matches(cleaned)) {
         "版本号必须是 X.Y 或 X.Y.Z（可带 -rc.N 后缀与 v 前缀），收到：$raw"
     }
     return cleaned
@@ -47,6 +47,10 @@ fun bellnoteSeed(prop: String, env: String): String =
 val bellnoteSeedTheme = bellnoteSeed("seedTheme", "BELLNOTE_SEED_THEME")
 val bellnoteSeedNtfyTopic = bellnoteSeed("seedNtfyTopic", "BELLNOTE_SEED_NTFY_TOPIC")
 val bellnoteSeedApiKeyB64 = bellnoteSeed("seedApiKeyB64", "BELLNOTE_SEED_API_KEY_B64")
+
+// 只给「模拟发现新版本」测试构建用：不传就是空字符串，设置页入口保持隐藏。
+val bellnoteSimulateUpdateUrl = bellnoteSeed("bellnoteSimulateUpdateUrl", "BELLNOTE_SIMULATE_UPDATE_URL")
+val bellnoteSimulateUpdateUrlEscaped = bellnoteSimulateUpdateUrl.replace("\\", "\\\\").replace("\"", "\\\"")
 
 // 正式签名：优先读环境变量 BELLNOTE_KEYSTORE（CI 里从 secrets 解出来的 jks 路径）。
 // 本地开发没配就退回仓库里的 debug key——能装、能验，但不能当公开产物发出去。
@@ -97,6 +101,8 @@ android {
         buildConfigField("String", "SEED_THEME", "\"$bellnoteSeedTheme\"")
         buildConfigField("String", "SEED_NTFY_TOPIC", "\"$bellnoteSeedNtfyTopic\"")
         buildConfigField("String", "SEED_API_KEY_B64", "\"$bellnoteSeedApiKeyB64\"")
+        // 测试构建才非空；普通构建为空，设置页「模拟发现新版本（测试用）」不显示。
+        buildConfigField("String", "SIMULATE_UPDATE_URL", "\"$bellnoteSimulateUpdateUrlEscaped\"")
     }
 
     signingConfigs {
