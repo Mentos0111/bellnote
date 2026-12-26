@@ -325,6 +325,8 @@ data class ImportPlan(
     val relabels: Map<String, String>,
     /** 合并后应当落盘的完整版本集合 */
     val mergedVersions: List<SyncVersion>,
+    /** 已被接收方可见性/作者门槛过滤、并按规范 id relabel 后本包带来的版本（稳定摘要比较用） */
+    val incomingVersions: List<SyncVersion>,
     /** 预览时的本机状态摘要；确认时不一致 → 拒绝（preview-stale） */
     val fingerprint: String
 )
@@ -439,7 +441,8 @@ object ImportPlanner {
         }
 
         // 本机版本和对方版本一起改到规范 id 下再合并（all() 已按 todoId/deviceId/seq 排序，结果是确定的）。
-        val merged = SyncLedger(local.all().map(::relabel) + incoming.map(::relabel))
+        val incomingRelabeled = incoming.map(::relabel)
+        val merged = SyncLedger(local.all().map(::relabel) + incomingRelabeled)
         val outcomes = merged.outcomes()
 
         // before：当前本机还在的待办；映射到 relabel 后的编号。
@@ -457,6 +460,7 @@ object ImportPlanner {
             rekeys = rekeys,
             relabels = relabels,
             mergedVersions = mergedAll,
+            incomingVersions = incomingRelabeled,
             fingerprint = SyncDigest.planFingerprint(mergedAll, before, rekeys, deviceId)
         )
     }

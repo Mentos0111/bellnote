@@ -2468,8 +2468,6 @@ export class SyncEngine {
       // 第二段：inspect/apply。SyncFormatException（非 SyncLocalException）= 包内容校验不过 → 记 seen+忽略；
       // SyncLocalException / 其它异常 = 本机错误 → 不 markSeen、不前进游标、整轮失败。
       try {
-        const incomingDecoded = decodeSnapshotWithDoc(snapshot);
-        const snapDigest = this.normalizedDigest(incomingDecoded.versions, incomingDecoded.doc);
         const insp = await this.inspectImportLocked(pkg);
         const rep = await this.applyImportLocked(insp);
         res.added += rep.added;
@@ -2483,6 +2481,8 @@ export class SyncEngine {
         const curDev = await this.getStr(p, 'device_id', '');
         const curName = await this.getStr(p, 'device_name', '');
         const curOut = this.buildOutgoing(curDoc, cur, curDev, curName, Date.now(), false);
+        // 不能拿快照里全部原始版本算：接收方按自己的可见名单/角色/待分配过滤过，要用过滤后的 incomingVersions。
+        const snapDigest = this.normalizedDigest(insp.plan.incomingVersions, curDoc);
         tracker.onIncomingApplied(snapDigest, curOut.digest);
       } catch (e) {
         if (e instanceof SyncLocalException) {

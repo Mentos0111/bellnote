@@ -959,17 +959,20 @@ class SyncEngine(context: Context) {
         var seq = SyncPrefs.allocateSeq(app)
         while (seq <= floor) seq = SyncPrefs.allocateSeq(app)
         ledger.resolve(todoId, chosenKey, deviceId, seq)
-        // 冲突页明确选了「还活着」的那版 → 解除「本机删过就不许复活」的拦截。
-        if (ledger.outcome(todoId).content?.present == true) SyncPrefs.unmarkDeletedForever(app, todoId)
+        val resolvedOutcome = ledger.outcome(todoId)
+        // 冲突页明确选了「还活着」的版 → 本次允许通过删除拦截；但标记要等事务成功提交后才解除，
+        // 不能先清 deleted_forever 再事务（失败/被杀会留下已解标但新版本没落库的半写窗口）。
+        val resolvingLive = resolvedOutcome.content?.present == true
         val db = repo.database()
         db.beginTransaction()
         try {
             SyncDb.replaceAll(db, ledger.all())
-            applyLedgerLocked(db, listOf(ledger.outcome(todoId)))
+            applyLedgerLocked(db, listOf(resolvedOutcome), if (resolvingLive) setOf(todoId) else emptySet())
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
+        if (resolvingLive) SyncPrefs.unmarkDeletedForever(app, todoId)
         processPendingCalendarLocked()
         reconcileCalendarLocked()
         refreshSummaryCacheLocked()
@@ -1088,8 +1091,6 @@ class SyncEngine(context: Context) {
                 }
                 if (!tracker.isNew(snapId)) continue
                 try {
-                    // 收到的快照按与 stateDigestLocked 相同的口径归一化（清 publisher、lastSyncAt 归零）。
-                    val snapDigest = SyncStateDigest.ofSnapshot(snapshotBytes)
                     val inspection = inspectImport(pkg)
                     // 远端落库不再从 applyImport 反向排一轮自动同步；本轮末尾统一判断是否回发。
                     val report = applyImport(inspection, requestAutoSync = false)
@@ -1099,6 +1100,9 @@ class SyncEngine(context: Context) {
                     rejected += report.rejectedUnauthorized
                     received++
                     tracker.markSeen(snapId)
+                    // 不能拿“快照里的全部原始版本”算：接收方会按自己的可见名单/角色/待分配过滤掉一些。
+                    // 用准备阶段已按接收方口径过滤并 relabel 的 incomingVersions + 合并后文档，和 stateDigest 同口径。
+                    val snapDigest = SyncStateDigest.of(inspection.plan.incomingVersions, SyncPrefs.spaceDoc(app))
                     tracker.onIncomingApplied(snapDigest, stateDigestLocked())
                 } catch (e: SyncFormatException) {
                     if (e.code == "preview-stale") {

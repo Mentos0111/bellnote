@@ -387,6 +387,8 @@ export class ImportPlan {
   rekeys: Map<string, string> = new Map<string, string>();
   relabels: Map<string, string> = new Map<string, string>();
   mergedVersions: SyncVersion[] = [];
+  /** 已被接收方可见性/作者门槛过滤、并按规范 id relabel 后本包带来的版本（稳定摘要比较用）。 */
+  incomingVersions: SyncVersion[] = [];
   fingerprint: string = '';
 }
 
@@ -565,12 +567,16 @@ export function planImport(localVersions: SyncVersion[], localActive: ActivePair
   };
 
   const localAll = local.all();
+  const incomingRelabeled: SyncVersion[] = [];
+  for (let i = 0; i < incoming.length; i++) {
+    incomingRelabeled.push(relabel(incoming[i]));
+  }
   const toMerge: SyncVersion[] = [];
   for (let i = 0; i < localAll.length; i++) {
     toMerge.push(relabel(localAll[i]));
   }
-  for (let i = 0; i < incoming.length; i++) {
-    toMerge.push(relabel(incoming[i]));
+  for (let i = 0; i < incomingRelabeled.length; i++) {
+    toMerge.push(incomingRelabeled[i]);
   }
   const merged = new SyncLedger(toMerge);
   const outcomes = merged.outcomes();
@@ -591,6 +597,7 @@ export function planImport(localVersions: SyncVersion[], localActive: ActivePair
   plan.rekeys = rekeys;
   plan.relabels = relabels;
   plan.mergedVersions = mergedAll;
+  plan.incomingVersions = incomingRelabeled;
   plan.fingerprint = planFingerprint(mergedAll, before, rekeys, deviceId);
   return plan;
 }
