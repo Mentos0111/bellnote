@@ -56,6 +56,7 @@ const SOURCE = {
   spaceDoc: 'harmony/entry/src/main/ets/sync/SpaceDoc.ets',
   syncCodec: 'harmony/entry/src/main/ets/sync/SyncCodec.ets',
   uiState: 'harmony/entry/src/main/ets/model/UiState.ets',
+  pendingReplaceModel: 'harmony/entry/src/main/ets/data/PendingReplaceModel.ets',
 };
 
 function sha256(text) {
@@ -134,6 +135,14 @@ function makeChecker(display) {
     caseCheck(label, fn) {
       try {
         fn();
+        state.passed += 1;
+      } catch (e) {
+        state.failed.push('FAIL [' + display + '] ' + label + ' | ' + errText(e));
+      }
+    },
+    async asyncCheck(label, fn) {
+      try {
+        await fn();
         state.passed += 1;
       } catch (e) {
         state.failed.push('FAIL [' + display + '] ' + label + ' | ' + errText(e));
@@ -897,6 +906,214 @@ function uiStateCases(load, ctx) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// PendingReplaceModel.ets：loadPending 三态判定 + removePending/updateCalendarTodo 写回条件。
+// 纯函数真跑；CalendarStore.ets 的接线（读失败先守卫、守卫在删事件/写盘之前）做源码静态断言，
+// 因为 CalendarStore 依赖 @kit.* 系统 API，不能在本执行器里 import 执行。
+// ---------------------------------------------------------------------------
+
+async function pendingReplaceCases(load, ctx) {
+  const PR = load('PendingReplaceModel');
+  const storeSource = readFileSync(join(repo, 'harmony/entry/src/main/ets/data/CalendarStore.ets'), 'utf8');
+
+  // ---- 三态解析（读成功/读失败不混淆）----
+  ctx.caseCheck("parsePendingRaw('[]') → 成功空列表（原行为）", () => {
+    const r = PR.parsePendingRaw('[]');
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.list, []);
+  });
+  ctx.caseCheck('parsePendingRaw(空串/undefined/null) → 成功空列表（从未写过）', () => {
+    for (const raw of ['', undefined, null]) {
+      const r = PR.parsePendingRaw(raw);
+      assert.equal(r.ok, true, 'raw=' + String(raw));
+      assert.deepEqual(r.list, [], 'raw=' + String(raw));
+    }
+  });
+  ctx.caseCheck('parsePendingRaw(合法 JSON 数组) → 成功并保留原记录', () => {
+    const raw = JSON.stringify([
+      { oldId: 11, newIdentifier: 'bellnote-replace-11-1' },
+      { oldId: 22, newIdentifier: 'bellnote-replace-22-2' },
+    ]);
+    const r = PR.parsePendingRaw(raw);
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.list, [
+      { oldId: 11, newIdentifier: 'bellnote-replace-11-1' },
+      { oldId: 22, newIdentifier: 'bellnote-replace-22-2' },
+    ]);
+  });
+  ctx.caseCheck('parsePendingRaw(坏 JSON) → 失败 ok=false，不折成空列表', () => {
+    const r = PR.parsePendingRaw('{"oldId":1,');
+    assert.equal(r.ok, false);
+    assert.deepEqual(r.list, []);
+  });
+  ctx.caseCheck("parsePendingRaw(非数组：'{}'/'null'/'123') → 失败 ok=false", () => {
+    for (const raw of ['{}', 'null', '123', 'true']) {
+      const r = PR.parsePendingRaw(raw);
+      assert.equal(r.ok, false, 'raw=' + raw);
+    }
+  });
+  ctx.caseCheck('pendingReconcileList(读失败) → null（放弃本轮，不删不写）', () => {
+    const r = PR.pendingReconcileList(PR.parsePendingRaw('not-json'));
+    assert.equal(r, null);
+  });
+  ctx.caseCheck('pendingReconcileList(成功但为空) → []（原行为直接返回）', () => {
+    assert.deepEqual(PR.pendingReconcileList(new PR.PendingLoadResult(true, [])), []);
+  });
+  ctx.caseCheck('pendingReconcileList(成功有记录) → 原样列表', () => {
+    const list = [{ oldId: 1, newIdentifier: 'a' }];
+    assert.deepEqual(PR.pendingReconcileList(new PR.PendingLoadResult(true, list)), list);
+  });
+  ctx.caseCheck('filterPendingList 只移除匹配 identifier，其它记录保留', () => {
+    const list = [
+      { oldId: 1, newIdentifier: 'a' },
+      { oldId: 2, newIdentifier: 'b' },
+      { oldId: 3, newIdentifier: 'a' },
+    ];
+    const before = JSON.stringify(list);
+    assert.deepEqual(PR.filterPendingList(list, 'a'), [{ oldId: 2, newIdentifier: 'b' }]);
+    assert.equal(JSON.stringify(list), before, '入参被修改');
+  });
+  ctx.caseCheck('filterPendingList 没有匹配时原样保留（不清空其它记录）', () => {
+    const list = [{ oldId: 1, newIdentifier: 'a' }, { oldId: 2, newIdentifier: 'b' }];
+    assert.deepEqual(PR.filterPendingList(list, 'zzz'), list);
+  });
+  ctx.caseCheck('appendPendingList 追加一条且不修改入参', () => {
+    const list = [{ oldId: 1, newIdentifier: 'a' }];
+    const before = JSON.stringify(list);
+    const fields = PR.appendPendingList(list, 9, 'n9')
+      .map((p) => ({ oldId: p.oldId, newIdentifier: p.newIdentifier }));
+    assert.deepEqual(fields, [
+      { oldId: 1, newIdentifier: 'a' },
+      { oldId: 9, newIdentifier: 'n9' },
+    ]);
+    assert.equal(JSON.stringify(list), before, '入参被修改');
+  });
+
+  // ---- removePending 写回条件：读失败不调用 save ----
+  await ctx.asyncCheck('commitPendingRemoval 读失败 → 不调用 save、返回 false、旧记录不覆盖', async () => {
+    let saves = 0;
+    const r = await PR.commitPendingRemoval(PR.parsePendingRaw('{bad'), 'new-1', async () => {
+      saves += 1;
+      return true;
+    });
+    assert.equal(r, false);
+    assert.equal(saves, 0, '读失败时仍调用了 save（会覆盖旧 pending）');
+  });
+  await ctx.asyncCheck('commitPendingRemoval 读成功 → 原行为过滤后写回、返回 true', async () => {
+    let saved = null;
+    let saves = 0;
+    const loaded = new PR.PendingLoadResult(true, [
+      { oldId: 1, newIdentifier: 'new-1' },
+      { oldId: 2, newIdentifier: 'other' },
+    ]);
+    const r = await PR.commitPendingRemoval(loaded, 'new-1', async (list) => {
+      saves += 1;
+      saved = list;
+      return true;
+    });
+    assert.equal(r, true);
+    assert.equal(saves, 1);
+    assert.deepEqual(saved, [{ oldId: 2, newIdentifier: 'other' }]);
+  });
+  await ctx.asyncCheck('commitPendingRemoval save 失败 → 返回 false（不吞）', async () => {
+    const loaded = new PR.PendingLoadResult(true, [{ oldId: 1, newIdentifier: 'new-1' }]);
+    const r = await PR.commitPendingRemoval(loaded, 'new-1', async () => false);
+    assert.equal(r, false);
+  });
+
+  // ---- updateCalendarTodo 的 load→append→save：读失败不写回 ----
+  await ctx.asyncCheck('commitPendingAppend 读失败 → 不调用 save、返回 false、不覆盖旧 pending', async () => {
+    let saves = 0;
+    const r = await PR.commitPendingAppend(PR.parsePendingRaw('{bad'), 7, 'new-7', async () => {
+      saves += 1;
+      return true;
+    });
+    assert.equal(r, false);
+    assert.equal(saves, 0, '读失败时仍调用了 save（旧的 pending 会被仅新一条覆盖）');
+  });
+  await ctx.asyncCheck('commitPendingAppend 读成功 → 原行为追加后写回、返回 true', async () => {
+    let saved = null;
+    let saves = 0;
+    const loaded = new PR.PendingLoadResult(true, [{ oldId: 1, newIdentifier: 'old-1' }]);
+    const r = await PR.commitPendingAppend(loaded, 7, 'new-7', async (list) => {
+      saves += 1;
+      saved = list;
+      return true;
+    });
+    assert.equal(r, true);
+    assert.equal(saves, 1);
+    assert.deepEqual(saved.map((p) => ({ oldId: p.oldId, newIdentifier: p.newIdentifier })), [
+      { oldId: 1, newIdentifier: 'old-1' },
+      { oldId: 7, newIdentifier: 'new-7' },
+    ]);
+  });
+  await ctx.asyncCheck('commitPendingAppend save 失败 → 返回 false（不吞）', async () => {
+    const loaded = new PR.PendingLoadResult(true, []);
+    const r = await PR.commitPendingAppend(loaded, 7, 'new-7', async () => false);
+    assert.equal(r, false);
+  });
+
+  // ---- CalendarStore.ets 源码接线（静态断言，不是执行 ArkTS）----
+  const loadBody = sourceMethodBody(storeSource, 'async function loadPending(');
+  const removeBody = sourceMethodBody(storeSource, 'async function removePending(');
+  const reconcileBody = sourceMethodBody(storeSource, 'async function reconcilePending(');
+  const updateBody = sourceMethodBody(storeSource, 'export async function updateCalendarTodo(');
+
+  ctx.caseCheck('接线：CalendarStore.loadPending 用 parsePendingRaw，失败返回 ok=false 不再是 return []', () => {
+    assert.ok(loadBody.includes('parsePendingRaw(raw)'), 'loadPending 没有解析三态');
+    assert.ok(loadBody.includes('new PendingLoadResult(false, [])'), 'loadPending 读失败没有返回 ok=false');
+    assert.ok(!loadBody.includes('return []'), 'loadPending 仍有读失败返回空数组');
+    assert.ok(!/catch\s*\([^)]*\)\s*\{\s*return\s*\[\s*\]\s*;/.test(loadBody), 'loadPending catch 仍直接 return []');
+  });
+  ctx.caseCheck('接线：reconcilePending 读失败守卫在删事件/写 pending 之前', () => {
+    assert.ok(reconcileBody.includes('pendingReconcileList(loaded)'), 'reconcile 没有用三态判定');
+    assert.ok(reconcileBody.includes('if (pend === null)'), 'reconcile 没有读失败守卫');
+    const guardAt = reconcileBody.indexOf('if (pend === null)');
+    const delAt = reconcileBody.indexOf('deleteAccessibleEvent(');
+    const saveAt = reconcileBody.indexOf('savePending(');
+    assert.ok(guardAt >= 0 && delAt > guardAt, '守卫不在删旧事件之前');
+    assert.ok(saveAt > guardAt, '守卫不在写 pending 之前');
+  });
+  ctx.caseCheck('接线：reconcilePending 读成功仍按原行为保存剩余记录', () => {
+    assert.ok(reconcileBody.includes('await savePending(ctx, remain)'), '读成功后的保存路径被改动');
+  });
+  ctx.caseCheck('接线：removePending 改为 commitPendingRemoval，不再用 loadPending 结果直接 savePending', () => {
+    assert.ok(removeBody.includes('commitPendingRemoval(loaded'), 'removePending 没有用带守卫的写回');
+    assert.ok(removeBody.indexOf('commitPendingRemoval') < removeBody.indexOf('savePending'),
+      'savePending 出现在守卫写回之前');
+    assert.ok(!removeBody.includes('const rest: PendingReplace[] = [];'), '仍保留把读失败当空的旧写法');
+  });
+  ctx.caseCheck('接线：updateCalendarTodo 用 commitPendingAppend，失败在 addEvent 之前返回 UNVERIFIED', () => {
+    assert.ok(updateBody.includes('commitPendingAppend(loadedPending'), 'updateCalendarTodo 没有用带守卫的追加');
+    const guardAt = updateBody.indexOf('if (!pendingSaved)');
+    const addAt = updateBody.indexOf('cal.addEvent(');
+    assert.ok(guardAt >= 0 && addAt > guardAt, '读失败/保存失败守卫不在新建事件之前');
+    const guardBlock = updateBody.slice(guardAt, addAt);
+    assert.ok(guardBlock.includes('return new CalendarWriteResult(CAL_WRITE_UNVERIFIED, id);'),
+      '读失败/保存失败没有返回「已写入未核对」，而是被当成功');
+    assert.ok(!updateBody.includes('pend.push(pr)'), '仍保留把旧 pending 结果直接 push 的写法');
+  });
+  ctx.caseCheck('接线：loadPending 全部 3 个调用点各自走对应守卫（remove/reconcile/update）', () => {
+    const calls = [...storeSource.matchAll(/await loadPending\(ctx\)/g)].length;
+    assert.equal(calls, 3, 'CalendarStore 里 loadPending 调用点数量变了：' + calls);
+    assert.ok(removeBody.includes('await loadPending(ctx)'));
+    assert.ok(reconcileBody.includes('await loadPending(ctx)'));
+    assert.ok(updateBody.includes('await loadPending(ctx)'));
+  });
+  ctx.caseCheck('接线：PendingReplace 只由 PendingReplaceModel 定义，CalendarStore 从它 import', () => {
+    assert.ok(!/\bclass\s+PendingReplace\b/.test(storeSource), 'CalendarStore 仍自己定义 PendingReplace');
+    assert.ok(storeSource.includes("from './PendingReplaceModel'"), 'CalendarStore 没有 import 纯逻辑模块');
+  });
+  ctx.caseCheck('日志脱敏：本卡涉及的错误日志行不含 title/note 等用户内容', () => {
+    const hilogLines = [loadBody, removeBody, reconcileBody, updateBody].join('\n')
+      .split(/\r?\n/).filter((l) => l.includes('hilog.'));
+    for (const line of hilogLines) {
+      assert.ok(!/(^|[^a-zA-Z])(title|note)([^a-zA-Z]|$)/.test(line), '错误日志疑似带标题/备注：' + line.trim());
+      assert.ok(!line.includes('JSON.stringify(item'), '错误日志疑似带待办内容：' + line.trim());
+    }
+  });
+}
+
 const MODULES = [
   {
     key: 'QuickParse.ets',
@@ -1000,6 +1217,15 @@ const MODULES = [
     note: '真实 UiState 实例：editAllDay 默认 false/往返；追加以 Index.ets 真实源码驱动的 stash→restore 旋转往返与各重置点接线（静态抽取，不是 ArkUI 执行）',
     suite: (load, ctx) => uiStateCases(load, ctx),
   },
+  {
+    key: 'PendingReplaceModel.ets',
+    deps: [],
+    sources: [
+      [SOURCE.pendingReplaceModel, 'PendingReplaceModel.ts', []],
+    ],
+    note: 'pending 三态解析（坏 JSON/非数组不当空）、remove/update 读失败不调用 save、save 失败不吞；CalendarStore 接线静态断言',
+    suite: (load, ctx) => pendingReplaceCases(load, ctx),
+  },
 ];
 
 let exitCode = 0;
@@ -1031,6 +1257,7 @@ try {
     'SpaceDoc.ts': 'SpaceDoc',
     'SyncCodec.ts': 'SyncCodec',
     'UiState.ts': 'UiState',
+    'PendingReplaceModel.ts': 'PendingReplaceModel',
   };
   const loaded = {};
   const loadErrors = {};
@@ -1072,7 +1299,7 @@ try {
     }
     if (unrun === null) {
       try {
-        mod.suite((name) => loaded[name], checker);
+        await mod.suite((name) => loaded[name], checker);
       } catch (e) {
         unrun = '用例执行中断：' + errText(e);
       }

@@ -10,6 +10,14 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { TodoItem, allDayUtcStart, allDayWholeDayMinutes } from '../model/TodoModel';
 import { activeLedgerEventIds } from './TodoLedger';
 import { fromEventInfo, mergeHome, mergeManaged } from './HomeEvents';
+import {
+  PendingReplace,
+  PendingLoadResult,
+  parsePendingRaw,
+  pendingReconcileList,
+  commitPendingRemoval,
+  commitPendingAppend
+} from './PendingReplaceModel';
 
 const LOG_DOMAIN = 0x0001;
 const LOG_TAG = 'BellnoteCal';
@@ -51,12 +59,6 @@ export class CalendarLoadResult {
   }
 }
 
-/** 一次「清掉重复规则」的重建操作；先落盘再建新，崩溃/失败后下次加载按它收尾（保证最后只有一份）。 */
-class PendingReplace {
-  oldId: number = 0;
-  newIdentifier: string = '';
-}
-
 const PENDING_KEY = 'pendingReplace';
 
 /** 只读查看「重建清重复」pending 的结果：ok=false 表示读/解析失败；count 是待收尾条数。 */
@@ -96,14 +98,18 @@ export async function calendarPendingStatus(ctx: common.UIAbilityContext): Promi
   }
 }
 
-async function loadPending(ctx: common.UIAbilityContext): Promise<PendingReplace[]> {
+/**
+ * 读取 pendingReplace 三态结果：ok=false 表示偏好读取/解析失败，**不能当空列表**。
+ * 读失败时调用方一律不写回（见 PendingReplaceModel 的 commit 函数），保留旧记录下次再收尾。
+ */
+async function loadPending(ctx: common.UIAbilityContext): Promise<PendingLoadResult> {
   try {
     const p = await preferences.getPreferences(ctx, { name: PREFS_NAME });
     const raw = await p.get(PENDING_KEY, '[]') as string;
-    const arr = JSON.parse(raw) as PendingReplace[];
-    return arr === null || arr === undefined ? [] : arr;
+    return parsePendingRaw(raw);
   } catch (e) {
-    return [];
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'loadPending read failed err=%{public}s', JSON.stringify(e));
+    return new PendingLoadResult(false, []);
   }
 }
 
@@ -119,15 +125,18 @@ async function savePending(ctx: common.UIAbilityContext, list: PendingReplace[])
   }
 }
 
-async function removePending(ctx: common.UIAbilityContext, newIdentifier: string): Promise<void> {
-  const arr = await loadPending(ctx);
-  const rest: PendingReplace[] = [];
-  for (let i = 0; i < arr.length; i++) {
-    if (arr[i].newIdentifier !== newIdentifier) {
-      rest.push(arr[i]);
-    }
+/**
+ * 收尾成功后移除一条 pending：读失败不写回（保留原 pending 记录），save 失败返回 false。
+ * 调用方只关心「是否已清掉」，失败不抛错，下次 reconcilePending 会再收尾。
+ */
+async function removePending(ctx: common.UIAbilityContext, newIdentifier: string): Promise<boolean> {
+  const loaded = await loadPending(ctx);
+  const saved = await commitPendingRemoval(loaded, newIdentifier,
+    (list: PendingReplace[]): Promise<boolean> => savePending(ctx, list));
+  if (!loaded.ok) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'removePending skipped: pending read failed');
   }
-  await savePending(ctx, rest);
+  return saved;
 }
 
 /** 申请日历读写权限（用户拒绝返回 false）。 */
@@ -478,7 +487,13 @@ async function loadOwnEvents(ctx: common.UIAbilityContext): Promise<EventsResult
  * 新事件不在 → 旧事件原样保留、清掉 pending；旧事件已不在 → 只清 pending。读失败就下次再试。
  */
 async function reconcilePending(ctx: common.UIAbilityContext): Promise<void> {
-  const pend = await loadPending(ctx);
+  const loaded = await loadPending(ctx);
+  // 读失败 → 放弃本轮：不删事件、不写 pending，等下次读取成功再收尾（不能把读失败当空）
+  const pend = pendingReconcileList(loaded);
+  if (pend === null) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'reconcilePending skipped: pending read failed');
+    return;
+  }
   if (pend.length === 0) {
     return;
   }
@@ -886,12 +901,12 @@ export async function updateCalendarTodo(ctx: common.UIAbilityContext, id: strin
   // identifier 由上层（TodoOps 的 update pending）传进来，收尾时才能按同一个 identifier 回填账本 eventId。
   const newIdentifier = identifier !== undefined && identifier.length > 0
     ? identifier : 'bellnote-replace-' + numId + '-' + Date.now();
-  const pend = await loadPending(ctx);
-  const pr = new PendingReplace();
-  pr.oldId = numId;
-  pr.newIdentifier = newIdentifier;
-  pend.push(pr);
-  if (!(await savePending(ctx, pend))) {
+  const loadedPending = await loadPending(ctx);
+  // 读失败不写回：旧的 pending 记录原样保留；这里不建新、不删旧，更新已发生但核对未通过。
+  const pendingSaved = await commitPendingAppend(loadedPending, numId, newIdentifier,
+    (list: PendingReplace[]): Promise<boolean> => savePending(ctx, list));
+  if (!pendingSaved) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'pending append skipped: read or save failed old=%{public}d', numId);
     return new CalendarWriteResult(CAL_WRITE_UNVERIFIED, id);
   }
   let newId = 0;
