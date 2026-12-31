@@ -43,6 +43,10 @@ import { SpaceDevice, roleLabel, ROLE_PENDING } from '../sync/SpaceDoc';
 import { requestNtfyWorkSync } from '../ntfy/NtfyWorkSchedule';
 import { refreshNtfyPrefs } from '../ntfy/NtfyReceive';
 import { requestReconcileWorkSync } from '../reconcile/ReconcileWorkSchedule';
+import {
+  CachedHealth, ChipView, HealthItem, StatusSnapshot, LEVEL_OK, LEVEL_WARN, healthChipView, readCachedHealth,
+  readStatusSnapshot, refreshHealthCache, syncChipLabelOf, syncLevelOf, syncRecentLines
+} from '../data/HealthInspector';
 import { OPEN_TARGET_RECONCILE } from '../model/OpenTarget';
 import {
   addTodoWithLedger, deleteTodoWithLedger, recoverPendingTodoOps, updateTodoWithLedger
@@ -98,7 +102,14 @@ struct Index {
   @State todos: TodoItem[] = [];
   @State loaded: boolean = false;
   @State quickText: string = '';
-  @State screen: string = 'home';
+  @State @Watch('onScreenChange') screen: string = 'home';
+  // 首页两颗状态灯（Android renderHealth / updateStatus）：只读缓存与偏好；重算只写 health_cache 缓存。
+  @State healthLabel: string = '检测中';
+  @State healthDotColor: string = T.warn;
+  @State statusLabel: string = '推送未开';
+  @State statusDotColor: string = T.muted;
+  @State statusLines: string[] = [];
+  private healthRefreshing: boolean = false;
   /** 设置→备份→配置码页的模式：'generate' | 'import'（Android ConfigCodeActivity EXTRA_MODE）。 */
   @State configCodeMode: string = 'generate';
   @State drawerOpen: boolean = false;
@@ -221,6 +232,108 @@ struct Index {
     } catch (e) {
       // 读失败保持现有列表
     }
+    await this.refreshStatusArea();
+  }
+
+  /** 从子页返回首页（含对账/体检/设置/编辑返回）时刷新两颗灯：对齐 Android 回首页重读缓存与偏好。 */
+  private onScreenChange(): void {
+    if (this.screen === 'home') {
+      this.refreshStatusArea();
+    }
+  }
+
+  /** 同步灯：读真实键（bellnote_harmony 的对账/写失败 + bellnote_ntfy 的开关/主题/上次补查）。 */
+  private async refreshStatusOnly(): Promise<void> {
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const snap: StatusSnapshot = await readStatusSnapshot(ctx);
+      this.statusLabel = syncChipLabelOf(snap);
+      const level = syncLevelOf(snap);
+      if (level === LEVEL_OK) {
+        this.statusDotColor = T.ok;
+      } else if (level === LEVEL_WARN) {
+        this.statusDotColor = T.warn;
+      } else {
+        this.statusDotColor = T.muted;
+      }
+      this.statusLines = syncRecentLines(snap);
+    } catch (e) {
+      // 读不到状态：保守显示未开启，绝不谎报「同步正常」
+      this.statusLabel = '推送未开';
+      this.statusDotColor = T.muted;
+      this.statusLines = [];
+    }
+  }
+
+  private applyHealthItems(items: HealthItem[]): void {
+    const view: ChipView = healthChipView(items);
+    this.healthLabel = view.label;
+    if (view.dot === 'ok') {
+      this.healthDotColor = T.ok;
+    } else if (view.dot === 'bad') {
+      this.healthDotColor = T.danger;
+    } else {
+      this.healthDotColor = T.warn;
+    }
+  }
+
+  /** 健康灯：先读 health_cache / health_cached_at；超过 5 分钟（或没缓存）后台重算并刷新。 */
+  private async refreshHealthIfStale(): Promise<void> {
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const cached: CachedHealth = await readCachedHealth(ctx);
+      this.applyHealthItems(cached.items);
+      const gap = Date.now() - cached.cachedAt;
+      if (gap >= 0 && gap < 5 * 60 * 1000) {
+        return;
+      }
+      if (this.healthRefreshing) {
+        return;
+      }
+      this.healthRefreshing = true;
+      try {
+        const fresh: CachedHealth = await refreshHealthCache(ctx);
+        this.applyHealthItems(fresh.items);
+      } catch (e2) {
+        // 重算失败保留既有缓存显示，不伪造正常
+      } finally {
+        this.healthRefreshing = false;
+      }
+    } catch (e) {
+      // 读缓存失败保持现状（没缓存就是「检测中」）
+    }
+  }
+
+  private async refreshStatusArea(): Promise<void> {
+    if (!this.mainStarted) {
+      return;
+    }
+    await this.refreshStatusOnly();
+    await this.refreshHealthIfStale();
+  }
+
+  /** 点同步灯：对齐 Android showSyncDialog（标题「同步状态」+ recent 三行 + 知道了 / 去对账）。 */
+  private async showSyncStatus(): Promise<void> {
+    await this.refreshStatusOnly();
+    const message = this.statusLines.length > 0 ? this.statusLines.join('\n') : '读取同步状态失败，请稍后再试';
+    AlertDialog.show({
+      title: '同步状态',
+      message: message,
+      primaryButton: {
+        value: '知道了',
+        action: () => {
+        }
+      },
+      secondaryButton: {
+        value: '去对账',
+        action: () => {
+          this.reconcileFromSettings = false;
+          uiState.reconcileFromSettings = false;
+          this.screen = 'reconcile';
+          this.stashUi();
+        }
+      }
+    });
   }
 
   /**
@@ -273,6 +386,7 @@ struct Index {
     this.reloadDisplayPrefs();
     this.autoCheckUpdate();
     this.tryOpenReconcileFromNotification();
+    this.refreshStatusArea();
   }
 
   /** 「同意」/「同意并继续」：写 privacy_accepted=true（Android 同键），之后不再弹。 */
@@ -1632,8 +1746,8 @@ struct Index {
         .width(8)
         .height(8)
         .borderRadius(4)
-        .backgroundColor(T.warn)
-      Text('1 项可优化')
+        .backgroundColor(this.healthDotColor)
+      Text(this.healthLabel)
         .fontSize(11)
         .fontColor(T.textSecondary)
         .margin({ left: 4 })
@@ -1662,8 +1776,8 @@ struct Index {
         .width(7)
         .height(7)
         .borderRadius(3.5)
-        .backgroundColor(T.muted)
-      Text('推送未开')
+        .backgroundColor(this.statusDotColor)
+      Text(this.statusLabel)
         .fontSize(11)
         .fontColor(T.textSecondary)
         .margin({ left: 4 })
@@ -1682,7 +1796,7 @@ struct Index {
     .alignItems(VerticalAlign.Center)
     .margin({ left: 7 })
     .onClick(() => {
-      this.unimplemented('同步状态');
+      this.showSyncStatus();
     })
   }
 
