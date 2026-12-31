@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.util.Log
 import com.bellnote.data.CalendarRepository
+import com.bellnote.data.CalendarWriteRules
 import com.bellnote.data.LocalTodo
 import com.bellnote.data.Prefs
 import com.bellnote.data.RepeatRule
@@ -1398,19 +1399,32 @@ class SyncEngine(context: Context) {
                     var done = false
                     val evId = row.eventId
                     if (evId > 0 && readable) {
-                        val exists = try {
-                            calendars.loadEvent(evId) != null
+                        // 读到事件：更新时用它自己的 calendarId，绝不拿目标/默认日历去更新已有事件。
+                        // 读取异常：当「读不到」处理（不盲插、不写 CALENDAR_ID），保持原日历。
+                        var readFailed = false
+                        val existing = try {
+                            calendars.loadEvent(evId)
                         } catch (e: Exception) {
-                            true // 读不到就当还在，别盲插
+                            readFailed = true
+                            null
                         }
-                        if (exists) {
-                            done = calendars.updateEvent(evId, spec, calId)
+                        if (readFailed) {
+                            done = calendars.updateEvent(
+                                evId, spec, CalendarWriteRules.updateCalendarId(calId, null)
+                            )
                             // update 失败：不盲插（M2），留在队列里等重试。
+                        } else if (existing != null) {
+                            done = calendars.updateEvent(
+                                evId, spec, CalendarWriteRules.updateCalendarId(calId, existing.calendarId)
+                            )
                         } else {
                             done = bindNewEvent(todoId, spec, calId, allowInsertFresh)
                         }
                     } else if (evId > 0) {
-                        done = calendars.updateEvent(evId, spec, calId)
+                        // 只有写权限读不到事件：传 <=0 让 updateEvent 不写 CALENDAR_ID，保持原日历。
+                        done = calendars.updateEvent(
+                            evId, spec, CalendarWriteRules.updateCalendarId(calId, null)
+                        )
                     } else {
                         done = bindNewEvent(todoId, spec, calId, allowInsertFresh)
                     }
@@ -1474,7 +1488,10 @@ class SyncEngine(context: Context) {
             }
             if (orphan != null && store.setEventIdForSync(todoId, orphan.id)) {
                 return try {
-                    calendars.updateEvent(orphan.id, spec, calId)
+                    // 认领孤儿：按孤儿事件自己的日历更新，不挪到当前目标日历。
+                    calendars.updateEvent(
+                        orphan.id, spec, CalendarWriteRules.updateCalendarId(calId, orphan.calendarId)
+                    )
                 } catch (e: Exception) {
                     false
                 }
@@ -1487,9 +1504,11 @@ class SyncEngine(context: Context) {
     }
 
     private fun insertFreshAndBind(todoId: String, spec: TodoSpec, calId: Long): Boolean {
-        if (calId <= 0) return false
+        // 新插事件仍使用目标日历（原行为）。
+        val targetCalId = CalendarWriteRules.insertCalendarId(calId)
+        if (targetCalId <= 0) return false
         val newId = try {
-            calendars.insertEventFresh(spec, calId)
+            calendars.insertEventFresh(spec, targetCalId)
         } catch (e: Exception) {
             -1L
         }

@@ -770,14 +770,15 @@ class CalendarRepository(private val context: Context) {
             Log.w(TAG, "插入（不含 ORGANIZER）失败，用最小字段重试", e)
         }
         // 3) 最小字段
+        val times = CalendarWriteRules.minimalTimes(spec, TimeZone.getDefault().id)
         val minimal = ContentValues().apply {
             put(Events.CALENDAR_ID, calendarId)
             put(Events.TITLE, spec.title)
             put(Events.DESCRIPTION, buildDescription(spec.note))
-            put(Events.DTSTART, spec.startMillis)
-            put(Events.DTEND, AllDayDates.eventEnd(spec.startMillis, spec.durationMinutes, spec.allDay))
+            put(Events.DTSTART, times.dtstart)
+            put(Events.DTEND, times.dtend)
             put(Events.ALL_DAY, if (spec.allDay) 1 else 0)
-            put(Events.EVENT_TIMEZONE, AllDayDates.timeZoneId(spec.allDay, TimeZone.getDefault().id))
+            put(Events.EVENT_TIMEZONE, times.timezone)
         }
         return try {
             context.contentResolver.insert(Events.CONTENT_URI, minimal)?.let { ContentUris.parseId(it) } ?: -1L
