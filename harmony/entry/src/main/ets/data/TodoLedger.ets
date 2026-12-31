@@ -87,6 +87,8 @@ export async function loadLedger(ctx: common.UIAbilityContext): Promise<LedgerEn
       e.note = s.note;
       e.repeat = s.repeat;
       e.allDay = s.allDay === true;
+      // 旧账本行没有 allDay 这一列：记为「未知」（false），不能当权威 false 去对账/写回日历。
+      e.allDayKnown = s.allDay !== undefined;
       e.eventId = s.eventId;
       e.source = s.source;
       e.createdAt = s.createdAt;
@@ -100,11 +102,42 @@ export async function loadLedger(ctx: common.UIAbilityContext): Promise<LedgerEn
   }
 }
 
+/**
+ * 账本一行 → JSON 字符串（字段顺序与原来 JSON.stringify 一致）。
+ * allDay 只有在「已知」时才写出；未知行保持旧格式（缺这一列），避免把旧行悄悄写成 false。
+ */
+function ledgerRowJson(e: LedgerEntry): string {
+  const parts: string[] = [];
+  parts.push('"id":' + JSON.stringify(e.id));
+  parts.push('"title":' + JSON.stringify(e.title));
+  parts.push('"startMillis":' + JSON.stringify(e.startMillis));
+  parts.push('"durationMinutes":' + JSON.stringify(e.durationMinutes));
+  parts.push('"note":' + JSON.stringify(e.note));
+  parts.push('"repeat":' + JSON.stringify(e.repeat));
+  if (e.allDayKnown) {
+    parts.push('"allDay":' + (e.allDay ? 'true' : 'false'));
+  }
+  parts.push('"eventId":' + JSON.stringify(e.eventId));
+  parts.push('"source":' + JSON.stringify(e.source));
+  parts.push('"createdAt":' + JSON.stringify(e.createdAt));
+  parts.push('"updatedAt":' + JSON.stringify(e.updatedAt));
+  return '{' + parts.join(',') + '}';
+}
+
+/** 整份账本序列化：未知 allDay 的行不写 allDay，已知行显式写 true/false（含 allDayKnown 字段本身不落盘）。 */
+export function serializeLedger(list: LedgerEntry[]): string {
+  const rows: string[] = [];
+  for (let i = 0; i < list.length; i++) {
+    rows.push(ledgerRowJson(list[i]));
+  }
+  return '[' + rows.join(',') + ']';
+}
+
 /** 写账本（整份 JSON 落盘再 flush）；失败返回 false。 */
 export async function saveLedger(ctx: common.UIAbilityContext, list: LedgerEntry[]): Promise<boolean> {
   try {
     const p = await getPrefs(ctx);
-    await p.put(LEDGER_KEY, JSON.stringify(list));
+    await p.put(LEDGER_KEY, serializeLedger(list));
     await p.flush();
     return true;
   } catch (e) {
@@ -196,6 +229,8 @@ function applyTodoToEntry(e: LedgerEntry, item: TodoItem, now: number): void {
   e.note = item.note;
   e.repeat = item.repeat;
   e.allDay = item.allDay;
+  // 写入用的 item 来自编辑/日历/对账，全天属性是明确的（补齐/更新会把它写进日历与账本）。
+  e.allDayKnown = true;
   e.updatedAt = now;
 }
 

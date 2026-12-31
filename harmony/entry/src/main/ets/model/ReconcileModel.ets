@@ -58,8 +58,14 @@ export class LedgerEntry {
   durationMinutes: number = 0;
   note: string = '';
   repeat: string = '不重复';
-  /** 全天事件（3.22.4 起入账；旧账本行缺这一列按 false 读）。 */
+  /** 全天事件（3.22.4 起入账；只作展示/携带，是否可信看 allDayKnown）。 */
   allDay: boolean = false;
+  /**
+   * 账本里是否「明确写过 allDay」。旧账本行没有这一列 → loadLedger 置 false（未知），
+   * 不能直接当权威 false 去比较/写日历；要由对账按日历事件 isAllDay 回填（有证据才变已知）。
+   * 新建/改写出来的行默认 true（都是明确写入的）。
+   */
+  allDayKnown: boolean = true;
   eventId: string = '';
   source: string = 'manual';
   createdAt: number = 0;
@@ -203,10 +209,57 @@ export function describeChange(local: LedgerEntry, calendar: TodoItem): string {
   if (local.repeat !== calendar.repeat) {
     parts.push('重复 ' + local.repeat + ' → ' + calendar.repeat);
   }
+  // 只有账本明确写过全天属性时才比较：旧账本缺列（未知）不能当成 false 去报/去覆盖。
+  if (local.allDayKnown && local.allDay !== calendar.allDay) {
+    parts.push('全天 ' + (local.allDay ? '全天' : '定时') + ' → ' + (calendar.allDay ? '全天' : '定时'));
+  }
   if (!sameTitle(local.title, calendar.title)) {
     parts.push('标题「' + calendar.title + '」');
   }
   return parts.length === 0 ? '' : parts.join('，');
+}
+
+/**
+ * 旧账本回填全天属性（纯逻辑，只改入参 ledger，不碰日历/磁盘）：
+ * 只处理「没有明确写过 allDay」的行；按 eventId 精确配对日历事件（不按标题猜），
+ * 用日历事件的 isAllDay 真值回填并标为已知。日历里找不到对应事件、eventId 无效的行保持未知、不改写。
+ * 返回本次从「未知」变为「已知」的行数（>0 表示调用方应持久化；后台只读对账只在内存用）。
+ */
+export function backfillAllDayFromCalendar(ledger: LedgerEntry[], calendar: TodoItem[]): number {
+  let resolved = 0;
+  for (let i = 0; i < ledger.length; i++) {
+    const e = ledger[i];
+    if (e.allDayKnown) {
+      continue;
+    }
+    if (e.eventId.length === 0 || e.eventId === '0') {
+      continue;
+    }
+    for (let j = 0; j < calendar.length; j++) {
+      const c = calendar[j];
+      if (c.id === e.eventId) {
+        e.allDay = c.allDay === true;
+        e.allDayKnown = true;
+        resolved++;
+        break;
+      }
+    }
+  }
+  return resolved;
+}
+
+/**
+ * 对账修复时写回日历/账本的全天值（纯决策）：只升不降。
+ * - 日历已经是全天 → 不能被账本里的 false 覆盖（返回 true，修复后账本也跟真值）；
+ * - 账本明确全天、日历是定时 → 返回 true（把日历修成全天）；
+ * - 账本未知 → 以日历为准，不把未知当 false 主动写定时（这类行调用方会保守跳过修复）。
+ */
+export function repairAllDayForCalendar(localAllDay: boolean, localAllDayKnown: boolean,
+  calendarAllDay: boolean): boolean {
+  if (!localAllDayKnown) {
+    return calendarAllDay === true;
+  }
+  return localAllDay === true || calendarAllDay === true;
 }
 
 /**

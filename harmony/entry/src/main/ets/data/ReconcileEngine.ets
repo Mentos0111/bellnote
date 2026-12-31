@@ -13,7 +13,8 @@
  * 鸿蒙未做跨设备同步 → pendingSyncIds 恒为空集。定时对账/差异通知已接：后台（WorkScheduler）调
  * runReconcile(ctx, true) 的只读模式（只读日历/账本 + 比对 + 写 last_*，不写日历/账本、不调 apply*），
  * 由 reconcile/ReconcileWorkAbility + ReconcileNotify 负责开关/权限/差异门槛与通知点击路由。
- * 已知对齐差异（如实记录）：compare 与 Android Reconciler 一样只比 标题/开始时间/时长/重复，不比 note。
+ * 已知对齐差异（如实记录）：compare 与 Android Reconciler 一样只比 标题/开始时间/时长/重复，不比 note；
+ * 另比 allDay（仅当账本行明确写过 allDay；旧账本缺列先按日历事件回填，后台只读对账只回填内存不落盘）。
  */
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
@@ -29,8 +30,8 @@ import { acquireAppWrite, tryAcquireReconcileLocks } from '../sync/AppWriteLock'
 import { requestAutoSync } from '../sync/SyncAuto';
 import { syncBlockCodeForLedgerId } from '../sync/SyncGuard';
 import {
-  compare, DIFF_CHANGED, DIFF_EXTRA, DIFF_MISSING, DIFF_REMOVED, DiffItem, LedgerEntry,
-  ledgerFromCalendar, ReconcileReport
+  backfillAllDayFromCalendar, compare, DIFF_CHANGED, DIFF_EXTRA, DIFF_MISSING, DIFF_REMOVED, DiffItem, LedgerEntry,
+  ledgerFromCalendar, ReconcileReport, repairAllDayForCalendar
 } from '../model/ReconcileModel';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
@@ -217,6 +218,20 @@ async function runReconcileLocked(ctx: common.UIAbilityContext,
     hilog.info(LOG_DOMAIN, LOG_TAG, 'baseline imported=%{public}d', imported);
   }
 
+  // 旧账本缺 allDay 的行：按 eventId 对应的日历事件 isAllDay 真值回填（不按标题猜；找不到/读不到保持未知不改写）。
+  // 后台只读对账只在内存里用回填后的口径比对，绝不写账本；前台对账才持久化，保存失败按账本失败整轮返回。
+  const allDayResolved = backfillAllDayFromCalendar(ledger, calItems);
+  if (allDayResolved > 0 && !background) {
+    if (!(await saveLedger(ctx, ledger))) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'runReconcile ledger save failed after allDay backfill');
+      return new ReconcileRunResult(false, 'ledger', null);
+    }
+  }
+  if (allDayResolved > 0) {
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'runReconcile allDay backfilled=%{public}d persisted=%{public}s',
+      allDayResolved, background ? 'false' : 'true');
+  }
+
   const diffs = compare(ledger, calItems);
   const checkedAt = Date.now();
   const report = new ReconcileReport(ledger.length, calItems.length, diffs, imported, checkedAt);
@@ -247,6 +262,15 @@ async function applyMissingCore(ctx: common.UIAbilityContext, diffs: DiffItem[])
       continue;
     }
     const local = diff.local;
+    if (!local.allDayKnown) {
+      // 旧账本没写 allDay、又没有可配对的日历事件：拿不准，不能按定时新建（会把全天建成定时）。
+      failed++;
+      if (error.length === 0) {
+        error = 'allday-unknown';
+      }
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'applyMissing skipped localId=%{public}d err=allDay unknown', local.id);
+      continue;
+    }
     const blockM = await syncBlockCodeForLedgerId(ctx, local.id);
     if (blockM.length > 0) {
       // 同步冲突未决：不补、不写日历/账本；整批返回 conflict-pending 给页面提示
@@ -314,7 +338,19 @@ async function applyChangedCore(ctx: common.UIAbilityContext, diffs: DiffItem[])
       continue;
     }
     const local = diff.local;
-    const r = await updateTodoWithLedgerCore(ctx, diff.calendar.id, local.toTodoItem(), '', 'reconcile', local.id);
+    if (!local.allDayKnown) {
+      // 账本全天属性未知：不拿它当 false 写回日历/账本，保守跳过（等下次回填成功再修）。
+      failed++;
+      if (error.length === 0) {
+        error = 'allday-unknown';
+      }
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'applyChanged skipped localId=%{public}d err=allDay unknown', local.id);
+      continue;
+    }
+    const item = local.toTodoItem();
+    // 全天只升不降：账本明确全天 → 修成全天；日历已是全天 → 不让账本 false 覆盖它（修复后账本对齐为全天）。
+    item.allDay = repairAllDayForCalendar(local.allDay, local.allDayKnown, diff.calendar.allDay);
+    const r = await updateTodoWithLedgerCore(ctx, diff.calendar.id, item, '', 'reconcile', local.id);
     if (r.ok) {
       done++;
     } else {

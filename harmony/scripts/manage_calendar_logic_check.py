@@ -50,9 +50,11 @@ create_cal = fn_body(cal, "export async function createLocalTodoCalendar(")
 
 check("updateCalendarTodo 不再固定默认日历", "getDefaultCalendar(" not in upd)
 check("updateCalendarTodo 用 locateEventCalendar 找事件所属日历", "locateEventCalendar(ctx, numId)" in upd)
-check("updateCalendarTodo 保留原事件 isAllDay", "prevAllDay" in upd and "buildEvent(item, reminders, numId, undefined, prevAllDay)" in upd)
+check("updateCalendarTodo 全天只升不降（原事件全天或 item.allDay=true 都写全天）",
+      "const keepAllDay = prevAllDay || item.allDay;" in upd and "buildEvent(item, reminders, numId, undefined, keepAllDay)" in upd)
 check("updateCalendarTodo 核对只读事件所属日历", "findEventInCalendar(cal, numId)" in upd and "loadOwnEvents(ctx)" not in upd)
-check("清重复重建在同一本日历", "cal.addEvent(buildEvent(item, reminders, undefined, newIdentifier, prevAllDay))" in upd)
+check("清重复重建在同一本日历且沿用只升不降的全天值",
+      "cal.addEvent(buildEvent(item, reminders, undefined, newIdentifier, keepAllDay))" in upd)
 check("重建旧事件核对只读同一本日历", "const r2 = await findEventInCalendar(cal, numId);" in upd)
 resolve_rc = fn_body(cal, "async function resolveTargetCalendar(")
 check("addCalendarTodo 用目标日历解析", "const target = await resolveTargetCalendar(ctx);" in add and "getDefaultCalendar(ctx)" not in add)

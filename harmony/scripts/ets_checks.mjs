@@ -44,6 +44,12 @@ const keepTemp = args.keepTemp === true;
 const runDir = join(tmpRoot, 'ets_checks_' + process.pid + '_' + Date.now());
 const srcDir = join(runDir, 'src');
 
+// TodoLedger 的 @kit.ArkData 偏好读写在临时副本里换成可替换的假偏好（每个用例自己设置）。
+// 没设置就抛错，避免「读取失败」被悄悄当成空账本。
+globalThis.__bnPrefsImpl = () => {
+  throw new Error('测试未配置假偏好');
+};
+
 const SOURCE = {
   quickParse: 'harmony/entry/src/main/ets/parser/QuickParse.ets',
   homeEvents: 'harmony/entry/src/main/ets/data/HomeEvents.ets',
@@ -51,6 +57,7 @@ const SOURCE = {
   reconcileNotify: 'harmony/entry/src/main/ets/model/ReconcileNotifyModel.ets',
   todoModel: 'harmony/entry/src/main/ets/model/TodoModel.ets',
   reconcileModel: 'harmony/entry/src/main/ets/model/ReconcileModel.ets',
+  todoLedger: 'harmony/entry/src/main/ets/data/TodoLedger.ets',
   syncModels: 'harmony/entry/src/main/ets/sync/SyncModels.ets',
   syncMath: 'harmony/entry/src/main/ets/sync/SyncMath.ets',
   spaceDoc: 'harmony/entry/src/main/ets/sync/SpaceDoc.ets',
@@ -1309,6 +1316,341 @@ function ntfyMergeCases(NM, ctx) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// 用例：旧账本缺 allDay 时按日历回填（任务卡 修复_鸿蒙旧账本全天回填）。
+// 真实执行 TodoLedger.ets（偏好换成假实现）与 ReconcileModel.ets 的纯逻辑；
+// ReconcileEngine / CalendarStore 的接线是对真实源码的静态断言，不是 ArkTS 单测、不是真机。
+// ---------------------------------------------------------------------------
+async function ledgerAllDayCases(load, ctx) {
+  const TL = load('TodoLedger');
+  const RM = load('ReconcileModel');
+  const TM = load('TodoModel');
+  const ledgerSource = readFileSync(join(repo, 'harmony/entry/src/main/ets/data/TodoLedger.ets'), 'utf8');
+  const modelSource = readFileSync(join(repo, 'harmony/entry/src/main/ets/model/ReconcileModel.ets'), 'utf8');
+  const engineSource = readFileSync(join(repo, 'harmony/entry/src/main/ets/data/ReconcileEngine.ets'), 'utf8');
+  const storeSource = readFileSync(join(repo, 'harmony/entry/src/main/ets/data/CalendarStore.ets'), 'utf8');
+
+  const legacyRow = () => ({
+    id: 1, title: '旧全天', startMillis: 1000, durationMinutes: 1440, note: '', repeat: '不重复',
+    eventId: '77', source: 'baseline', createdAt: 1, updatedAt: 2,
+  });
+  const rowWith = (allDay) => Object.assign(legacyRow(), { allDay });
+  const calItem = (id, allDay) => new TM.TodoItem(id, '旧全天', 1000, 1440, '', '不重复', allDay);
+  const entryOf = (allDay, known, eventId) => {
+    const e = new RM.LedgerEntry();
+    e.title = '旧全天';
+    e.startMillis = 1000;
+    e.durationMinutes = 1440;
+    e.eventId = eventId === undefined ? '77' : eventId;
+    e.allDay = allDay;
+    if (known !== undefined) {
+      e.allDayKnown = known;
+    }
+    return e;
+  };
+
+  const fakeCtx = {};
+  const usePrefs = (text, opts) => {
+    const map = new Map();
+    if (text !== undefined) {
+      map.set(TL.LEDGER_KEY, text);
+    }
+    const o = opts || {};
+    const p = {
+      map,
+      get: async (k, d) => {
+        if (o.getThrows) {
+          throw new Error('get boom');
+        }
+        return map.has(k) ? map.get(k) : d;
+      },
+      put: async (k, v) => {
+        if (o.putThrows) {
+          throw new Error('put boom');
+        }
+        map.set(k, v);
+      },
+      flush: async () => true,
+    };
+    globalThis.__bnPrefsImpl = async () => p;
+    return p;
+  };
+
+  // ---- 真实 loadLedger：缺字段 / 明确 false / 明确 true / 坏类型 / 读失败 ----
+  await ctx.asyncCheck('loadLedger 旧账本缺 allDay → 未知（allDayKnown=false），不再直接当权威 false', async () => {
+    usePrefs(JSON.stringify([legacyRow()]));
+    const list = await TL.loadLedger(fakeCtx);
+    assert.equal(list.length, 1);
+    assert.equal(list[0].allDayKnown, false);
+    assert.equal(list[0].allDay, false);
+  });
+  await ctx.asyncCheck('loadLedger 明确 allDay:false → 已知 false', async () => {
+    usePrefs(JSON.stringify([rowWith(false)]));
+    const list = await TL.loadLedger(fakeCtx);
+    assert.equal(list[0].allDayKnown, true);
+    assert.equal(list[0].allDay, false);
+  });
+  await ctx.asyncCheck('loadLedger 明确 allDay:true → 已知 true', async () => {
+    usePrefs(JSON.stringify([rowWith(true)]));
+    const list = await TL.loadLedger(fakeCtx);
+    assert.equal(list[0].allDayKnown, true);
+    assert.equal(list[0].allDay, true);
+  });
+  await ctx.asyncCheck('loadLedger 坏类型 allDay（字符串/数字/null）仍整份失败返回 null', async () => {
+    for (const bad of ['true', 1, null]) {
+      usePrefs(JSON.stringify([rowWith(bad)]));
+      const list = await TL.loadLedger(fakeCtx);
+      assert.equal(list, null, 'allDay=' + JSON.stringify(bad) + ' 应整份失败');
+    }
+  });
+  await ctx.asyncCheck('loadLedger 坏 JSON / 非数组 → null（回归）', async () => {
+    usePrefs('{bad');
+    assert.equal(await TL.loadLedger(fakeCtx), null);
+    usePrefs('{"id":1}');
+    assert.equal(await TL.loadLedger(fakeCtx), null);
+  });
+  await ctx.asyncCheck('loadLedger 偏好读取抛错 → null（读失败不当空账本）', async () => {
+    usePrefs(JSON.stringify([legacyRow()]), { getThrows: true });
+    assert.equal(await TL.loadLedger(fakeCtx), null);
+  });
+
+  // ---- 真实 saveLedger / recordLedgerNew：未知行写盘时不能落成 allDay:false ----
+  await ctx.asyncCheck('saveLedger 未知行不写 allDay（保持旧格式），明确 false 行显式写 false', async () => {
+    const p = usePrefs(JSON.stringify([legacyRow(), Object.assign(legacyRow(), { id: 2, allDay: false })]));
+    const list = await TL.loadLedger(fakeCtx);
+    assert.equal(list.length, 2);
+    assert.equal(await TL.saveLedger(fakeCtx, list), true);
+    const saved = JSON.parse(p.map.get(TL.LEDGER_KEY));
+    assert.equal(Object.prototype.hasOwnProperty.call(saved[0], 'allDay'), false, '未知行被写成了 allDay');
+    assert.equal(saved[1].allDay, false);
+    const again = await TL.loadLedger(fakeCtx);
+    assert.equal(again[0].allDayKnown, false);
+    assert.equal(again[1].allDayKnown, true);
+  });
+  await ctx.asyncCheck('saveLedger 偏好写入抛错 → false（不吞失败）', async () => {
+    usePrefs(JSON.stringify([]), { putThrows: true });
+    assert.equal(await TL.saveLedger(fakeCtx, []), false);
+  });
+  await ctx.asyncCheck('未知行经 recordLedgerNew 落盘后仍未知，新行明确写 allDay', async () => {
+    const p = usePrefs(JSON.stringify([legacyRow()]));
+    const it = new TM.TodoItem('88', '新全天', 2000, 1440, '', '不重复', true);
+    assert.equal(await TL.recordLedgerNew(fakeCtx, it, '88', 'manual'), true);
+    const saved = JSON.parse(p.map.get(TL.LEDGER_KEY));
+    assert.equal(saved.length, 2);
+    assert.equal(Object.prototype.hasOwnProperty.call(saved[0], 'allDay'), false, '旧未知行被写成 false');
+    assert.equal(saved[1].allDay, true);
+  });
+
+  // ---- 真实 describeChange / compare：allDay 必须参与比较 ----
+  ctx.caseCheck('describeChange 比较 allDay：账本明确全天 vs 日历定时 → 报差异', () => {
+    const text = RM.describeChange(entryOf(true, true), calItem('77', false));
+    assert.ok(text.includes('全天'), 'describeChange 没报全天差异：' + text);
+  });
+  ctx.caseCheck('describeChange 比较 allDay：账本明确定时 vs 日历全天 → 报差异', () => {
+    const text = RM.describeChange(entryOf(false, true), calItem('77', true));
+    assert.ok(text.includes('全天'), 'describeChange 没报全天差异：' + text);
+  });
+  ctx.caseCheck('describeChange 账本缺 allDay（未知）vs 日历全天 → 不凭空当 false 报差异', () => {
+    assert.equal(RM.describeChange(entryOf(false, false), calItem('77', true)), '');
+  });
+  ctx.caseCheck('describeChange 全天一致 → 不报差异', () => {
+    assert.equal(RM.describeChange(entryOf(true, true), calItem('77', true)), '');
+    assert.equal(RM.describeChange(entryOf(false, true), calItem('77', false)), '');
+  });
+  ctx.caseCheck('compare 账本明确全天 vs 日历定时 → DIFF_CHANGED 且 detail 含全天', () => {
+    const diffs = RM.compare([entryOf(true, true)], [calItem('77', false)]);
+    assert.equal(diffs.length, 1);
+    assert.equal(diffs[0].kind, RM.DIFF_CHANGED);
+    assert.ok(diffs[0].detail.includes('全天'), 'detail 没写全天差异：' + diffs[0].detail);
+  });
+
+  // ---- 真实回填纯决策：只按 eventId、只补未知行、找不到就保持未知 ----
+  ctx.caseCheck('backfill 缺 allDay + 同 eventId 日历事件全天 → 回填 true 并标已知', () => {
+    const e = entryOf(false, false);
+    const resolved = RM.backfillAllDayFromCalendar([e], [calItem('77', true)]);
+    assert.equal(resolved, 1);
+    assert.equal(e.allDay, true);
+    assert.equal(e.allDayKnown, true);
+  });
+  ctx.caseCheck('backfill 缺 allDay + 同 eventId 日历事件定时 → 回填 false 并标已知（有证据才写 false）', () => {
+    const e = entryOf(false, false);
+    const resolved = RM.backfillAllDayFromCalendar([e], [calItem('77', false)]);
+    assert.equal(resolved, 1);
+    assert.equal(e.allDay, false);
+    assert.equal(e.allDayKnown, true);
+  });
+  ctx.caseCheck('backfill 日历里没有该 eventId → 不改写、保持未知', () => {
+    const e = entryOf(false, false);
+    assert.equal(RM.backfillAllDayFromCalendar([e], []), 0);
+    assert.equal(e.allDay, false);
+    assert.equal(e.allDayKnown, false);
+  });
+  ctx.caseCheck('backfill 标题相同但 eventId 不同 → 不按标题猜，保持未知', () => {
+    const e = entryOf(false, false, '77');
+    const other = new TM.TodoItem('99', '旧全天', 1000, 1440, '', '不重复', true);
+    assert.equal(RM.backfillAllDayFromCalendar([e], [other]), 0);
+    assert.equal(e.allDayKnown, false);
+  });
+  ctx.caseCheck('backfill eventId 为空或 0 → 不配对，保持未知', () => {
+    for (const eid of ['', '0']) {
+      const e = entryOf(false, false, eid);
+      const c = new TM.TodoItem(eid, '旧全天', 1000, 1440, '', '不重复', true);
+      assert.equal(RM.backfillAllDayFromCalendar([e], [c]), 0, 'eventId=' + JSON.stringify(eid));
+      assert.equal(e.allDayKnown, false);
+    }
+  });
+  ctx.caseCheck('backfill 只补未知行：明确 false/true 不被日历覆盖', () => {
+    const knownFalse = entryOf(false, true);
+    const knownTrue = entryOf(true, true);
+    const resolved = RM.backfillAllDayFromCalendar([knownFalse, knownTrue], [calItem('77', true)]);
+    assert.equal(resolved, 0);
+    assert.equal(knownFalse.allDay, false);
+    assert.equal(knownTrue.allDay, true);
+  });
+  ctx.caseCheck('backfill 多行只补未知行并返回实际回填数', () => {
+    const unknown = entryOf(false, false);
+    const known = entryOf(true, true);
+    assert.equal(RM.backfillAllDayFromCalendar([unknown, known], [calItem('77', true)]), 1);
+  });
+  ctx.caseCheck('compare：旧账本缺 allDay + 日历全天 → 回填后不报差异（不会因旧 false 报错）', () => {
+    const e = entryOf(false, false);
+    const cal = calItem('77', true);
+    RM.backfillAllDayFromCalendar([e], [cal]);
+    assert.deepEqual(RM.compare([e], [cal]), []);
+  });
+
+  // ---- 修复决策：全天只升不降（不把旧的 false 覆盖日历 true）----
+  ctx.caseCheck('修复决策：账本明确全天/日历定时 → true（把日历修成全天）', () => {
+    assert.equal(RM.repairAllDayForCalendar(true, true, false), true);
+  });
+  ctx.caseCheck('修复决策：账本明确定时/日历全天 → true（不让 false 覆盖日历 true）', () => {
+    assert.equal(RM.repairAllDayForCalendar(false, true, true), true);
+  });
+  ctx.caseCheck('修复决策：两边一致时保持原值', () => {
+    assert.equal(RM.repairAllDayForCalendar(true, true, true), true);
+    assert.equal(RM.repairAllDayForCalendar(false, true, false), false);
+  });
+  ctx.caseCheck('修复决策：账本未知时以日历为准（未知不主动写 false）', () => {
+    assert.equal(RM.repairAllDayForCalendar(false, false, true), true);
+    assert.equal(RM.repairAllDayForCalendar(false, false, false), false);
+  });
+  await ctx.asyncCheck('修复后账本一致：明确定时 vs 日历全天 → 修复值 true 写回账本后不再报差异', async () => {
+    usePrefs(JSON.stringify([Object.assign(legacyRow(), { allDay: false })]));
+    const local = entryOf(false, true);
+    const cal = calItem('77', true);
+    const item = local.toTodoItem();
+    item.allDay = RM.repairAllDayForCalendar(local.allDay, local.allDayKnown, cal.allDay);
+    assert.equal(item.allDay, true);
+    assert.equal(await TL.ledgerAfterUpdate(fakeCtx, '77', item, '77'), TL.LEDGER_WRITE_OK);
+    const reloaded = await TL.loadLedger(fakeCtx);
+    assert.equal(reloaded[0].allDay, true);
+    assert.equal(reloaded[0].allDayKnown, true);
+    assert.equal(RM.describeChange(reloaded[0], cal), '');
+  });
+  await ctx.asyncCheck('账本明确全天 vs 日历定时 → 账本保持 true，修复值 true 会写回日历（只升不降）', async () => {
+    usePrefs(JSON.stringify([Object.assign(legacyRow(), { allDay: true })]));
+    const local = entryOf(true, true);
+    const cal = calItem('77', false);
+    assert.equal(RM.repairAllDayForCalendar(local.allDay, local.allDayKnown, cal.allDay), true);
+    const reloaded = await TL.loadLedger(fakeCtx);
+    assert.equal(reloaded[0].allDay, true);
+    assert.equal(reloaded[0].allDayKnown, true);
+  });
+
+  // ---- 接线静态断言（不执行 ArkTS / 系统日历）----
+  const loadBody = sourceMethodBody(ledgerSource, 'export async function loadLedger(');
+  const saveBody = sourceMethodBody(ledgerSource, 'export async function saveLedger(');
+  ctx.caseCheck('接线：loadLedger 记录 allDay 是否明确写出，缺列不当权威 false', () => {
+    assert.ok(loadBody.includes('e.allDayKnown = s.allDay !== undefined;'), 'loadLedger 没有记录 allDay 是否明确');
+    assert.ok(loadBody.includes('e.allDay = s.allDay === true;'), 'loadLedger 的 allDay 赋值口径变了');
+    assert.ok(loadBody.includes("s.allDay !== undefined && typeof s.allDay !== 'boolean'"),
+      '坏类型 allDay 仍应整份失败');
+  });
+  ctx.caseCheck('接线：saveLedger 用 serializeLedger，未知行不落盘 allDay', () => {
+    assert.ok(saveBody.includes('serializeLedger(list)'), 'saveLedger 没有走序列化助手');
+    assert.ok(ledgerSource.includes('if (e.allDayKnown) {'), '序列化没有区分已知/未知行');
+    assert.ok(ledgerSource.includes("parts.push('\"allDay\":' + (e.allDay ? 'true' : 'false'));"),
+      '已知行没有显式写 allDay');
+    assert.ok(/if \(e\.allDayKnown\) \{\s*parts\.push\('"allDay":'/.test(ledgerSource),
+      'allDay 写入不在 allDayKnown 守卫内');
+  });
+  const runBody = sourceMethodBody(engineSource, 'async function runReconcileLocked(');
+  ctx.caseCheck('接线：对账在读数账本+日历后、compare 前回填 allDay', () => {
+    const loadAt = runBody.indexOf('const ledger = await loadLedger(ctx);');
+    const at = runBody.indexOf('backfillAllDayFromCalendar(ledger, calItems)');
+    const cmp = runBody.indexOf('compare(ledger, calItems)');
+    assert.ok(loadAt >= 0 && at > loadAt, '回填不在读回账本之后');
+    assert.ok(cmp > at, '回填不在 compare 之前');
+    assert.ok(runBody.indexOf("ledgerFromCalendar(item, 'baseline'") > 0, '首次基线导入接线被改动');
+  });
+  ctx.caseCheck('接线：后台只读对账不持久化回填，前台才保存（保存失败整轮报 ledger）', () => {
+    const guardAt = runBody.indexOf('allDayResolved > 0 && !background');
+    assert.ok(guardAt >= 0, '回填持久化没有区分后台只读');
+    const saveAt = runBody.indexOf('await saveLedger(ctx, ledger)', guardAt);
+    assert.ok(saveAt > guardAt, '后台路径可能写账本');
+    const guardBlock = runBody.slice(guardAt, saveAt);
+    assert.ok(guardBlock.includes('!background'), '保存没有只在非后台执行');
+    assert.ok(runBody.indexOf('return new ReconcileRunResult(false, \'ledger\', null)', saveAt) > 0,
+      '回填保存失败没有按账本读写作失败返回');
+  });
+  const missingBody = sourceMethodBody(engineSource, 'async function applyMissingCore(');
+  ctx.caseCheck('接线：applyMissing 对 allDay 未知的账本行保守跳过，不按定时新建', () => {
+    const g = missingBody.indexOf('if (!local.allDayKnown)');
+    const add = missingBody.indexOf('addTodoWithLedgerCore(');
+    assert.ok(g >= 0 && add > g, '未知 allDay 守卫不在新建之前');
+    assert.ok(missingBody.includes("error = 'allday-unknown'"), '跳过时没有如实记失败原因');
+  });
+  const changedBody = sourceMethodBody(engineSource, 'async function applyChangedCore(');
+  ctx.caseCheck('接线：applyChanged 对未知行保守跳过，并用修复决策决定写回日历/账本的全天值', () => {
+    const g = changedBody.indexOf('if (!local.allDayKnown)');
+    const upd = changedBody.indexOf('updateTodoWithLedgerCore(');
+    assert.ok(g >= 0 && upd > g, '未知 allDay 守卫不在更新之前');
+    assert.ok(changedBody.includes("error = 'allday-unknown'"), '跳过时没有如实记失败原因');
+    const calc = changedBody.indexOf('repairAllDayForCalendar(local.allDay, local.allDayKnown, diff.calendar.allDay)');
+    assert.ok(calc >= 0 && calc < upd, '修复全天值没有在更新之前算好');
+    assert.ok(changedBody.includes('const item = local.toTodoItem();'), '没有用账本内容生成更新项');
+    assert.ok(changedBody.includes('item.allDay = repairAllDayForCalendar'), '更新项没有带修复后的全天值');
+    assert.ok(changedBody.includes('updateTodoWithLedgerCore(ctx, diff.calendar.id, item,'),
+      '更新待办没有使用修复后的 item');
+  });
+  const extraBody = sourceMethodBody(engineSource, 'async function applyExtraCore(');
+  ctx.caseCheck('接线：applyExtra 按日历 eventId 清理“多”，不依赖账本 allDay 猜测', () => {
+    assert.ok(extraBody.includes('deleteTodoWithLedgerCore(ctx, diff.calendar.id, true)'),
+      '多余项清理不再按日历 eventId 删除');
+    assert.ok(!extraBody.includes('allDay'), 'applyExtra 不应按 allDay 分支（日历侧已给出 isAllDay 真值）');
+  });
+  const updateBody = sourceMethodBody(storeSource, 'export async function updateCalendarTodo(');
+  ctx.caseCheck('接线：CalendarStore 更新事件全天只升不降（账本 true 或原事件全天 → 写全天）', () => {
+    assert.ok(updateBody.includes('const keepAllDay = prevAllDay || item.allDay;'),
+      'updateCalendarTodo 没有只升不降的全天口径');
+    assert.ok(updateBody.includes('buildEvent(item, reminders, numId, undefined, keepAllDay)'),
+      'updateCalendarTodo 更新事件时没有传只升不降的全天值');
+    assert.ok(updateBody.includes('buildEvent(item, reminders, undefined, newIdentifier, keepAllDay)'),
+      '清重复重建新事件时没有沿用只升不降的全天值');
+  });
+  ctx.caseCheck('接线：回填数据来源是日历事件按 id 回读的 isAllDay', () => {
+    assert.ok(storeSource.includes("'isAllDay'"), '读取日历事件的 keys 不含 isAllDay');
+    assert.ok(storeSource.includes('const allDay = e.isAllDay === true;'), 'toTodoFromEvent 的 allDay 口径变了');
+    const backfillAt = modelSource.indexOf('export function backfillAllDayFromCalendar(');
+    assert.ok(backfillAt >= 0, '缺少回填纯函数');
+    const backfillBody = sourceMethodBody(modelSource, 'export function backfillAllDayFromCalendar(');
+    assert.ok(backfillBody.includes('c.id === e.eventId'), '回填没有按 eventId 精确配对');
+    assert.ok(!backfillBody.includes('sameTitle'), '回填不能按标题猜');
+    assert.ok(!backfillBody.includes('title'), '回填不应比较标题');
+  });
+  const modelBaseline = sourceMethodBody(modelSource, 'export function ledgerFromCalendar(');
+  ctx.caseCheck('接线：首次基线导入把日历全天真值写进账本（ledgerFromCalendar 带 allDay）', () => {
+    assert.ok(modelBaseline.includes('e.allDay = item.allDay;'), '基线导入没有记录 allDay');
+    assert.ok(runBody.includes("ledgerFromCalendar(item, 'baseline'"), '基线导入调用被改动');
+  });
+  ctx.caseCheck('日志脱敏：本卡新增错误日志不含标题/备注', () => {
+    const lines = [loadBody, missingBody, changedBody, runBody].join('\n').split(/\r?\n/).filter((l) => l.includes('hilog.'));
+    for (const line of lines) {
+      assert.ok(!/(^|[^a-zA-Z])(title|note)([^a-zA-Z]|$)/.test(line), '错误日志疑似带标题/备注：' + line.trim());
+    }
+  });
+}
+
 const MODULES = [
   {
     key: 'QuickParse.ets',
@@ -1439,6 +1781,28 @@ const MODULES = [
     note: 'ntfy 命中已有待办：更新重复沿用已有、same 按实际写入比较；NtfyReceive 接线为源码静态断言',
     suite: (load, ctx) => ntfyMergeCases(load('NtfyMergeModel'), ctx),
   },
+  {
+    key: 'TodoLedger.ets',
+    deps: ['ReconcileModel', 'TodoModel'],
+    sources: [
+      [SOURCE.reconcileModel, 'ReconcileModel.ts', [
+        ["from '../theme/Theme'", "from './ThemeStub.ts'"],
+        ["from './TodoModel'", "from './TodoModel.ts'"],
+      ]],
+      [SOURCE.todoModel, 'TodoModel.ts', []],
+      [SOURCE.todoLedger, 'TodoLedger.ts', [
+        ["import { preferences } from '@kit.ArkData';",
+          "const preferences: any = { getPreferences: async (ctx: any, o: any): Promise<any> => (globalThis as any).__bnPrefsImpl(ctx, o) };"],
+        ["import { common } from '@kit.AbilityKit';", "const common: any = {};"],
+        ["import { hilog } from '@kit.PerformanceAnalysisKit';",
+          "const hilog: any = { info: () => {}, error: () => {}, warn: () => {} };"],
+        ["from '../model/ReconcileModel'", "from './ReconcileModel.ts'"],
+        ["from '../model/TodoModel'", "from './TodoModel.ts'"],
+      ]],
+    ],
+    note: '真实 TodoLedger.loadLedger/saveLedger/recordLedgerNew 用假偏好执行（旧格式缺 allDay→未知、坏类型整份失败、读失败 null、未知不落盘 allDay）+ ReconcileModel 的 allDay 回填/差异/修复决策；ReconcileEngine/CalendarStore 接线为源码静态断言',
+    suite: (load, ctx) => ledgerAllDayCases(load, ctx),
+  },
 ];
 
 let exitCode = 0;
@@ -1472,6 +1836,7 @@ try {
     'UiState.ts': 'UiState',
     'PendingReplaceModel.ts': 'PendingReplaceModel',
     'NtfyMergeModel.ts': 'NtfyMergeModel',
+    'TodoLedger.ts': 'TodoLedger',
   };
   const loaded = {};
   const loadErrors = {};

@@ -869,10 +869,13 @@ export async function updateCalendarTodo(ctx: common.UIAbilityContext, id: strin
   }
   const cal = loc.cal;
   const prevAllDay = loc.event !== null && loc.event.isAllDay === true;
+  // 全天属性只升不降：原事件是全天、或账本/对账修复算出 item.allDay=true，都保持/升级为全天；
+  // 不让旧账本的 false 把日历全天事件改回定时（对账修复值由 repairAllDayForCalendar 决定）。
+  const keepAllDay = prevAllDay || item.allDay;
   let reminders: number[] = [];
   try {
     reminders = await readRemindMinutes(ctx);
-    await cal.updateEvent(buildEvent(item, reminders, numId, undefined, prevAllDay));
+    await cal.updateEvent(buildEvent(item, reminders, numId, undefined, keepAllDay));
     hilog.info(LOG_DOMAIN, LOG_TAG, 'updateEvent id=%{public}d', numId);
   } catch (e) {
     hilog.error(LOG_DOMAIN, LOG_TAG, 'updateEvent error=%{public}s', JSON.stringify(e));
@@ -911,7 +914,7 @@ export async function updateCalendarTodo(ctx: common.UIAbilityContext, id: strin
   }
   let newId = 0;
   try {
-    newId = await cal.addEvent(buildEvent(item, reminders, undefined, newIdentifier, prevAllDay));
+    newId = await cal.addEvent(buildEvent(item, reminders, undefined, newIdentifier, keepAllDay));
     hilog.info(LOG_DOMAIN, LOG_TAG, 'recreated event new=%{public}d for old=%{public}d', newId, numId);
   } catch (eAdd) {
     hilog.error(LOG_DOMAIN, LOG_TAG, 'recreate add failed old=%{public}d error=%{public}s', numId,
