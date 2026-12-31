@@ -1029,7 +1029,9 @@ struct Index {
       this.toast('上次的修改还没收尾，稍后再试');
       return;
     }
-    const removed = await deleteTodoWithLedger(ctx, id, false);
+    // 首页现在显示本应用全部可访问日历里的事件（可能不止默认日历那一本），删除必须按同一范围（全部可访问日历）
+    // 寻址；失败回查由 deleteTodoWithLedgerCore 用同一个 accessible 范围判断，绝不把「默认日历里查不到」当已删。
+    const removed = await deleteTodoWithLedger(ctx, id, true);
     if (!removed.ok) {
       if (removed.error === 'conflict-pending') {
         this.toast('这条待办有同步冲突还没选，先用「跨设备同步 → 处理冲突」选一个版本');

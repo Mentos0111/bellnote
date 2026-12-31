@@ -228,11 +228,15 @@ function frequencyFromRepeat(repeat: string): calendarManager.RecurrenceFrequenc
 }
 
 function durationOf(e: calendarManager.Event): number {
-  if (e.endTime !== undefined && e.startTime !== undefined && e.endTime > e.startTime) {
-    const d = Math.round((e.endTime - e.startTime) / 60000);
-    return d > 0 ? d : 5;
+  // 与「全部日程」/纳入管理的时长口径统一（对齐安卓 HomeEvents.fromEventInfo 与 toSpec）：
+  // 向下取整分钟；endTime 缺失（或 endTime <= startTime）与 adopt 的 endMillis=start 兜底一致，至少 1 分钟。
+  // 不能四舍五入、不能固定 5 分钟，否则 90 秒 / 缺 endTime 的事件纳入后会被对账误报「不一致」并改写原件。
+  if (e.endTime !== undefined && e.endTime !== null && e.startTime !== undefined && e.startTime !== null &&
+    e.endTime > e.startTime) {
+    const d = Math.floor((e.endTime - e.startTime) / 60000);
+    return d > 0 ? d : 1;
   }
-  return 5;
+  return 1;
 }
 
 function toTodo(e: calendarManager.Event): TodoItem | null {

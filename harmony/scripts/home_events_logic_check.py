@@ -177,6 +177,69 @@ def ledger_entry(id, event_id, start, title=None, minutes=60, repeat='不重复'
     }
 
 
+# ---------------- 镜像 B1：删除按范围寻址 / 失败回查必须同范围 ----------------
+
+def delete_event_in_scope(calendars, event_id, accessible, default_idx=0):
+    """镜像 CalendarStore.deleteAccessibleEvent(accessible=True) / deleteCalendarTodo(False)：
+    按范围逐本尝试 deleteEvent；事件在某一本里且该本可删 → 删掉返回 True；否则 False。"""
+    scope = calendars if accessible else ([calendars[default_idx]] if calendars else [])
+    for cal in scope:
+        if cal.get('read_throws'):
+            continue  # 这本查/删抛错（不属于它 / 读失败）→ 继续下一本
+        if event_id in cal['events']:
+            if cal.get('deny_delete'):
+                return False
+            cal['events'].remove(event_id)
+            return True
+    return False
+
+
+def exists_in_scope(calendars, event_id, accessible, default_idx=0):
+    """镜像 CalendarStore.calendarEventExists：accessible=False 只查默认日历，True 查全部可访问。"""
+    scope = calendars if accessible else ([calendars[default_idx]] if calendars else [])
+    for cal in scope:
+        if cal.get('read_throws'):
+            return (False, False)  # ok=false，不能当不存在
+        if event_id in cal['events']:
+            return (True, True)
+    return (True, False)
+
+
+def delete_todo_flow(calendars, event_id, ledger_has_row, accessible, default_idx=0):
+    """镜像 deleteTodoWithLedgerCore 的决策：删失败必须用同一范围回查；
+    回查确认不存在才算已删（删账本、报成功）；回查失败或仍存在 → 报失败且保留账本行。"""
+    deleted = delete_event_in_scope(calendars, event_id, accessible, default_idx)
+    if not deleted:
+        ok, exists = exists_in_scope(calendars, event_id, accessible, default_idx)
+        still_there = any(event_id in c['events'] for c in calendars)
+        if (not ok) or exists:
+            return {'ok': False, 'event_deleted': not still_there, 'ledger_kept': ledger_has_row}
+    still_there = any(event_id in c['events'] for c in calendars)
+    return {'ok': True, 'event_deleted': not still_there, 'ledger_kept': False}
+
+
+# ---------------- 镜像 B2：时长统一 floor / 缺失 endTime 同 adopt 兜底 ----------------
+
+def duration_of(start, end):
+    """镜像 CalendarStore.durationOf（修复后）：floor 分钟；endTime 缺失 / end<=start → 1 分钟。"""
+    if end is not None and start is not None and end > start:
+        d = math.floor((end - start) / 60000.0)
+        return d if d > 0 else 1
+    return 1
+
+
+def adopt_minutes(start, end_millis):
+    """镜像 AllEventsPage.adoptEvent：endMillis 缺失时 listAllEvents 已按 start 兜底 → floor、至少 1 分钟。"""
+    if end_millis is None:
+        end_millis = start
+    return max(1, int(math.floor((end_millis - start) / 60000.0)))
+
+
+def managed_item_from_event(id, start, end, title='t', repeat='不重复', all_day=False):
+    """镜像 CalendarStore.toTodoFromEvent：时长用 durationOf（修复后）。"""
+    return todo(id, start, title=title, minutes=duration_of(start, end), repeat=repeat, all_day=all_day)
+
+
 def run():
     passed = 0
     failed = []
@@ -269,7 +332,8 @@ def run():
     check('取不到的账本 id 不进列表', [x['id'] for x in merged], ['100', '200'])
 
     merged = merge_managed(own, ['200', '201'], {'201': todo('201', 2000)})  # 200 回读抛错=不在 loaded
-    check('单个读取失败只跳过那一条', [x['id'] for x in merged], ['100', '201'])
+    check('mergeManaged 传入的 loaded 缺某 id 时只跳过那一条（纯合并层；CalendarStore 单本读失败整轮失败）',
+          [x['id'] for x in merged], ['100', '201'])
 
     merged = merge_managed([], ['-1', '0', '300'], {'-1': todo('-1', 1), '0': todo('0', 1), '300': todo('300', 1)})
     check('非正数 eventId 不当作账本项去读', [x['id'] for x in merged], ['300'])
@@ -304,6 +368,73 @@ def run():
     diffs = compare(led, changed)
     check('纳入项被外部改内容算不一致而不是多/删',
           [d[0] for d in diffs], [DIFF_CHANGED])
+
+    # ---------- B1 红→绿：第二本可访问日历里的事件从首页删除 ----------
+    def two_cals(**second):
+        c1 = {'name': 'default', 'events': ['777'], 'deny_delete': False, 'read_throws': False}
+        c2 = {'name': 'second', 'events': ['900'], 'deny_delete': False, 'read_throws': False}
+        c2.update(second)
+        return [c1, c2]
+
+    # 红：旧口径（首页只删默认日历 + 回查只查默认日历）对第二本日历事件会误报成功、事件仍在、账本行被删
+    old = delete_todo_flow(two_cals(), '900', ledger_has_row=True, accessible=False)
+    check('B1 旧口径只认默认日历会误报成功且事件仍在（红）',
+          (old['ok'], old['event_deleted'], old['ledger_kept']), (True, False, False))
+    # 绿：修复后首页按全部可访问日历删除 → 第二本日历里的事件真删、账本行删、报成功
+    new = delete_todo_flow(two_cals(), '900', ledger_has_row=True, accessible=True)
+    check('B1 修复后首页删除第二本日历的纳入事件成功且原件已删（绿）',
+          (new['ok'], new['event_deleted'], new['ledger_kept']), (True, True, False))
+    plain_new = delete_todo_flow(two_cals(), '900', ledger_has_row=False, accessible=True)
+    check('B1 未纳入的第二本日历事件从首页删除成功且原件已删',
+          (plain_new['ok'], plain_new['event_deleted']), (True, True))
+    # 删除失败 + 同范围回查发现事件仍在 → 如实报失败、账本行保留（已纳入且勾同步的事项不会发假墓碑）
+    fail = delete_todo_flow(two_cals(deny_delete=True), '900', ledger_has_row=True, accessible=True)
+    check('B1 删除失败且全范围回查仍存在 → 报失败、账本保留',
+          (fail['ok'], fail['event_deleted'], fail['ledger_kept']), (False, False, True))
+    # 删除失败 + 回查读不出 → 绝不能当不存在，报失败、账本行保留
+    unread = delete_todo_flow(two_cals(deny_delete=True, read_throws=True), '900',
+                              ledger_has_row=True, accessible=True)
+    check('B1 删除失败且回查读不出 → 不当已删、报失败、账本保留',
+          (unread['ok'], unread['event_deleted'], unread['ledger_kept']), (False, False, True))
+    # 默认日历里的事件在全部可访问范围下仍正常删除
+    default_ok = delete_todo_flow(two_cals(), '777', ledger_has_row=False, accessible=True)
+    check('B1 默认日历事件在全部可访问范围下仍正常删除',
+          (default_ok['ok'], default_ok['event_deleted']), (True, True))
+
+    # ---------- B2 红→绿：90 秒 / 缺失 endTime 纳入后时长与对账一致 ----------
+    cases = [
+        ('90 秒', start, start + 90000),
+        ('缺失 endTime', start, None),
+        ('整分钟 60 分', start, start + 3600000),
+        ('1 秒', start, start + 1000),
+        ('119 秒', start, start + 119000),
+        ('120 秒', start, start + 120000),
+        ('零时长', start, start),
+        ('负时长', start, start - 60000),
+    ]
+    for label, s, e in cases:
+        check('B2 %s 纳入写入与 managed 回读时长一致' % label, adopt_minutes(s, e), duration_of(s, e))
+    check('B2 旧口径 round 在 90 秒上会与 floor 写入不一致（红）',
+          (adopt_minutes(start, start + 90000), int(round(90000 / 60000.0))), (1, 2))
+    check('B2 旧口径缺失 endTime 固定 5 分会与 adopt 的 1 分不一致（红）',
+          (adopt_minutes(start, None), 5), (1, 5))
+    check('B2 90 秒 floor=1', duration_of(start, start + 90000), 1)
+    check('B2 缺失 endTime 按 1 分钟兜底', duration_of(start, None), 1)
+    check('B2 整分钟自有事件时长不变', duration_of(start, start + 3600000), 60)
+    led90 = [ledger_entry(1, '900', start, title='90 秒会议', minutes=adopt_minutes(start, start + 90000))]
+    cal90 = [managed_item_from_event('900', start, start + 90000, title='90 秒会议')]
+    check('B2 90 秒纳入后首页 managed 时长 1 分', cal90[0]['durationMinutes'], 1)
+    check('B2 90 秒纳入后对账零差异', compare(led90, cal90), [])
+    ledmiss = [ledger_entry(2, '901', start, title='缺 endTime', minutes=adopt_minutes(start, None))]
+    calmiss = [managed_item_from_event('901', start, None, title='缺 endTime')]
+    check('B2 缺失 endTime 纳入后首页 managed 时长 1 分', calmiss[0]['durationMinutes'], 1)
+    check('B2 缺失 endTime 纳入后对账零差异', compare(ledmiss, calmiss), [])
+    ledmin = [ledger_entry(3, '902', start, title='整分钟', minutes=adopt_minutes(start, start + 3600000))]
+    calmin = [managed_item_from_event('902', start, start + 3600000, title='整分钟')]
+    check('B2 整分钟事件纳入后对账零差异', compare(ledmin, calmin), [])
+    # 90 秒事件未纳入时首页 visible 也显示 1 分（fromEventInfo floor）
+    check('B2 90 秒事件未纳入时 visible 也是 1 分',
+          from_event_info('900', '90 秒会议', start, start + 90000)['durationMinutes'], 1)
 
     # ---------- 代码接线静态对照（防止脚本与源码漂移） ----------
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -344,6 +475,24 @@ def run():
     index_ets = read(os.path.join('pages', 'Index.ets'))
     check('首页改读 loadHomeCalendarTodos', 'loadHomeCalendarTodos' in index_ets and 'loadCalendarTodos' not in index_ets, True)
     check('首页卡片用 timeText/durationText', 'Text(timeText(it))' in index_ets and 'Text(durationText(it))' in index_ets, True)
+    # B1：首页删除必须用全部可访问日历（与 AllEventsPage 一致），失败回查由 TodoOps 用同一 accessible 范围
+    check('B1 首页删除改用 deleteTodoWithLedger(..., true)',
+          'deleteTodoWithLedger(ctx, id, true)' in index_ets and 'deleteTodoWithLedger(ctx, id, false)' not in index_ets,
+          True)
+    check('B1 TodoOps 删除失败回查与删除同一 accessible 范围',
+          'const ex = await calendarEventExists(ctx, eventId, accessible);' in ops_ets, True)
+    check('B1 CalendarStore 有按全部可访问日历逐本删除的 deleteAccessibleEvent',
+          'export async function deleteAccessibleEvent(' in store_ets, True)
+    # B2：durationOf 统一 floor、缺失 endTime 兜底 1 分钟（不能 round / 固定 5）
+    m_dur = re.search(r'function durationOf\(e: calendarManager\.Event\): number \{.*?\n\}', store_ets, re.S)
+    dtext = m_dur.group(0) if m_dur else ''
+    check('B2 CalendarStore durationOf 用 Math.floor 且缺失兜底 1 分（无 round/5）',
+          ('Math.floor' in dtext) and ('Math.round' not in dtext) and ('return 1;' in dtext) and
+          ('return 5' not in dtext), True)
+    check('B2 全部日程页 adopt 时长用 floor 且最少 1 分钟',
+          'Math.floor((info.endMillis - info.startMillis) / 60000)' in all_ets, True)
+    check('B2 loadAllCalendarEvents 缺失 endTime 按 start 兜底',
+          'it.endMillis = e.endTime === undefined || e.endTime === null ? it.startMillis : e.endTime;' in store_ets, True)
 
     total = passed + len(failed)
     for name, got, want in failed:
