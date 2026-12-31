@@ -55,9 +55,18 @@ async function readWorkPrefs(ctx: common.UIAbilityContext): Promise<ReconcileWor
   try {
     const p = await preferences.getPreferences(ctx, { name: PREFS_NAME });
     const enabledRaw = await p.get(RECONCILE_ENABLED_KEY, true);
-    out.enabled = enabledRaw === true;
+    if (typeof enabledRaw !== 'boolean') {
+      // 存储类型不对也算读失败（不能把坏值当「已关」去注销任务）
+      out.ok = false;
+      return out;
+    }
+    out.enabled = enabledRaw as boolean;
     const intervalRaw = await p.get(RECONCILE_INTERVAL_KEY, 30);
-    out.interval = normalizeReconcileInterval(typeof intervalRaw === 'number' ? intervalRaw as number : 30);
+    if (typeof intervalRaw !== 'number') {
+      out.ok = false;
+      return out;
+    }
+    out.interval = normalizeReconcileInterval(intervalRaw as number);
     out.ok = true;
   } catch (e) {
     out.ok = false;
@@ -65,10 +74,18 @@ async function readWorkPrefs(ctx: common.UIAbilityContext): Promise<ReconcileWor
   return out;
 }
 
-/** 注册/注销/重排定时对账；返回是否达到期望状态（关掉时确认已不存在也算成功）。 */
+/**
+ * 注册/注销/重排定时对账；返回是否达到期望状态（关掉时确认已不存在也算成功）。
+ * B1 返工：读设置失败 ≠ 定时对账已关——任何 obtainAllWorks/stopWork/startWork 之前直接返回 false，
+ * 既有 4202 任务原样保留不动（不能因一次 I/O 抖动/偏好损坏静默注销用户没关的任务，也不能报成功）。
+ */
 export async function syncReconcileWork(ctx: common.UIAbilityContext): Promise<boolean> {
   const prefs = await readWorkPrefs(ctx);
-  const should = prefs.ok && prefs.enabled;
+  if (!prefs.ok) {
+    hilog.warn(LOG_DOMAIN, LOG_TAG, 'reconcile work prefs read failed; keep existing work unchanged');
+    return false;
+  }
+  const should = prefs.enabled;
   const desired = workInfo(prefs.interval);
   let present: workScheduler.WorkInfo | null = null;
   let obtainOk = false;

@@ -11,7 +11,7 @@ import { common } from '@kit.AbilityKit';
 import { requestAutoSync } from '../sync/SyncAuto';
 import { hasCalendarAccess } from '../data/CalendarStore';
 import {
-  applyChanged, applyExtra, applyMissing, applyRemoved, RepairResult, runReconcile
+  reconcileAndRepair, ReconcileRepairOutcome, RepairResult, runReconcile
 } from '../data/ReconcileEngine';
 import {
   DIFF_CHANGED, DIFF_EXTRA, DIFF_MISSING, DIFF_REMOVED, DiffItem, diffBadge, diffColor, diffInk, ReconcileReport
@@ -54,16 +54,6 @@ export struct ReconcilePage {
 
   private enabledFor(kind: number): boolean {
     return !this.busy && this.hasKind(kind);
-  }
-
-  private targetsOf(kind: number): DiffItem[] {
-    const out: DiffItem[] = [];
-    for (let i = 0; i < this.diffs.length; i++) {
-      if (this.diffs[i].kind === kind) {
-        out.push(this.diffs[i]);
-      }
-    }
-    return out;
   }
 
   private render(report: ReconcileReport): void {
@@ -149,48 +139,44 @@ export struct ReconcilePage {
   }
 
   /**
-   * 修复：点之前先重新对账（不用点击前缓存的旧差异），只修这一轮新算出来的同类差异。
-   * 部分失败按 done/failed 如实提示。
+   * 修复：同一临界区里重新对账并应用修复（reconcileAndRepair），只用这一轮刚算出来的同类差异；
+   * 不再「先对账放锁、再拿旧目标去修」（B2 返工）。部分失败按 done/failed 如实提示。
    */
   private async repair(label: string, kind: number): Promise<void> {
     if (this.busy) {
       return;
     }
     this.busy = true;
-    let targets: DiffItem[] = [];
     let result: RepairResult | null = null;
     let threw = false;
     try {
-      let report: ReconcileReport | null = null;
-      try {
-        report = await this.reconcileAndRender();
-      } catch (e) {
-        this.clearOnFailure('对账失败：读日历出错了，稍后再点一次');
-        report = null;
-      }
-      if (report === null) {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const granted = await hasCalendarAccess(ctx);
+      if (!granted) {
+        this.lastReport = null;
+        this.summary = '读不到日历';
+        this.detail = '先给日历读写权限，再回来对账';
+        this.emptyText = '缺少日历权限';
+        this.diffs = [];
         this.toast('对账失败，先不修复');
         return;
       }
-      // reconcileAndRender 刚把 this.diffs 换成最新一轮的差异 → 用最新目标，不用旧缓存
-      targets = this.targetsOf(kind);
-      if (targets.length === 0) {
+      this.detail = '正在对账并处理…';
+      const outcome: ReconcileRepairOutcome = await reconcileAndRepair(ctx, kind);
+      if (!outcome.runOk || outcome.report === null) {
+        this.clearOnFailure(this.errorText(outcome.error));
+        this.toast(outcome.error === 'busy' ? '有一轮对账或补查还在进行，先不修复' : '对账失败，先不修复');
+        return;
+      }
+      this.render(outcome.report);
+      if (!outcome.hasTargets || outcome.repair === null) {
         this.toast('没有要处理的条目');
         return;
       }
-      this.detail = '正在处理 ' + targets.length.toString() + ' 条…';
-      const ctx = getContext(this) as common.UIAbilityContext;
-      if (kind === DIFF_MISSING) {
-        result = await applyMissing(ctx, targets);
-      } else if (kind === DIFF_EXTRA) {
-        result = await applyExtra(ctx, targets);
-      } else if (kind === DIFF_CHANGED) {
-        result = await applyChanged(ctx, targets);
-      } else if (kind === DIFF_REMOVED) {
-        result = await applyRemoved(ctx, targets);
-      }
+      result = outcome.repair;
     } catch (e) {
       threw = true;
+      this.clearOnFailure('对账失败：读日历出错了，稍后再点一次');
     } finally {
       this.busy = false;
     }

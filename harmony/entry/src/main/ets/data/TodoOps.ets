@@ -29,7 +29,7 @@ import { TodoContent } from '../sync/SyncModels';
 import {
   syncBlockCodeForAdopt, syncBlockCodeForEvent, syncRoleBlockForAdd, syncRoleBlockForEvent
 } from '../sync/SyncGuard';
-import { SYNC_GATE } from '../sync/SyncGate';
+import { acquireAppWrite } from '../sync/AppWriteLock';
 import { requestAutoSync } from '../sync/SyncAuto';
 
 const LOG_DOMAIN = 0x0001;
@@ -563,11 +563,20 @@ async function adoptEventCore(ctx: common.UIAbilityContext, item: TodoItem): Pro
   return new TodoOpResult(true, false, false, item.id, '');
 }
 
-// ---------------- 共用 SYNC_GATE 的公开入口（内部 *Core 不 acquire；持闸门的 SyncEngine/ReconcileEngine 调 Core） ----------------
+// ---------------- 公开写入口：持 SYNC_GATE + 跨进程 app_write.lock（B2 返工；内部 *Core 不取锁，持锁的 SyncEngine/ReconcileEngine 调 Core） ----------------
+// 拿不到跨进程锁（短暂重试后仍被占）→ 如实返回失败（ok=false / error='busy'），绝不绕过锁去写。
 // 成功写完（或回收完 pending）后 requestAutoSync()：防抖/单飞由 SyncAuto 负责；自动同步自己的落账走 *Core，不会回声。
 
 export async function recoverPendingTodoOps(ctx: common.UIAbilityContext): Promise<PendingRecovery> {
-  const release = await SYNC_GATE.acquire();
+  let release: () => void;
+  try {
+    release = await acquireAppWrite(ctx);
+  } catch (e) {
+    const busy = new PendingRecovery();
+    busy.ok = false;
+    busy.remaining = -1;
+    return busy;
+  }
   let r: PendingRecovery;
   try {
     r = await recoverPendingTodoOpsCore(ctx);
@@ -582,7 +591,12 @@ export async function recoverPendingTodoOps(ctx: common.UIAbilityContext): Promi
 
 export async function addTodoWithLedger(ctx: common.UIAbilityContext, item: TodoItem, identifier: string,
   source: string, ledgerId: number): Promise<TodoOpResult> {
-  const release = await SYNC_GATE.acquire();
+  let release: () => void;
+  try {
+    release = await acquireAppWrite(ctx);
+  } catch (e) {
+    return new TodoOpResult(false, false, false, '', 'busy');
+  }
   let r: TodoOpResult;
   try {
     // 本地入口角色门禁：待分配不能新建；SyncEngine 内部落账走 *Core 不受此限。
@@ -600,7 +614,12 @@ export async function addTodoWithLedger(ctx: common.UIAbilityContext, item: Todo
 
 export async function updateTodoWithLedger(ctx: common.UIAbilityContext, oldEventId: string, item: TodoItem,
   identifier: string, source: string, ledgerId: number): Promise<TodoOpResult> {
-  const release = await SYNC_GATE.acquire();
+  let release: () => void;
+  try {
+    release = await acquireAppWrite(ctx);
+  } catch (e) {
+    return new TodoOpResult(false, false, false, oldEventId, 'busy');
+  }
   let r: TodoOpResult;
   try {
     const roleCode = await syncRoleBlockForEvent(ctx, oldEventId);
@@ -617,7 +636,12 @@ export async function updateTodoWithLedger(ctx: common.UIAbilityContext, oldEven
 
 export async function deleteTodoWithLedger(ctx: common.UIAbilityContext, eventId: string,
   accessible: boolean): Promise<TodoOpResult> {
-  const release = await SYNC_GATE.acquire();
+  let release: () => void;
+  try {
+    release = await acquireAppWrite(ctx);
+  } catch (e) {
+    return new TodoOpResult(false, false, false, eventId, 'busy');
+  }
   let r: TodoOpResult;
   try {
     const roleCode = await syncRoleBlockForEvent(ctx, eventId);
@@ -633,14 +657,19 @@ export async function deleteTodoWithLedger(ctx: common.UIAbilityContext, eventId
 }
 
 /**
- * 纳入管理（账本写入）：共用 SYNC_GATE 的公开入口。成功只记账本、不改日历；
+ * 纳入管理（账本写入）：持 SYNC_GATE + 跨进程 app_write.lock 的公开入口。成功只记账本、不改日历；
  * 读失败 / 冲突 / 同步状态读不出 / 角色限制时 ok=false，error=拒绝码，界面据此提示。
  */
 export async function adoptEventWithLedger(ctx: common.UIAbilityContext, item: TodoItem): Promise<TodoOpResult> {
   if (item.id.length === 0 || item.id === '0') {
     return new TodoOpResult(false, false, false, item.id, 'calendar');
   }
-  const release = await SYNC_GATE.acquire();
+  let release: () => void;
+  try {
+    release = await acquireAppWrite(ctx);
+  } catch (e) {
+    return new TodoOpResult(false, false, false, item.id, 'busy');
+  }
   let r: TodoOpResult;
   try {
     r = await adoptEventCore(ctx, item);

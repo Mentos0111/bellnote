@@ -321,10 +321,8 @@ export struct SettingsPage {
         ? reconcileIntervalLabel(interval) + '对账一次'
         : '定时对账已关';
       if (!scheduled) {
-        // 设置已保存，但后台任务没排上/没注销掉必须如实说（不假装定时对账在跑或已停）
-        this.toast(this.reconcileEnabled
-          ? '设置已保存，但定时对账没排上：系统拒绝了后台任务，稍后再点保存重试'
-          : '设置已保存，但定时对账的后台任务没注销掉：系统拒绝了请求，稍后再点保存重试');
+        // 设置已保存，但后台任务没对齐（读设置失败时不谎称「系统拒绝」，也不假装已排上/已注销）
+        this.toast('设置已保存，但定时对账的后台任务没对齐（没排上或没注销掉），请稍后再点保存重试');
       } else {
         this.toast('设置已保存（提醒：' + effective.join(' / ') + ' 分钟前；' + reconcileText + '）');
       }

@@ -16,7 +16,6 @@
  * 已知对齐差异（如实记录）：compare 与 Android Reconciler 一样只比 标题/开始时间/时长/重复，不比 note。
  */
 import { common } from '@kit.AbilityKit';
-import { fileIo as fs } from '@kit.CoreFileKit';
 import { preferences } from '@kit.ArkData';
 import { calendarPendingStatus, loadManagedCalendarTodos } from './CalendarStore';
 import {
@@ -26,7 +25,7 @@ import {
   addTodoWithLedgerCore, deleteTodoWithLedgerCore, pendingTodoOpsStatus, recoverPendingTodoOpsCore, TodoOpResult,
   updateTodoWithLedgerCore
 } from './TodoOps';
-import { SYNC_GATE } from '../sync/SyncGate';
+import { acquireAppWrite, tryAcquireReconcileLocks } from '../sync/AppWriteLock';
 import { requestAutoSync } from '../sync/SyncAuto';
 import { syncBlockCodeForLedgerId } from '../sync/SyncGuard';
 import {
@@ -66,6 +65,15 @@ export class RepairResult {
   }
 }
 
+/** 一次「同一临界区内的重新对账 + 修复」结果：runOk/error/report 是对账结果，hasTargets/repair 是该类差异的修复。 */
+export class ReconcileRepairOutcome {
+  runOk: boolean = false;
+  error: string = '';
+  report: ReconcileReport | null = null;
+  hasTargets: boolean = false;
+  repair: RepairResult | null = null;
+}
+
 function nextLedgerId(list: LedgerEntry[]): number {
   let max = 0;
   for (let i = 0; i < list.length; i++) {
@@ -76,61 +84,6 @@ function nextLedgerId(list: LedgerEntry[]): number {
   return max + 1;
 }
 
-const RECONCILE_LOCK_FILE = '/reconcile_run.lock';
-// 与 ntfy 补查共用跨进程互斥：补查正在写账本/日历时不读（避免读到半套数据误发通知）
-const NTFY_LOCK_FILE = '/ntfy_catchup.lock';
-
-function openAndTryLock(ctx: common.UIAbilityContext, name: string): fs.File | null {
-  let f: fs.File | null = null;
-  try {
-    f = fs.openSync(ctx.filesDir + name, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE);
-    f.tryLock(true);
-    return f;
-  } catch (e) {
-    if (f !== null) {
-      try {
-        fs.closeSync(f);
-      } catch (e2) {
-        // ignore
-      }
-    }
-    return null;
-  }
-}
-
-function releaseReconcileLocks(files: fs.File[] | null): void {
-  if (files === null) {
-    return;
-  }
-  for (let i = 0; i < files.length; i++) {
-    try {
-      files[i].unlock();
-    } catch (e) {
-      // ignore
-    }
-    try {
-      fs.closeSync(files[i]);
-    } catch (e2) {
-      // ignore
-    }
-  }
-}
-
-/** 跨进程互斥：reconcile_run.lock（对账之间）+ ntfy_catchup.lock（ntfy 补查写账本/日历期间不读）。拿不到返回 null。 */
-function acquireReconcileLocks(ctx: common.UIAbilityContext): fs.File[] | null {
-  const files: fs.File[] = [];
-  const names: string[] = [RECONCILE_LOCK_FILE, NTFY_LOCK_FILE];
-  for (let i = 0; i < names.length; i++) {
-    const f = openAndTryLock(ctx, names[i]);
-    if (f === null) {
-      releaseReconcileLocks(files);
-      return null;
-    }
-    files.push(f);
-  }
-  return files;
-}
-
 /**
  * 跑一次完整对账。
  * 默认（手动，background=false）与旧行为一致：读日历 → 收尾 pending → 读账本 → 首次基线导入 → 比对 → 记 last_*。
@@ -138,30 +91,28 @@ function acquireReconcileLocks(ctx: common.UIAbilityContext): fs.File[] | null {
  *   - 先只读检查 todo pending 与日历重建 pending：读不出或未收尾 → error='pending'（整轮放弃，不当作一致）；
  *   - 首次基线未建（建基线要写账本）→ error='baseline'（整轮放弃，等前台/手动对账建好基线）；
  *   - 日历读取跳过对账收尾（不删旧事件），见 loadManagedCalendarTodos(..., skipPendingSettle=true)。
- * 互斥：本进程 SYNC_GATE（FIFO 等待；持闸门期间只调 *Core/只读函数，避免闸门重入死锁）+ 跨进程文件锁
- *   reconcile_run.lock / ntfy_catchup.lock（非阻塞 tryLock；拿不到 → error='busy'，不读不写不发通知）。
+ * 互斥（B2 返工）：与 SyncEngine 同步/导入、TodoOps 公共写入口、四个 apply* 共用 sync/AppWriteLock 的
+ *   同一把跨进程文件锁 app_write.lock（本进程 SYNC_GATE 先拿，再非阻塞 tryLock app_write.lock 与
+ *   ntfy_catchup.lock）；拿不到 → error='busy'，不读不写不发通知。持锁期间只调 *Core/只读函数，避免重入死锁。
  */
 export async function runReconcile(ctx: common.UIAbilityContext,
   background: boolean = false): Promise<ReconcileRunResult> {
-  const release = await SYNC_GATE.acquire();
-  let lockFiles: fs.File[] | null = null;
+  if (background) {
+    // WorkScheduler 进程可能复用旧 preferences 缓存：开跑前丢掉，重新从磁盘读设置/账本
+    try {
+      await preferences.removePreferencesFromCache(ctx, { name: 'bellnote_harmony' });
+    } catch (e0) {
+      // ignore
+    }
+  }
+  const release = await tryAcquireReconcileLocks(ctx);
+  if (release === null) {
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'runReconcile busy (app_write lock held by another writer)');
+    return new ReconcileRunResult(false, 'busy', null);
+  }
   try {
-    if (background) {
-      // WorkScheduler 进程可能复用旧 preferences 缓存：开跑前丢掉，重新从磁盘读设置/账本
-      try {
-        await preferences.removePreferencesFromCache(ctx, { name: 'bellnote_harmony' });
-      } catch (e0) {
-        // ignore
-      }
-    }
-    lockFiles = acquireReconcileLocks(ctx);
-    if (lockFiles === null) {
-      hilog.info(LOG_DOMAIN, LOG_TAG, 'runReconcile busy (file lock held by another run)');
-      return new ReconcileRunResult(false, 'busy', null);
-    }
     return await runReconcileLocked(ctx, background);
   } finally {
-    releaseReconcileLocks(lockFiles);
     release();
   }
 }
@@ -424,10 +375,22 @@ async function applyRemovedCore(ctx: common.UIAbilityContext, diffs: DiffItem[])
   return new RepairResult(removed, removeIds.length - removed + skipped, error);
 }
 
-// ---------------- 对外的 4 个修复入口：整批持同一把 SYNC_GATE（内部调 *Core，不重入 acquire） ----------------
+// ---------------- 对外的 4 个修复入口：整批持 SYNC_GATE + 跨进程 app_write.lock（内部调 *Core，不重入取锁） ----------------
+
+async function acquireRepairLock(ctx: common.UIAbilityContext): Promise<(() => void) | null> {
+  try {
+    return await acquireAppWrite(ctx);
+  } catch (e) {
+    hilog.warn(LOG_DOMAIN, LOG_TAG, 'repair skipped: app_write lock busy');
+    return null;
+  }
+}
 
 export async function applyMissing(ctx: common.UIAbilityContext, diffs: DiffItem[]): Promise<RepairResult> {
-  const release = await SYNC_GATE.acquire();
+  const release = await acquireRepairLock(ctx);
+  if (release === null) {
+    return new RepairResult(0, 0, 'busy');
+  }
   try {
     return await applyMissingCore(ctx, diffs);
   } finally {
@@ -436,7 +399,10 @@ export async function applyMissing(ctx: common.UIAbilityContext, diffs: DiffItem
 }
 
 export async function applyExtra(ctx: common.UIAbilityContext, diffs: DiffItem[]): Promise<RepairResult> {
-  const release = await SYNC_GATE.acquire();
+  const release = await acquireRepairLock(ctx);
+  if (release === null) {
+    return new RepairResult(0, 0, 'busy');
+  }
   try {
     return await applyExtraCore(ctx, diffs);
   } finally {
@@ -445,7 +411,10 @@ export async function applyExtra(ctx: common.UIAbilityContext, diffs: DiffItem[]
 }
 
 export async function applyChanged(ctx: common.UIAbilityContext, diffs: DiffItem[]): Promise<RepairResult> {
-  const release = await SYNC_GATE.acquire();
+  const release = await acquireRepairLock(ctx);
+  if (release === null) {
+    return new RepairResult(0, 0, 'busy');
+  }
   try {
     return await applyChangedCore(ctx, diffs);
   } finally {
@@ -454,9 +423,65 @@ export async function applyChanged(ctx: common.UIAbilityContext, diffs: DiffItem
 }
 
 export async function applyRemoved(ctx: common.UIAbilityContext, diffs: DiffItem[]): Promise<RepairResult> {
-  const release = await SYNC_GATE.acquire();
+  const release = await acquireRepairLock(ctx);
+  if (release === null) {
+    return new RepairResult(0, 0, 'busy');
+  }
   try {
     return await applyRemovedCore(ctx, diffs);
+  } finally {
+    release();
+  }
+}
+
+/**
+ * 手动修复整批：「重新对账 + 选目标 + 应用修复」放在同一个临界区（B2 返工）。
+ * 一次拿齐 SYNC_GATE + app_write.lock + ntfy_catchup.lock（非阻塞），锁内重新对账（手动模式：
+ * 收尾 pending / 首次基线导入 / 只读比对），再只用这一轮刚算出来的差异调对应 *Core；
+ * 释放锁后另一进程/另一个写入口不可能在「重新对账」与「修复」之间插进来，消除旧版
+ * ReconcilePage「先 runReconcile 放锁、再 apply* 重新取锁」之间的空档。拿不到锁返回 error='busy'，不修任何东西。
+ */
+export async function reconcileAndRepair(ctx: common.UIAbilityContext,
+  kind: number): Promise<ReconcileRepairOutcome> {
+  const out = new ReconcileRepairOutcome();
+  const release = await tryAcquireReconcileLocks(ctx);
+  if (release === null) {
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'reconcileAndRepair busy (app_write lock held by another writer)');
+    out.runOk = false;
+    out.error = 'busy';
+    return out;
+  }
+  try {
+    const run = await runReconcileLocked(ctx, false);
+    if (!run.ok || run.report === null) {
+      out.runOk = false;
+      out.error = run.error;
+      return out;
+    }
+    out.runOk = true;
+    out.report = run.report;
+    const targets: DiffItem[] = [];
+    for (let i = 0; i < run.report.diffs.length; i++) {
+      if (run.report.diffs[i].kind === kind) {
+        targets.push(run.report.diffs[i]);
+      }
+    }
+    out.hasTargets = targets.length > 0;
+    if (!out.hasTargets) {
+      return out;
+    }
+    if (kind === DIFF_MISSING) {
+      out.repair = await applyMissingCore(ctx, targets);
+    } else if (kind === DIFF_EXTRA) {
+      out.repair = await applyExtraCore(ctx, targets);
+    } else if (kind === DIFF_CHANGED) {
+      out.repair = await applyChangedCore(ctx, targets);
+    } else if (kind === DIFF_REMOVED) {
+      out.repair = await applyRemovedCore(ctx, targets);
+    } else {
+      out.repair = new RepairResult(0, 0, '');
+    }
+    return out;
   } finally {
     release();
   }

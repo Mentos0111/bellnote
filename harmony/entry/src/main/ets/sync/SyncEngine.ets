@@ -18,7 +18,7 @@ import { TodoItem, REPEAT_LABELS } from '../model/TodoModel';
 import {
   addTodoWithLedgerCore, updateTodoWithLedgerCore, deleteTodoWithLedgerCore, recoverPendingTodoOpsCore
 } from '../data/TodoOps';
-import { SYNC_GATE } from './SyncGate';
+import { acquireAppWrite } from './AppWriteLock';
 import { registerAutoSyncRunner } from './SyncAuto';
 import {
   SyncFormatException, SyncVersion, TodoContent, KIND_BELLNOTE, KIND_CALENDAR, MAX_VERSIONS,
@@ -61,7 +61,7 @@ const IGNORABLE_PACKAGE_CODES: string[] = [
   'chunk-too-large', 'bad-snapshot-id'
 ];
 
-// 互斥闸门 SYNC_GATE 已抽到 ./SyncGate，TodoOps / ReconcileEngine 共用同一把（本地写与同步/落账串行）。
+// 互斥：本进程 SYNC_GATE + 跨进程 app_write.lock（sync/AppWriteLock，B2 返工后与 TodoOps/ReconcileEngine 全部公开写入口共用）。
 
 // ---- 序号映射：账本行 id（数字） ↔ 同步 todoId（32 hex） ----
 
@@ -549,7 +549,7 @@ export class SyncEngine {
 
   /** 供编辑页/同步页在打开前确保旧数据已迁移（幂等）。 */
   async ensureMigrated(): Promise<void> {
-    const release = await SYNC_GATE.acquire();
+    const release = await acquireAppWrite(this.ctx);
     try {
       const p = await this.prefs();
       await this.ensureMigratedLocked(p);
@@ -560,7 +560,7 @@ export class SyncEngine {
 
   /** 公开：当前空间文档（只读副本，UI 用）。 */
   async spaceInfo(): Promise<SpaceInfo> {
-    const release = await SYNC_GATE.acquire();
+    const release = await acquireAppWrite(this.ctx);
     try {
       return await this.spaceInfoLocked();
     } finally {
@@ -805,7 +805,7 @@ export class SyncEngine {
   }
 
   async createSpace(serverInput: string, scope: string, spaceName: string = ''): Promise<void> {
-    const release = await SYNC_GATE.acquire();
+    const release = await acquireAppWrite(this.ctx);
     try {
       await this.createSpaceLocked(serverInput, scope, spaceName);
     } finally {
@@ -864,7 +864,7 @@ export class SyncEngine {
   }
 
   async joinSpace(rawCode: string): Promise<void> {
-    const release = await SYNC_GATE.acquire();
+    const release = await acquireAppWrite(this.ctx);
     try {
       await this.joinSpaceLocked(rawCode);
     } finally {
@@ -920,7 +920,7 @@ export class SyncEngine {
 
   /** 停用：只清同步配置/钥匙/版本/映射暂存，账本与系统日历不动。 */
   async disable(): Promise<void> {
-    const release = await SYNC_GATE.acquire();
+    const release = await acquireAppWrite(this.ctx);
     try {
       await this.disableLocked();
     } finally {
@@ -939,7 +939,7 @@ export class SyncEngine {
 
   /** 域主改空间名（1～20 字）。 */
   async renameSpace(rawName: string): Promise<boolean> {
-    const release = await SYNC_GATE.acquire();
+    const release = await acquireAppWrite(this.ctx);
     try {
       const p = await this.prefs();
       if (await this.loadSpace(p) === null) {
@@ -970,7 +970,7 @@ export class SyncEngine {
 
   /** 本机改名（同步到别的设备）。 */
   async renameDevice(rawName: string): Promise<boolean> {
-    const release = await SYNC_GATE.acquire();
+    const release = await acquireAppWrite(this.ctx);
     try {
       const p = await this.prefs();
       if (await this.loadSpace(p) === null) {
@@ -1000,7 +1000,7 @@ export class SyncEngine {
 
   /** 域主改任意设备（含成员）的显示名；只改显示名，不改设备号。 */
   async renameDeviceByOwner(targetDeviceId: string, rawName: string): Promise<boolean> {
-    const release = await SYNC_GATE.acquire();
+    const release = await acquireAppWrite(this.ctx);
     try {
       const p = await this.prefs();
       if (await this.loadSpace(p) === null) {
@@ -1036,7 +1036,7 @@ export class SyncEngine {
 
   /** 域主分配 / 升降角色（不能直接造第二个域主；转让走 transferOwner）。 */
   async assignRole(deviceId: string, role: string): Promise<boolean> {
-    const release = await SYNC_GATE.acquire();
+    const release = await acquireAppWrite(this.ctx);
     try {
       const p = await this.prefs();
       if (await this.loadSpace(p) === null) {
@@ -1069,7 +1069,7 @@ export class SyncEngine {
 
   /** 域主转让：新域主必须是已分配角色的设备；原域主变管理者。 */
   async transferOwner(newOwnerDevice: string): Promise<boolean> {
-    const release = await SYNC_GATE.acquire();
+    const release = await acquireAppWrite(this.ctx);
     try {
       const p = await this.prefs();
       if (await this.loadSpace(p) === null) {
@@ -1139,7 +1139,7 @@ export class SyncEngine {
    * 它创建的事项标为创建者已离场；双方本机数据都不删。
    */
   async removeDevice(targetDeviceId: string): Promise<boolean> {
-    const release = await SYNC_GATE.acquire();
+    const release = await acquireAppWrite(this.ctx);
     try {
       const p = await this.prefs();
       const space = await this.loadSpace(p);
@@ -1183,7 +1183,7 @@ export class SyncEngine {
 
   /** 有设备主动退出后，域主确认换锁（移除已退出的设备，重新生成钥匙/主题/配对码）。 */
   async rotateForLeftDevices(): Promise<number> {
-    const release = await SYNC_GATE.acquire();
+    const release = await acquireAppWrite(this.ctx);
     try {
       const p = await this.prefs();
       const space = await this.loadSpace(p);
@@ -1231,7 +1231,7 @@ export class SyncEngine {
    * 空间名/域主/代数 + 重置联网游标，本机待办、版本、勾选设置全部保留。
    */
   async rejoinSpace(rawCode: string): Promise<void> {
-    const release = await SYNC_GATE.acquire();
+    const release = await acquireAppWrite(this.ctx);
     try {
       const p = await this.prefs();
       const cur = await this.loadSpace(p);
@@ -1298,7 +1298,7 @@ export class SyncEngine {
    */
   async exitSpace(): Promise<boolean> {
     let prepared = false;
-    const release = await SYNC_GATE.acquire();
+    const release = await acquireAppWrite(this.ctx);
     try {
       const p = await this.prefs();
       if (await this.loadSpace(p) === null) {
@@ -1352,7 +1352,7 @@ export class SyncEngine {
 
   /** 编辑页打开时读这条待办的同步设置（没有空间/待分配 → syncEnabled 或 canEdit 为 false）。 */
   async policyForEvent(eventId: string): Promise<EventPolicyInfo> {
-    const release = await SYNC_GATE.acquire();
+    const release = await acquireAppWrite(this.ctx);
     try {
       const info = new EventPolicyInfo();
       const p = await this.prefs();
@@ -1409,7 +1409,7 @@ export class SyncEngine {
    * 勾上但还没有同步版本时，下一次 captureLocal 会用本机当前内容补第一条版本。
    */
   async setPolicyForEvent(eventId: string, enabled: boolean, targets: string[] | null): Promise<void> {
-    const release = await SYNC_GATE.acquire();
+    const release = await acquireAppWrite(this.ctx);
     try {
       const p = await this.prefs();
       if (await this.loadSpace(p) === null) {
@@ -1791,7 +1791,7 @@ export class SyncEngine {
 
   /** 打开同步页时的幂等补齐：先捕捉本地改动，再把当前结论落账（含上次失败的写日历重试）。 */
   async recoverAll(): Promise<void> {
-    const release = await SYNC_GATE.acquire();
+    const release = await acquireAppWrite(this.ctx);
     try {
       await this.recoverAllLocked();
     } finally {
@@ -1857,7 +1857,7 @@ export class SyncEngine {
 
   /** 「处理冲突」页列条目用：当前所有冲突结论（只读版本；不改任何数据）。 */
   async conflictOutcomes(): Promise<TodoOutcome[]> {
-    const release = await SYNC_GATE.acquire();
+    const release = await acquireAppWrite(this.ctx);
     try {
       const p = await this.prefs();
       const doc = await this.ensureMigratedLocked(p);
@@ -1877,7 +1877,7 @@ export class SyncEngine {
    * 返回 false = 这个冲突已经处理过了（这条已不冲突/不存在）；成功 true；落账失败抛 apply-partial。
    */
   async resolveConflict(todoId: string, chosenKey: string): Promise<boolean> {
-    const release = await SYNC_GATE.acquire();
+    const release = await acquireAppWrite(this.ctx);
     try {
       return await this.resolveConflictLocked(todoId, chosenKey);
     } finally {
@@ -1948,7 +1948,7 @@ export class SyncEngine {
   }
 
   async exportPackage(): Promise<ExportResult> {
-    const release = await SYNC_GATE.acquire();
+    const release = await acquireAppWrite(this.ctx);
     try {
       return await this.exportPackageLocked();
     } finally {
@@ -1983,7 +1983,7 @@ export class SyncEngine {
 
   /** 只读预览：解密 → 解快照 → 合并计划 →（不落任何数据）。确认时重算并比对指纹。 */
   async inspectImport(packageBytes: Uint8Array): Promise<ImportInspection> {
-    const release = await SYNC_GATE.acquire();
+    const release = await acquireAppWrite(this.ctx);
     try {
       return await this.inspectImportLocked(packageBytes);
     } finally {
@@ -2068,7 +2068,7 @@ export class SyncEngine {
 
   /** 确认导入：重读本机 → 重算 → 指纹不同拒绝 preview-stale；相同才写版本/链接/账本。 */
   async applyImport(inspection: ImportInspection): Promise<ApplyReport> {
-    const release = await SYNC_GATE.acquire();
+    const release = await acquireAppWrite(this.ctx);
     try {
       return await this.applyImportLocked(inspection);
     } finally {
@@ -2346,7 +2346,7 @@ export class SyncEngine {
    * 任何失败如实返回 error 机器码，不写成功摘要。
    */
   async syncNow(pullIncoming: boolean = true): Promise<NetSyncResult> {
-    const release = await SYNC_GATE.acquire();
+    const release = await acquireAppWrite(this.ctx);
     try {
       return await this.syncNowLocked(pullIncoming);
     } finally {
