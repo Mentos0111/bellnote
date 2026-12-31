@@ -23,6 +23,8 @@ const CALENDAR_DISPLAY_NAME = '待办';
 const DEFAULT_REMIND_TEXT = '1440,60';
 const REMIND_LIST_KEY = 'remind_list';
 const PREFS_NAME = 'bellnote_harmony';
+/** 目标日历（新待办写到哪本日历）；与安卓 Prefs.KEY_CALENDAR_ID 同名。 */
+const TARGET_CALENDAR_KEY = 'calendar_id';
 const FAR_FUTURE_MILLIS = 4102444800000; // 2100-01-01
 
 let cachedCalendar: calendarManager.Calendar | null = null;
@@ -195,6 +197,69 @@ async function getDefaultCalendar(ctx: common.UIAbilityContext): Promise<calenda
   }
 }
 
+/** 读用户选的目标日历 id；没选过/读失败/值不合法 → -1（交给默认日历兜底）。 */
+async function readTargetCalendarId(ctx: common.UIAbilityContext): Promise<number> {
+  try {
+    const p = await preferences.getPreferences(ctx, { name: PREFS_NAME });
+    const v = await p.get(TARGET_CALENDAR_KEY, -1);
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+      return v;
+    }
+    if (typeof v === 'string' && v.length > 0) {
+      const n = Number(v);
+      if (Number.isFinite(n) && n > 0 && Math.floor(n) === n) {
+        return n;
+      }
+    }
+  } catch (e) {
+    hilog.warn(LOG_DOMAIN, LOG_TAG, 'readTargetCalendarId failed');
+  }
+  return -1;
+}
+
+/** 目标日历 id（导出给设置页/测试）：-1 表示未设置或读失败，将回落默认日历。 */
+export async function getTargetCalendarId(ctx: common.UIAbilityContext): Promise<number> {
+  return await readTargetCalendarId(ctx);
+}
+
+/** 保存目标日历（设置里选中时调用）。返回是否写盘成功。 */
+export async function setTargetCalendar(ctx: common.UIAbilityContext, id: number): Promise<boolean> {
+  if (!Number.isFinite(id) || id <= 0) {
+    return false;
+  }
+  try {
+    const p = await preferences.getPreferences(ctx, { name: PREFS_NAME });
+    await p.put(TARGET_CALENDAR_KEY, id);
+    await p.flush();
+    return true;
+  } catch (e) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'setTargetCalendar error=%{public}s', JSON.stringify(e));
+    return false;
+  }
+}
+
+/**
+ * 新建待办写到哪本日历：设置里选中的本应用可访问日历；没选/选的日历已不在 → 默认日历。
+ * 与安卓 defaultCalendarId 的「用保存的 calendar_id，不在列表里就回落默认」一致。
+ */
+async function getTargetCalendar(ctx: common.UIAbilityContext): Promise<calendarManager.Calendar | null> {
+  const wanted = await readTargetCalendarId(ctx);
+  if (wanted > 0) {
+    try {
+      const mgr = calendarManager.getCalendarManager(ctx);
+      const all = await mgr.getAllCalendars();
+      for (let i = 0; i < all.length; i++) {
+        if (all[i].id === wanted) {
+          return all[i];
+        }
+      }
+    } catch (e) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'getTargetCalendar list failed, fallback default');
+    }
+  }
+  return await getDefaultCalendar(ctx);
+}
+
 /** Android CalendarRepository.buildDescription：备注 + 换行 + 固定标记。 */
 export function buildDescription(note: string): string {
   const t = note.trim();
@@ -311,24 +376,47 @@ function toTodoFromEvent(e: calendarManager.Event): TodoItem | null {
  * 带 eventKey 的读取失败时**不降级**成默认字段（否则会把重复规则误判成不重复）→ 直接 ok=false。
  */
 async function loadOwnEvents(ctx: common.UIAbilityContext): Promise<EventsResult> {
-  const cal = await getDefaultCalendar(ctx);
-  if (cal === null) {
-    return new EventsResult(false, []);
-  }
+  // 2027-01-01 管理日历（3.22.4）：own = 本应用能访问的**全部日历**里带 [bellnote] 标记的事件，
+  // 不再只读默认日历（目标日历可选后，新待办可能写在本应用的第二本日历里）。
+  // 有一本日历读失败就整轮 ok=false，绝不把它当成「没有」。
+  const keys: (keyof calendarManager.Event)[] = [
+    'id', 'type', 'title', 'startTime', 'endTime', 'isAllDay', 'description', 'timeZone', 'reminderTime',
+    'recurrenceRule', 'identifier'
+  ];
   try {
-    const keys: (keyof calendarManager.Event)[] = [
-      'id', 'type', 'title', 'startTime', 'endTime', 'isAllDay', 'description', 'timeZone', 'reminderTime',
-      'recurrenceRule', 'identifier'
-    ];
+    const def = await getDefaultCalendar(ctx);
+    if (def === null) {
+      return new EventsResult(false, []);
+    }
+    const mgr = calendarManager.getCalendarManager(ctx);
+    const cals = await mgr.getAllCalendars();
     const filter = calendarManager.EventFilter.filterByTime(0, FAR_FUTURE_MILLIS);
-    const all = await cal.getEvents(filter, keys);
     const out: calendarManager.Event[] = [];
-    for (let i = 0; i < all.length; i++) {
-      if (isOwnEvent(all[i].description)) {
-        out.push(all[i]);
+    const seen: Set<number> = new Set<number>();
+    for (let c = 0; c < cals.length; c++) {
+      let all: calendarManager.Event[] = [];
+      try {
+        all = await cals[c].getEvents(filter, keys);
+      } catch (eOne) {
+        cachedCalendar = null;
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'loadOwnEvents calendar getEvents error=%{public}s',
+          JSON.stringify(eOne));
+        return new EventsResult(false, []);
+      }
+      for (let i = 0; i < all.length; i++) {
+        const eid: number | undefined = all[i].id;
+        if (isOwnEvent(all[i].description)) {
+          if (eid !== undefined && eid !== null) {
+            if (seen.has(eid)) {
+              continue;
+            }
+            seen.add(eid);
+          }
+          out.push(all[i]);
+        }
       }
     }
-    hilog.info(LOG_DOMAIN, LOG_TAG, 'getEvents count=%{public}d', out.length);
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'getEvents count=%{public}d calendars=%{public}d', out.length, cals.length);
     return new EventsResult(true, out);
   } catch (e) {
     cachedCalendar = null;
@@ -344,10 +432,6 @@ async function loadOwnEvents(ctx: common.UIAbilityContext): Promise<EventsResult
 async function reconcilePending(ctx: common.UIAbilityContext): Promise<void> {
   const pend = await loadPending(ctx);
   if (pend.length === 0) {
-    return;
-  }
-  const cal = await getDefaultCalendar(ctx);
-  if (cal === null) {
     return;
   }
   const r = await loadOwnEvents(ctx);
@@ -372,10 +456,10 @@ async function reconcilePending(ctx: common.UIAbilityContext): Promise<void> {
       // 没建出来（旧保留）/ 已完成（旧不在了）
       continue;
     }
-    try {
-      await cal.deleteEvent(p.oldId);
+    const deleted = await deleteAccessibleEvent(ctx, p.oldId.toString());
+    if (deleted) {
       hilog.info(LOG_DOMAIN, LOG_TAG, 'pending reconcile deleted old id=%{public}d', p.oldId);
-    } catch (e) {
+    } else {
       remain.push(p);
     }
   }
@@ -549,7 +633,8 @@ export async function readRemindMinutes(ctx: common.UIAbilityContext): Promise<n
   }
 }
 
-function buildEvent(item: TodoItem, reminders: number[], id?: number, identifier?: string): calendarManager.Event {
+function buildEvent(item: TodoItem, reminders: number[], id?: number, identifier?: string,
+  allDayOverride?: boolean): calendarManager.Event {
   const ev: calendarManager.Event = {
     type: calendarManager.EventType.NORMAL,
     title: item.title,
@@ -558,6 +643,9 @@ function buildEvent(item: TodoItem, reminders: number[], id?: number, identifier
     endTime: item.startMillis + item.durationMinutes * 60000,
     reminderTime: reminders
   };
+  // 全天属性：编辑已有全天事件时由调用方传原值（界面没有全天开关，不能把它改丢）；
+  // 新建/补齐时用 item.allDay（来自账本或编辑状态）。
+  ev.isAllDay = allDayOverride === undefined ? item.allDay : allDayOverride;
   if (id !== undefined) {
     ev.id = id;
   }
@@ -578,7 +666,8 @@ function buildEvent(item: TodoItem, reminders: number[], id?: number, identifier
  */
 export async function addCalendarTodo(ctx: common.UIAbilityContext, item: TodoItem,
   identifier?: string): Promise<string> {
-  const cal = await getDefaultCalendar(ctx);
+  // 3.22.4：新建写到设置里选中的目标日历（本应用可访问日历之一）；没选过/已失效回落默认日历。
+  const cal = await getTargetCalendar(ctx);
   if (cal === null) {
     return '';
   }
@@ -632,20 +721,90 @@ export class CalendarWriteResult {
   }
 }
 
+/** 在一本指定日历里按 eventId 读事件：ok=false 是读取失败，found=false 才是真的没有。 */
+class EventLookupResult {
+  ok: boolean = false;
+  found: boolean = false;
+  event: calendarManager.Event | null = null;
+}
+
+async function findEventInCalendar(cal: calendarManager.Calendar, numId: number): Promise<EventLookupResult> {
+  const out = new EventLookupResult();
+  try {
+    const keys: (keyof calendarManager.Event)[] = [
+      'id', 'title', 'startTime', 'endTime', 'isAllDay', 'description',
+      'recurrenceRule', 'identifier'
+    ];
+    const evs = await cal.getEvents(calendarManager.EventFilter.filterById([numId]), keys);
+    out.ok = true;
+    for (let i = 0; i < evs.length; i++) {
+      if (evs[i].id === numId) {
+        out.found = true;
+        out.event = evs[i];
+        break;
+      }
+    }
+  } catch (e) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'findEventInCalendar error id=%{public}d err=%{public}s', numId,
+      JSON.stringify(e));
+  }
+  return out;
+}
+
+/** 按 eventId 在本应用全部可访问日历里找事件和它所属的日历（ok=false 是读取失败）。 */
+class EventCalendarLocation {
+  ok: boolean = false;
+  found: boolean = false;
+  cal: calendarManager.Calendar | null = null;
+  event: calendarManager.Event | null = null;
+}
+
+async function locateEventCalendar(ctx: common.UIAbilityContext, numId: number): Promise<EventCalendarLocation> {
+  const out = new EventCalendarLocation();
+  try {
+    const mgr = calendarManager.getCalendarManager(ctx);
+    const cals = await mgr.getAllCalendars();
+    for (let c = 0; c < cals.length; c++) {
+      const f = await findEventInCalendar(cals[c], numId);
+      if (!f.ok) {
+        return out;
+      }
+      if (f.found) {
+        out.ok = true;
+        out.found = true;
+        out.cal = cals[c];
+        out.event = f.event;
+        return out;
+      }
+    }
+    out.ok = true;
+    return out;
+  } catch (e) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'locateEventCalendar error id=%{public}d err=%{public}s', numId,
+      JSON.stringify(e));
+    return out;
+  }
+}
+
 export async function updateCalendarTodo(ctx: common.UIAbilityContext, id: string, item: TodoItem,
   identifier?: string): Promise<CalendarWriteResult> {
-  const cal = await getDefaultCalendar(ctx);
-  if (cal === null) {
-    return new CalendarWriteResult(CAL_WRITE_FAILED, '');
-  }
   const numId = parseInt(id, 10);
   if (isNaN(numId)) {
     return new CalendarWriteResult(CAL_WRITE_FAILED, '');
   }
+  // 3.22.4：按事件自己所在的日历更新（不再固定默认日历；本应用可访问的每本日历都管），
+  // 不复制、不换日历；找不到/读不出就如实失败。
+  const loc = await locateEventCalendar(ctx, numId);
+  if (!loc.ok || !loc.found || loc.cal === null) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'updateEvent target not found or unreadable id=%{public}d', numId);
+    return new CalendarWriteResult(CAL_WRITE_FAILED, '');
+  }
+  const cal = loc.cal;
+  const prevAllDay = loc.event !== null && loc.event.isAllDay === true;
   let reminders: number[] = [];
   try {
     reminders = await readRemindMinutes(ctx);
-    await cal.updateEvent(buildEvent(item, reminders, numId));
+    await cal.updateEvent(buildEvent(item, reminders, numId, undefined, prevAllDay));
     hilog.info(LOG_DOMAIN, LOG_TAG, 'updateEvent id=%{public}d', numId);
   } catch (e) {
     hilog.error(LOG_DOMAIN, LOG_TAG, 'updateEvent error=%{public}s', JSON.stringify(e));
@@ -655,27 +814,17 @@ export async function updateCalendarTodo(ctx: common.UIAbilityContext, id: strin
   if (item.repeat !== '不重复') {
     return new CalendarWriteResult(CAL_WRITE_OK, id);
   }
-  const check = await loadOwnEvents(ctx);
-  if (!check.ok) {
+  const after = await findEventInCalendar(cal, numId);
+  if (!after.ok) {
     hilog.error(LOG_DOMAIN, LOG_TAG, 'verify after update failed id=%{public}d', numId);
     return new CalendarWriteResult(CAL_WRITE_UNVERIFIED, id);
   }
-  let found = false;
-  let stillRepeating = false;
-  for (let i = 0; i < check.events.length; i++) {
-    const e = check.events[i];
-    if (e.id === numId) {
-      found = true;
-      if (e.recurrenceRule !== undefined) {
-        stillRepeating = true;
-      }
-      break;
-    }
-  }
-  if (!found) {
+  if (!after.found) {
     // updateEvent 说写成功了，核对却读不到这条：写入已发生、后续状态读不清
     return new CalendarWriteResult(CAL_WRITE_UNVERIFIED, id);
   }
+  const stillRepeating = after.event !== null && after.event.recurrenceRule !== undefined &&
+    after.event.recurrenceRule !== null;
   if (!stillRepeating) {
     return new CalendarWriteResult(CAL_WRITE_OK, id);
   }
@@ -694,7 +843,7 @@ export async function updateCalendarTodo(ctx: common.UIAbilityContext, id: strin
   }
   let newId = 0;
   try {
-    newId = await cal.addEvent(buildEvent(item, reminders, undefined, newIdentifier));
+    newId = await cal.addEvent(buildEvent(item, reminders, undefined, newIdentifier, prevAllDay));
     hilog.info(LOG_DOMAIN, LOG_TAG, 'recreated event new=%{public}d for old=%{public}d', newId, numId);
   } catch (eAdd) {
     hilog.error(LOG_DOMAIN, LOG_TAG, 'recreate add failed old=%{public}d error=%{public}s', numId,
@@ -712,16 +861,10 @@ export async function updateCalendarTodo(ctx: common.UIAbilityContext, id: strin
     hilog.error(LOG_DOMAIN, LOG_TAG, 'delete old after recreate failed old=%{public}d error=%{public}s', numId,
       JSON.stringify(eDel));
     // 删除抛错不一定真没删：重读核对旧事件是否还在
-    const r2 = await loadOwnEvents(ctx);
+    const r2 = await findEventInCalendar(cal, numId);
     let oldStill = true;
     if (r2.ok) {
-      oldStill = false;
-      for (let i = 0; i < r2.events.length; i++) {
-        if (r2.events[i].id === numId) {
-          oldStill = true;
-          break;
-        }
-      }
+      oldStill = r2.found;
     }
     if (r2.ok && !oldStill) {
       await removePending(ctx, newIdentifier);
@@ -973,15 +1116,19 @@ export async function deleteAccessibleEvent(ctx: common.UIAbilityContext, id: st
 export class CalendarListResult {
   ok: boolean = false;
   labels: string[] = [];
+  ids: number[] = [];
+  /** 设置里当前显示/生效的目标日历 id（优先保存的 calendar_id，其次默认日历，再其次第一本）。 */
+  selectedId: number = -1;
 }
 
-/** 列出本应用可访问的日历（CalendarKit getAllCalendars：本应用默认/自建）。只读，不改写入目标。 */
+/** 列出本应用可访问的日历（CalendarKit getAllCalendars：本应用默认/自建），并给出当前选中的目标日历。 */
 export async function listAccessibleCalendars(ctx: common.UIAbilityContext): Promise<CalendarListResult> {
   const res = new CalendarListResult();
   try {
     const mgr = calendarManager.getCalendarManager(ctx);
     const all = await mgr.getAllCalendars();
     for (let i = 0; i < all.length; i++) {
+      res.ids.push(all[i].id);
       try {
         const acc = all[i].getAccount();
         const dn = acc.displayName !== undefined && acc.displayName !== null && acc.displayName.length > 0
@@ -990,6 +1137,22 @@ export async function listAccessibleCalendars(ctx: common.UIAbilityContext): Pro
         res.labels.push((nm.length > 0 && nm !== dn) ? dn + '（' + nm + '）' : dn);
       } catch (e0) {
         res.labels.push('（未知日历）');
+      }
+    }
+    const wanted = await readTargetCalendarId(ctx);
+    if (wanted > 0 && res.ids.indexOf(wanted) >= 0) {
+      res.selectedId = wanted;
+    } else {
+      try {
+        const def = await mgr.getCalendar();
+        if (res.ids.indexOf(def.id) >= 0) {
+          res.selectedId = def.id;
+        }
+      } catch (eDef) {
+        // 没有默认日历：落到第一本
+      }
+      if (res.selectedId < 0 && res.ids.length > 0) {
+        res.selectedId = res.ids[0];
       }
     }
     res.ok = true;
@@ -1008,7 +1171,7 @@ export class CreateLocalCalendarResult {
 
 /**
  * 设置「创建本地日历」：已有本应用本地日历「待办」就不再建；否则 createCalendar({name:'bellnote-local@local', type:LOCAL, displayName:'待办'})。
- * 不改写入目标：写入仍走 getDefaultCalendar()（与 Android「设为目标日历」不同，这里只建/查，不切）。
+ * 与安卓一致：建好后（或已存在时）把它设为目标日历（写 calendar_id），新待办写到这本。
  */
 export async function createLocalTodoCalendar(ctx: common.UIAbilityContext): Promise<CreateLocalCalendarResult> {
   const r = new CreateLocalCalendarResult();
@@ -1025,7 +1188,8 @@ export async function createLocalTodoCalendar(ctx: common.UIAbilityContext): Pro
         if (acc.displayName === '待办' && acc.type === calendarManager.CalendarType.LOCAL) {
           r.ok = true;
           r.existed = true;
-          r.message = '本地日历「待办」已经有了';
+          const saved = await setTargetCalendar(ctx, all[i].id);
+          r.message = saved ? '本地日历「待办」已经有了，已设为目标日历' : '本地日历「待办」已经有了，设为目标日历没存上';
           return r;
         }
       } catch (e0) {
@@ -1039,7 +1203,8 @@ export async function createLocalTodoCalendar(ctx: common.UIAbilityContext): Pro
     const created = await mgr.createCalendar(account);
     r.ok = true;
     r.created = true;
-    r.message = '已创建本地日历「待办」';
+    const saved = await setTargetCalendar(ctx, created.id);
+    r.message = saved ? '已创建本地日历「待办」并设为目标日历' : '已创建本地日历「待办」，但设为目标日历没存上';
     return r;
   } catch (e) {
     r.ok = false;

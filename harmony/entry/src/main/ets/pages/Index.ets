@@ -120,6 +120,8 @@ struct Index {
   @State editNote: string = '';
   @State editDurationText: string = '60';
   @State editRepeatIndex: number = 0;
+  /** 正在编辑的日程是不是全天（编辑页没有全天开关：保存时原样保留，不能把全天改丢）。 */
+  @State editAllDay: boolean = false;
   @State editStartMillis: number = 0;
   @State editExistingId: string = '';
   @State widthVp: number = 0;
@@ -1011,6 +1013,7 @@ struct Index {
     this.editStartMillis = startMillis;
     this.editDurationText = durationMinutes.toString();
     this.editRepeatIndex = repeatIndex;
+    this.editAllDay = false;
     this.stashUi();
     this.loadEditSyncPolicy('');
   }
@@ -1025,6 +1028,7 @@ struct Index {
     this.editDurationText = item.durationMinutes.toString();
     const idx = REPEAT_LABELS.indexOf(item.repeat);
     this.editRepeatIndex = idx >= 0 ? idx : 0;
+    this.editAllDay = item.allDay;
     this.stashUi();
     this.loadEditSyncPolicy(item.id);
   }
@@ -1044,6 +1048,7 @@ struct Index {
       this.editNote = '';
       this.editDurationText = '60';
       this.editRepeatIndex = 0;
+    this.editAllDay = false;
       this.editStartMillis = defaultEditStart(Date.now());
       this.screen = 'home';
       this.stashUi();
@@ -1103,6 +1108,7 @@ struct Index {
       this.editExistingId = '';
       this.editDurationText = '60';
       this.editRepeatIndex = 0;
+    this.editAllDay = false;
       this.editStartMillis = defaultEditStart(Date.now());
       if (this.editReturnScreen === 'allEvents') {
         this.editReturnScreen = '';
@@ -1119,7 +1125,8 @@ struct Index {
     }
     let savedEventId = this.editExistingId;
     if (this.editExistingId.length > 0) {
-      const item = new TodoItem(this.editExistingId, titleText, this.editStartMillis, duration, note, repeat);
+        const item = new TodoItem(this.editExistingId, titleText, this.editStartMillis, duration, note, repeat,
+          this.editAllDay);
       const updated = await updateTodoWithLedger(ctx, this.editExistingId, item, '', 'manual', 0);
       if (!updated.ok) {
         if (updated.error === 'conflict-pending') {
@@ -1145,7 +1152,7 @@ struct Index {
         this.toast('已更新');
       }
     } else {
-      const item = new TodoItem('', titleText, this.editStartMillis, duration, note, repeat);
+      const item = new TodoItem('', titleText, this.editStartMillis, duration, note, repeat, this.editAllDay);
       const added = await addTodoWithLedger(ctx, item, '', 'manual', 0);
       if (!added.ok) {
         if (added.calendarWritten) {
@@ -1171,6 +1178,7 @@ struct Index {
     this.editExistingId = '';
     this.editDurationText = '60';
     this.editRepeatIndex = 0;
+    this.editAllDay = false;
     this.editStartMillis = defaultEditStart(Date.now());
     this.editSyncOn = false;
     this.editSyncOriginalOn = false;
@@ -1236,6 +1244,7 @@ struct Index {
       this.editNote = '';
       this.editDurationText = '60';
       this.editRepeatIndex = 0;
+    this.editAllDay = false;
       this.editStartMillis = defaultEditStart(Date.now());
       if (this.editReturnScreen === 'allEvents') {
         this.editReturnScreen = '';

@@ -1694,7 +1694,8 @@ export class SyncEngine {
               continue;
             }
           }
-          const r = await deleteTodoWithLedgerCore(this.ctx, entry.eventId, false);
+      // 管理全部可访问日历（3.22.4）：本地事件/同步副本可能写在本应用任何一本可访问日历（目标日历）里。
+      const r = await deleteTodoWithLedgerCore(this.ctx, entry.eventId, true);
           if (r.ok) {
             rep.deleted++;
             if (link !== undefined) {
@@ -2237,7 +2238,7 @@ export class SyncEngine {
         continue;
       }
       try {
-        const r = await deleteTodoWithLedgerCore(this.ctx, entry.eventId, false);
+        const r = await deleteTodoWithLedgerCore(this.ctx, entry.eventId, true);
         if (r.ok) {
           links.splice(linkIdx, 1);
           for (let i = baseline.length - 1; i >= 0; i--) {

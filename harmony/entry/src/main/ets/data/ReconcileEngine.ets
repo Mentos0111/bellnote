@@ -284,7 +284,8 @@ async function applyExtraCore(ctx: common.UIAbilityContext, diffs: DiffItem[]): 
     if (diff.kind !== DIFF_EXTRA || diff.calendar === null) {
       continue;
     }
-    const r = await deleteTodoWithLedgerCore(ctx, diff.calendar.id, false);
+    // 管理全部可访问日历（3.22.4）：own 事件现在可能在本应用任何一本日历里，按全部可访问日历删。
+    const r = await deleteTodoWithLedgerCore(ctx, diff.calendar.id, true);
     if (r.ok) {
       done++;
     } else {

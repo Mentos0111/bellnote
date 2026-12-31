@@ -138,7 +138,7 @@ export struct AllEventsPage {
     if (info.allDay) {
       return '全天';
     }
-    const minutes = Math.max(0, Math.round((info.endMillis - info.startMillis) / 60000));
+    const minutes = Math.max(0, Math.floor((info.endMillis - info.startMillis) / 60000));
     return monthDayClock(info.startMillis) + ' · ' + minutes.toString() + ' 分钟';
   }
 
@@ -148,22 +148,22 @@ export struct AllEventsPage {
   }
 
   private editEvent(info: AllEventInfo): void {
-    const minutes = Math.max(1, Math.round((info.endMillis - info.startMillis) / 60000));
-    // 对齐 Android AllEventsActivity.toTodoItem：repeat = NONE
-    const item = new TodoItem(info.id, info.title, info.startMillis, minutes, info.note, '不重复');
+    // 管理日历（3.22.4）：编辑预填保留这条日程的重复规则与全天属性；时长与首页/对账同一口径（floor，至少 1 分钟）。
+    const minutes = Math.max(1, Math.floor((info.endMillis - info.startMillis) / 60000));
+    const item = new TodoItem(info.id, info.title, info.startMillis, minutes, info.note, info.repeat, info.allDay);
     this.onEdit(item);
   }
 
   /**
    * 纳入 Bellnote 管理（对齐 Android AllEventsActivity.adopt）：把事件按字段记进本地账本
-   * （source='baseline'），不改日历原件；同步冲突未选 / 同步状态读不出 / 待分配 / 无权限 /
+   * （source='baseline'）；纳入这一步不改日历内容，之后归 Bellnote 管。同步冲突未选 / 同步状态读不出 / 待分配 / 无权限 /
    * 内容超限时拒绝并提示，不写入。
    */
   private async adoptEvent(info: AllEventInfo): Promise<void> {
     const ctx = getContext(this) as common.UIAbilityContext;
     const minutes = Math.max(1, Math.floor((info.endMillis - info.startMillis) / 60000));
-    // 对齐 Android EventInfo.toSpec：repeat 取默认（不重复），时长与 allDay 等字段只用来记账
-    const item = new TodoItem(info.id, info.title, info.startMillis, minutes, info.note, '不重复');
+    // 管理日历（3.22.4）：重复规则与全天属性原样记进账本，否则对账会误报、点修复还会把原日程改坏。
+    const item = new TodoItem(info.id, info.title, info.startMillis, minutes, info.note, info.repeat, info.allDay);
     const r = await adoptEventWithLedger(ctx, item);
     if (r.ok) {
       this.toast('已纳入管理：' + info.title);

@@ -58,6 +58,8 @@ export class LedgerEntry {
   durationMinutes: number = 0;
   note: string = '';
   repeat: string = '不重复';
+  /** 全天事件（3.22.4 起入账；旧账本行缺这一列按 false 读）。 */
+  allDay: boolean = false;
   eventId: string = '';
   source: string = 'manual';
   createdAt: number = 0;
@@ -65,7 +67,8 @@ export class LedgerEntry {
 
   /** 账本内容是「清单里应该有」的那份；补齐/修正时以它为准写进日历。 */
   toTodoItem(): TodoItem {
-    return new TodoItem(this.eventId, this.title, this.startMillis, this.durationMinutes, this.note, this.repeat);
+    return new TodoItem(this.eventId, this.title, this.startMillis, this.durationMinutes, this.note, this.repeat,
+      this.allDay);
   }
 }
 
@@ -78,6 +81,7 @@ export function ledgerFromCalendar(item: TodoItem, source: string, id: number, n
   e.durationMinutes = item.durationMinutes;
   e.note = item.note;
   e.repeat = item.repeat;
+  e.allDay = item.allDay;
   e.eventId = item.id;
   e.source = source;
   e.createdAt = now;

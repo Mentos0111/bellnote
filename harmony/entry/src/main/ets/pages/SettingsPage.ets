@@ -22,7 +22,8 @@ import {
   verboseIsEnabled, verboseRemainingMs, verboseEnable, verboseDisable, verboseOnHint
 } from '../util/VerboseLog';
 import { readCrashLog, clearCrashLog } from '../util/CrashLog';
-import { createLocalTodoCalendar, ensureCalendarAccess, hasCalendarAccess, listAccessibleCalendars } from '../data/CalendarStore';
+import { createLocalTodoCalendar, ensureCalendarAccess, hasCalendarAccess, listAccessibleCalendars,
+  setTargetCalendar } from '../data/CalendarStore';
 import {
   normalizeReconcileInterval, reconcileIntervalLabel, reconcileIntervalOptions, RECONCILE_ENABLED_KEY,
   RECONCILE_INTERVAL_KEY, RECONCILE_NOTIFY_KEY
@@ -562,7 +563,7 @@ export struct SettingsPage {
     }
   }
 
-  /** 目标日历：读权限后才列；只显示本应用可访问的日历，不切换写入目标（写入仍走 CalendarStore.getDefaultCalendar）。 */
+  /** 目标日历：读权限后才列本应用可访问的日历；显示当前选中的那本，其余在点开后的选单里选。 */
   private async refreshCalendarTarget(): Promise<void> {
     try {
       const ctx = getContext(this) as common.UIAbilityContext;
@@ -582,11 +583,63 @@ export struct SettingsPage {
         this.calendarTargetText = '（没有可写日历）';
         this.calendarHintText = '读不到可写日历（不少系统不自带可写的日历账号）：点下面「创建本地日历」';
       } else {
-        this.calendarTargetText = r.labels.join('、');
-        this.calendarHintText = '共 ' + r.labels.length.toString() + ' 个本应用可访问日历（只显示，不改写入目标）';
+        const idx = r.ids.indexOf(r.selectedId);
+        this.calendarTargetText = idx >= 0 ? r.labels[idx] : r.labels[0];
+        this.calendarHintText = '共 ' + r.labels.length.toString() + ' 个本应用可访问日历，新待办写到选中的这个';
       }
     } catch (e) {
       // 读失败保持当前显示
+    }
+  }
+
+  /** 点「目标日历」行：列出本应用全部可访问日历，选中即写入 calendar_id（与安卓目标日历 Spinner 同一偏好键）。 */
+  private async chooseCalendarTarget(): Promise<void> {
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const r = await listAccessibleCalendars(ctx);
+      if (!r.ok) {
+        this.toast('读取日历列表失败，稍后再试');
+        return;
+      }
+      if (r.labels.length === 0) {
+        this.toast('没有可写日历，先点「创建本地日历」');
+        return;
+      }
+      const sheets: SheetInfo[] = [];
+      for (let i = 0; i < r.labels.length; i++) {
+        const id = r.ids[i];
+        const label = r.labels[i];
+        sheets.push({
+          title: label,
+          action: () => {
+            this.selectCalendarTarget(id, label);
+          }
+        });
+      }
+      ActionSheet.show({
+        title: '目标日历',
+        message: '',
+        sheets: sheets,
+        cancel: () => {
+        }
+      });
+    } catch (e) {
+      this.toast('读取日历列表失败，稍后再试');
+    }
+  }
+
+  private async selectCalendarTarget(id: number, label: string): Promise<void> {
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const ok = await setTargetCalendar(ctx, id);
+      if (ok) {
+        this.toast('已选择「' + label + '」');
+      } else {
+        this.toast('保存失败，请再试一次');
+      }
+      await this.refreshCalendarTarget();
+    } catch (e) {
+      this.toast('保存失败，请再试一次');
     }
   }
 
@@ -1179,7 +1232,7 @@ export struct SettingsPage {
     })
   }
 
-  /** 目标日历行：直接读 @State（按值传参的 @Builder 不刷新）。只显示，不切换写入目标。 */
+  /** 目标日历行：直接读 @State（按值传参的 @Builder 不刷新）；点开选本应用可访问的日历作为新建目标。 */
   @Builder
   calendarTargetRow() {
     Row() {
@@ -1198,6 +1251,9 @@ export struct SettingsPage {
     .border({ width: 1, color: T.cardStroke })
     .margin({ top: 6 })
     .alignItems(VerticalAlign.Center)
+    .onClick(() => {
+      this.chooseCalendarTarget();
+    })
   }
 
   @Builder

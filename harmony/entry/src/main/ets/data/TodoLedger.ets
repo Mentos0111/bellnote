@@ -75,6 +75,10 @@ export async function loadLedger(ctx: common.UIAbilityContext): Promise<LedgerEn
         hilog.error(LOG_DOMAIN, LOG_TAG, 'loadLedger invalid: bad field type at %{public}d', i);
         return null;
       }
+      if (s.allDay !== undefined && typeof s.allDay !== 'boolean') {
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'loadLedger invalid: bad allDay at %{public}d', i);
+        return null;
+      }
       const e = new LedgerEntry();
       e.id = s.id;
       e.title = s.title;
@@ -82,6 +86,7 @@ export async function loadLedger(ctx: common.UIAbilityContext): Promise<LedgerEn
       e.durationMinutes = s.durationMinutes;
       e.note = s.note;
       e.repeat = s.repeat;
+      e.allDay = s.allDay === true;
       e.eventId = s.eventId;
       e.source = s.source;
       e.createdAt = s.createdAt;
@@ -190,6 +195,7 @@ function applyTodoToEntry(e: LedgerEntry, item: TodoItem, now: number): void {
   e.durationMinutes = item.durationMinutes;
   e.note = item.note;
   e.repeat = item.repeat;
+  e.allDay = item.allDay;
   e.updatedAt = now;
 }
 
