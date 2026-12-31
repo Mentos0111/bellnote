@@ -18,7 +18,7 @@ plugins {
 // 注意（2026-12-26 负责人批准，系统复盘提案 A1）：rc 后缀不参与 versionCode ——
 // 同一数字版本的 rc.N 和正式版同码（3.22.2-rc.5/rc.6/3.22.2 都是 32202），更新提示不会弹；
 // 候选测试版请直接用下一档版本号（如 3.22.3-rc.1），不要在同一版本下继续叠 rc.N。算法不改。
-val bellnoteDefaultVersionName = "3.22.3"
+val bellnoteDefaultVersionName = "3.22.4"
 
 fun bellnoteNormalizeVersion(raw: String): String {
     val cleaned = raw.trim().removePrefix("v")
