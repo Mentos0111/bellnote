@@ -5,6 +5,28 @@ export const PARSED_DEFAULT_DURATION_MINUTES: number = 15;
 export const DAY_MILLIS: number = 86400000;
 
 /**
+ * 编辑页保存时决定最终时长（与安卓 EventDuration.resolveEditDuration 同一规则）。
+ * 编辑已有日程且时长输入框文本与打开时预填的原始时长一致（没改过）→ 保留原始时长，
+ * 多日全天（如 2880）不会被上限截断；改过时长或新建 → 仍按原规则夹在 5..1440。
+ * originalDurationText 为空串表示新建（没有可保留的原值）。
+ */
+export function resolveEditDuration(inputText: string, originalDurationText: string): number {
+  const text = inputText.trim();
+  const original = originalDurationText.trim();
+  if (original.length > 0 && text === original) {
+    const keep = parseInt(original, 10);
+    if (!isNaN(keep) && keep > 0) {
+      return keep;
+    }
+  }
+  let duration = parseInt(text, 10);
+  if (isNaN(duration)) {
+    duration = 60;
+  }
+  return Math.max(5, Math.min(24 * 60, duration));
+}
+
+/**
  * 全天事件统一日期口径（对齐 Android data/AllDayDates）：逻辑日期的 UTC 零点 + 整天数分钟。
  * 读取时 UTC 零点与本地零点都认；写出与同步一律用 UTC 零点，避免同一「某月某日」在两端差一天。
  * 鸿蒙 CalendarKit 是否仍按本地日期解释 UTC 零点（真机差一天）待设备验证。

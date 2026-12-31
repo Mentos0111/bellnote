@@ -816,6 +816,7 @@ function uiStateCases(load, ctx) {
     assert.equal(s.editTitle, '');
     assert.equal(s.editExistingId, '');
     assert.equal(s.editDurationText, '60');
+    assert.equal(s.editOriginalDurationText, '');
     assert.equal(s.configCodeMode, 'generate');
   });
 
@@ -851,7 +852,7 @@ function uiStateCases(load, ctx) {
     const page = {
       screen: 'edit', drawerOpen: false, quickText: 'x', editTitle: '全天事件', editNote: '',
       editDurationText: '1440', editRepeatIndex: 0, editStartMillis: 1800000000000,
-      editExistingId: 'ev-1', editAllDay: true, healthFromSettings: false,
+      editExistingId: 'ev-1', editAllDay: true, editOriginalDurationText: '2880', healthFromSettings: false,
       reconcileFromSettings: false, configCodeMode: 'generate',
     };
     const stored = new US.UiState();
@@ -863,7 +864,7 @@ function uiStateCases(load, ctx) {
     const rebuilt = {
       screen: 'home', drawerOpen: false, quickText: '', editTitle: '', editNote: '',
       editDurationText: '60', editRepeatIndex: 0, editStartMillis: 0,
-      editExistingId: '', editAllDay: false, healthFromSettings: false,
+      editExistingId: '', editAllDay: false, editOriginalDurationText: '', healthFromSettings: false,
       reconcileFromSettings: false, configCodeMode: 'generate',
     };
     for (const [pageField, uiField] of restorePairs) {
@@ -873,9 +874,25 @@ function uiStateCases(load, ctx) {
     assert.equal(rebuilt.editExistingId, 'ev-1');
     assert.equal(rebuilt.screen, 'edit');
     assert.equal(rebuilt.editTitle, '全天事件');
+    assert.equal(rebuilt.editOriginalDurationText, '2880');
     // 新建事件（editAllDay=false）重建后仍 false，新建默认不回归
     const fresh = new US.UiState();
     assert.equal(fresh.editAllDay, false);
+  });
+
+  ctx.caseCheck('真实 UiState：editOriginalDurationText 默认空、写入后可随重建保留（改过时长仍可判断）', () => {
+    const stored = new US.UiState();
+    assert.equal(typeof stored.editOriginalDurationText, 'string');
+    assert.equal(stored.editOriginalDurationText, '');
+    stored.editExistingId = 'ev-2';
+    stored.editOriginalDurationText = '2880';
+    stored.editDurationText = '60';
+    const rebuilt = new US.UiState();
+    for (const k of Object.keys(stored)) {
+      rebuilt[k] = stored[k];
+    }
+    assert.equal(rebuilt.editOriginalDurationText, '2880');
+    assert.equal(rebuilt.editDurationText, '60');
   });
 
   ctx.caseCheck('打开已有事件时 editAllDay 取自 item.allDay', () => {
@@ -903,6 +920,111 @@ function uiStateCases(load, ctx) {
       const b = sourceMethodBody(indexSource, marker);
       assert.ok(b.includes('this.editAllDay = false;'), marker + ' 里没有把 editAllDay 清回 false');
     }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 用例：编辑已有日程未改时长时保留原时长（多日全天 >1440 不再被缩成 1 天）。
+// 规则纯函数在真实 TodoModel.ets 里由 Node 实跑；Index.ets 页面接线是源码静态断言
+// （ArkUI 页面不执行，不等于真机验证）。
+// ---------------------------------------------------------------------------
+function editDurationCases(load, ctx) {
+  const TM = load('TodoModel');
+  const indexSource = readFileSync(join(repo, 'harmony/entry/src/main/ets/pages/Index.ets'), 'utf8');
+
+  ctx.caseCheck('编辑已有两天/三天全天未改时长保留 2880/4320', () => {
+    assert.equal(TM.resolveEditDuration('2880', '2880'), 2880);
+    assert.equal(TM.resolveEditDuration('4320', '4320'), 4320);
+  });
+
+  ctx.caseCheck('全天口径仍按整天：2 天=2880、3 天=4320，不被上限截断', () => {
+    assert.equal(TM.allDayWholeDays(2880), 2);
+    assert.equal(TM.allDayWholeDayMinutes(2880), 2880);
+    assert.equal(TM.allDayWholeDays(4320), 3);
+    assert.equal(TM.allDayWholeDayMinutes(4320), 4320);
+    assert.equal(TM.allDayWholeDayMinutes(1440), 1440);
+  });
+
+  ctx.caseCheck('编辑已有普通定时事件未改时长保持不变', () => {
+    assert.equal(TM.resolveEditDuration('30', '30'), 30);
+    assert.equal(TM.resolveEditDuration('1440', '1440'), 1440);
+    assert.equal(TM.resolveEditDuration(' 30 ', '30'), 30);
+  });
+
+  ctx.caseCheck('编辑已有原始时长低于 5 但未改时保留原值', () => {
+    assert.equal(TM.resolveEditDuration('3', '3'), 3);
+  });
+
+  ctx.caseCheck('编辑已有明确改时长超上限仍截到 1440', () => {
+    assert.equal(TM.resolveEditDuration('2000', '2880'), 1440);
+    assert.equal(TM.resolveEditDuration('3000', '60'), 1440);
+  });
+
+  ctx.caseCheck('编辑已有明确改时长低于下限仍夹到 5', () => {
+    assert.equal(TM.resolveEditDuration('3', '2880'), 5);
+    assert.equal(TM.resolveEditDuration('0', '60'), 5);
+    assert.equal(TM.resolveEditDuration('-5', '60'), 5);
+  });
+
+  ctx.caseCheck('编辑已有改时长输入无效仍回落 60', () => {
+    assert.equal(TM.resolveEditDuration('abc', '2880'), 60);
+    assert.equal(TM.resolveEditDuration('', '2880'), 60);
+    assert.equal(TM.resolveEditDuration('   ', '2880'), 60);
+  });
+
+  ctx.caseCheck('编辑已有把时长改回原始文本时按未改处理保留原值', () => {
+    assert.equal(TM.resolveEditDuration('60', '2880'), 60);
+    assert.equal(TM.resolveEditDuration('2880', '2880'), 2880);
+  });
+
+  ctx.caseCheck('新建日程 2880 仍按上限截到 1440', () => {
+    assert.equal(TM.resolveEditDuration('2880', ''), 1440);
+  });
+
+  ctx.caseCheck('新建日程低于下限仍夹到 5', () => {
+    assert.equal(TM.resolveEditDuration('3', ''), 5);
+  });
+
+  ctx.caseCheck('新建日程输入无效仍回落 60', () => {
+    assert.equal(TM.resolveEditDuration('abc', ''), 60);
+    assert.equal(TM.resolveEditDuration('', ''), 60);
+    assert.equal(TM.resolveEditDuration('60', ''), 60);
+  });
+
+  ctx.caseCheck('Index.ets openEditExisting 记录预填的原始时长文本', () => {
+    const b = sourceMethodBody(indexSource, 'private openEditExisting(item: TodoItem): void {');
+    assert.ok(b.includes('this.editOriginalDurationText = item.durationMinutes.toString();'),
+      'openEditExisting 没有记录原始时长文本');
+  });
+
+  ctx.caseCheck('Index.ets openEditNew 清空原始时长文本（新建不保留旧值）', () => {
+    const b = sourceMethodBody(indexSource, 'private openEditNew(');
+    assert.ok(b.includes("this.editOriginalDurationText = '';"), 'openEditNew 没有清空原始时长文本');
+  });
+
+  ctx.caseCheck('Index.ets saveEditInner 用纯函数决定时长且不再硬夹 5..1440', () => {
+    const b = sourceMethodBody(indexSource, 'private async saveEditInner(): Promise<void> {');
+    assert.ok(b.includes('resolveEditDuration(this.editDurationText, this.editOriginalDurationText)'),
+      'saveEditInner 没有调用 resolveEditDuration');
+    assert.ok(!b.includes('Math.max(5, Math.min(24 * 60, duration))'), 'saveEditInner 仍保留旧的硬夹上限');
+  });
+
+  ctx.caseCheck('Index.ets 返回/保存后/删除后清空原始时长文本', () => {
+    for (const marker of [
+      'private backHome(): void {',
+      'private async saveEditInner(): Promise<void> {',
+      'private async deleteTodoInner(id: string): Promise<void> {',
+    ]) {
+      const b = sourceMethodBody(indexSource, marker);
+      assert.ok(b.includes("this.editOriginalDurationText = '';"), marker + ' 里没有清空 editOriginalDurationText');
+    }
+  });
+
+  ctx.caseCheck('Index.ets stashUi/restoreUi 带上原始时长文本（旋转后可继续判断是否改过）', () => {
+    assert.ok(indexSource.includes('uiState.editOriginalDurationText = this.editOriginalDurationText;'),
+      'stashUi 缺少 editOriginalDurationText');
+    assert.ok(indexSource.includes('this.editOriginalDurationText = uiState.editOriginalDurationText;'),
+      'restoreUi 缺少 editOriginalDurationText');
   });
 }
 
@@ -1225,6 +1347,15 @@ const MODULES = [
     ],
     note: 'pending 三态解析（坏 JSON/非数组不当空）、remove/update 读失败不调用 save、save 失败不吞；CalendarStore 接线静态断言',
     suite: (load, ctx) => pendingReplaceCases(load, ctx),
+  },
+  {
+    key: 'TodoModel.ets',
+    deps: [],
+    sources: [
+      [SOURCE.todoModel, 'TodoModel.ts', []],
+    ],
+    note: '编辑时长决策：已有未改保留（多日全天 2880/4320）、改过仍 5..1440、新建仍上限；全天整天口径；Index 接线为源码静态断言',
+    suite: (load, ctx) => editDurationCases(load, ctx),
   },
 ];
 

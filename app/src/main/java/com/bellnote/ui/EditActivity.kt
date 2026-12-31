@@ -26,6 +26,7 @@ import com.bellnote.ai.TextExtractor
 import com.bellnote.ai.VisionExtractor
 import com.bellnote.data.CalendarRepository
 import com.bellnote.data.DEFAULT_DURATION_MINUTES
+import com.bellnote.data.EventDuration
 import com.bellnote.data.MANUAL_DEFAULT_DURATION_MINUTES
 import com.bellnote.data.RepeatRule
 import com.bellnote.data.SOURCE_MANUAL
@@ -55,6 +56,8 @@ class EditActivity : AppCompatActivity() {
     private var eventCalendarId: Long = -1L
     /** 编辑已有全天事件时保留全天（界面没有全天开关，不能因保存把它改成定时）。 */
     private var editingAllDay: Boolean = false
+    /** 打开编辑页时预填的原始时长（仅编辑已有日程）；用来判断用户是否改过时长输入框。 */
+    private var originalDurationMinutes: Int? = null
     private var startMillis: Long = 0L
 
     private lateinit var etTitle: EditText
@@ -110,6 +113,7 @@ class EditActivity : AppCompatActivity() {
         if (eventId > 0) {
             eventCalendarId = intent.getLongExtra(EXTRA_CALENDAR_ID, -1L)
             editingAllDay = intent.getBooleanExtra(EXTRA_ALL_DAY, false)
+            originalDurationMinutes = intent.getIntExtra(EXTRA_DURATION, DEFAULT_DURATION_MINUTES)
         }
         startMillis = if (intent.hasExtra(EXTRA_TIME)) {
             intent.getLongExtra(EXTRA_TIME, defaultStart())
@@ -537,6 +541,7 @@ class EditActivity : AppCompatActivity() {
                 }
                 eventCalendarId = item.calendarId
                 editingAllDay = item.allDay
+                originalDurationMinutes = item.durationMinutes
                 startMillis = item.startMillis
                 etTitle.setText(item.title)
                 etNote.setText(item.note.orEmpty())
@@ -612,11 +617,11 @@ class EditActivity : AppCompatActivity() {
             toast("标题不能为空")
             return
         }
-        val duration = etDuration.text.toString().trim().toIntOrNull() ?: 60
+        val duration = EventDuration.resolveEditDuration(etDuration.text.toString(), originalDurationMinutes)
         val spec = TodoSpec(
             title = titleText,
             startMillis = startMillis,
-            durationMinutes = duration.coerceIn(DEFAULT_DURATION_MINUTES, 24 * 60),
+            durationMinutes = duration,
             note = attributedNote(etNote.text.toString().trim().ifBlank { null }),
             repeat = RepeatRule.fromIndex(spRepeat.selectedItemPosition),
             allDay = editingAllDay

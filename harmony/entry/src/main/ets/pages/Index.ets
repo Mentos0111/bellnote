@@ -10,7 +10,7 @@ import { durationText, timeText } from '../data/HomeEvents';
 import {
   alignedNextHour, dayLabel, defaultEditStart, EXPIRED_LABEL, fullTime, groupByDay, GroupedTodos,
   humanize, isGroupCollapsed, MANUAL_DEFAULT_DURATION_MINUTES, newId, progressFraction, progressLabel,
-  REPEAT_LABELS, TodoItem, TodoRow, todayProgress, TODAY_LABEL
+  REPEAT_LABELS, resolveEditDuration, TodoItem, TodoRow, todayProgress, TODAY_LABEL
 } from '../model/TodoModel';
 import { uiState } from '../model/UiState';
 import { CHANGELOG_3223 } from '../model/Changelog';
@@ -122,6 +122,8 @@ struct Index {
   @State editRepeatIndex: number = 0;
   /** 正在编辑的日程是不是全天（编辑页没有全天开关：保存时原样保留，不能把全天改丢）。 */
   @State editAllDay: boolean = false;
+  /** 打开编辑页时预填的时长文本（仅已有日程，新建为空）：用来判断用户是否改过时长输入框。 */
+  @State editOriginalDurationText: string = '';
   @State editStartMillis: number = 0;
   @State editExistingId: string = '';
   @State widthVp: number = 0;
@@ -646,6 +648,7 @@ struct Index {
     uiState.editStartMillis = this.editStartMillis;
     uiState.editExistingId = this.editExistingId;
     uiState.editAllDay = this.editAllDay;
+    uiState.editOriginalDurationText = this.editOriginalDurationText;
     uiState.collapsedGroups = this.collapsedGroups.slice();
     uiState.expandedGroups = this.expandedGroups.slice();
     uiState.widthVp = this.widthVp;
@@ -666,6 +669,7 @@ struct Index {
     this.editStartMillis = uiState.editStartMillis;
     this.editExistingId = uiState.editExistingId;
     this.editAllDay = uiState.editAllDay;
+    this.editOriginalDurationText = uiState.editOriginalDurationText;
     this.collapsedGroups = uiState.collapsedGroups.slice();
     this.expandedGroups = uiState.expandedGroups.slice();
     this.widthVp = uiState.widthVp;
@@ -1016,6 +1020,7 @@ struct Index {
     this.editDurationText = durationMinutes.toString();
     this.editRepeatIndex = repeatIndex;
     this.editAllDay = false;
+    this.editOriginalDurationText = '';
     this.stashUi();
     this.loadEditSyncPolicy('');
   }
@@ -1028,6 +1033,7 @@ struct Index {
     this.editNote = item.note;
     this.editStartMillis = item.startMillis;
     this.editDurationText = item.durationMinutes.toString();
+    this.editOriginalDurationText = item.durationMinutes.toString();
     const idx = REPEAT_LABELS.indexOf(item.repeat);
     this.editRepeatIndex = idx >= 0 ? idx : 0;
     this.editAllDay = item.allDay;
@@ -1051,6 +1057,7 @@ struct Index {
       this.editDurationText = '60';
       this.editRepeatIndex = 0;
     this.editAllDay = false;
+      this.editOriginalDurationText = '';
       this.editStartMillis = defaultEditStart(Date.now());
       this.screen = 'home';
       this.stashUi();
@@ -1083,11 +1090,7 @@ struct Index {
       this.toast('标题不能为空');
       return;
     }
-    let duration = parseInt(this.editDurationText.trim(), 10);
-    if (isNaN(duration)) {
-      duration = 60;
-    }
-    duration = Math.max(5, Math.min(24 * 60, duration));
+    const duration = resolveEditDuration(this.editDurationText, this.editOriginalDurationText);
     const note = this.editNote.trim();
     const repeat = REPEAT_LABELS[this.editRepeatIndex] ?? '不重复';
     const ctx = getContext(this) as common.UIAbilityContext;
@@ -1111,6 +1114,7 @@ struct Index {
       this.editDurationText = '60';
       this.editRepeatIndex = 0;
     this.editAllDay = false;
+      this.editOriginalDurationText = '';
       this.editStartMillis = defaultEditStart(Date.now());
       if (this.editReturnScreen === 'allEvents') {
         this.editReturnScreen = '';
@@ -1181,6 +1185,7 @@ struct Index {
     this.editDurationText = '60';
     this.editRepeatIndex = 0;
     this.editAllDay = false;
+    this.editOriginalDurationText = '';
     this.editStartMillis = defaultEditStart(Date.now());
     this.editSyncOn = false;
     this.editSyncOriginalOn = false;
@@ -1247,6 +1252,7 @@ struct Index {
       this.editDurationText = '60';
       this.editRepeatIndex = 0;
     this.editAllDay = false;
+      this.editOriginalDurationText = '';
       this.editStartMillis = defaultEditStart(Date.now());
       if (this.editReturnScreen === 'allEvents') {
         this.editReturnScreen = '';

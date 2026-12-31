@@ -5,6 +5,23 @@ package com.bellnote.data
  * 非重复事件用 DTEND - DTSTART；都没有时用默认值。纯函数，方便单测。
  */
 object EventDuration {
+    /**
+     * 编辑页保存时决定最终时长（安卓与鸿蒙同一规则）。
+     * 编辑已有日程且时长输入框文本与打开时预填的原始时长一致（没改过）→ 保留原始时长，
+     * 多日全天（如 2880）不会被上限截断；改过时长或新建 → 仍按原规则夹在 5..1440。
+     * [originalDurationMinutes] 为 null 表示新建（没有可保留的原值）。
+     */
+    fun resolveEditDuration(inputText: String, originalDurationMinutes: Int?): Int {
+        val text = inputText.trim()
+        if (originalDurationMinutes != null && originalDurationMinutes > 0 &&
+            text == originalDurationMinutes.toString()
+        ) {
+            return originalDurationMinutes
+        }
+        val duration = text.toIntOrNull() ?: 60
+        return duration.coerceIn(DEFAULT_DURATION_MINUTES, 24 * 60)
+    }
+
     fun fromFields(startMillis: Long, endMillis: Long, rrule: String?, rfcDuration: String?): Int {
         if (!rrule.isNullOrBlank()) {
             return parseRfc(rfcDuration)

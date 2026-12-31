@@ -15,6 +15,8 @@ export class UiState {
   editExistingId: string = '';
   /** 编辑页正在编辑的日程是否全天：旋转/重建后要跟着 editExistingId 一起恢复，否则保存会把全天写丢。 */
   editAllDay: boolean = false;
+  /** 打开编辑页时预填的时长文本（仅已有日程，新建为空）：旋转/重建后仍能判断用户是否改过时长。 */
+  editOriginalDurationText: string = '';
   collapsedGroups: string[] = [];
   expandedGroups: string[] = [];
   scrollOffset: number = 0;

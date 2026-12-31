@@ -22,7 +22,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File harmony\scripts\run_ets_chec
 
 **退出码**：`0` = 全部模块都执行且全部 PASS；`1` = 有断言失败 / 模块跑不动 / 临时目录清理失败；`2` = 找不到 Node 24+ 或内部执行器缺失。
 
-## 覆盖哪些模块（2027-01-01 共 235 条）
+## 覆盖哪些模块（2027-01-01 共 252 条）
 
 | 模块（仓库真实源文件） | 条数 | 覆盖内容 |
 |---|---|---|
@@ -33,10 +33,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File harmony\scripts\run_ets_chec
 | `harmony/entry/src/main/ets/sync/SyncModels.ets` | 14 | 校验放开 `bellnote+allDay`（仍禁日历专属字段）、bellnote 全天墓碑保留 allDay、`forLedger` 带 allDay、全天日期口径；用空常量桩顶替 `@kit.*`，不跑加解密。 |
 | `harmony/entry/src/main/ets/sync/SpaceDoc.ets` | 14 | 能力位 `allDaySync` 编解码往返、旧文档缺第 7 列按旧版 false、旧版在场时暂缓发送 bellnote+allDay（定时版本照发）、旧版发布者自报缺列降级、`touchLocal` 自报；附鸿蒙主链路源码接线核对。 |
 | `harmony/entry/src/main/ets/sync/SyncCodec.ets` | 14 | bellnote+allDay 快照编 v2 并往返保留 allDay、定点 bellnote 仍编 v1、过滤后旧版解码不会遇 bad-kind；附 `SyncMath`/`SpaceDoc`/`SyncModels` 真实源文件。 |
-| `harmony/entry/src/main/ets/model/UiState.ets` | 10 | 真实 `UiState` 实例：`editAllDay` 是布尔字段且默认 false、既有默认界面状态不回归、`editAllDay=true` 写入后复制到新实例仍为 true；再从 `Index.ets` 真实源码静态抽取 `stashUi`/`restoreUi` 的赋值对驱动真实 `UiState`（编辑已有全天事件 stash→restore 后仍为 true，修复前此条红）；核对 `openEditExisting` 取 `item.allDay`、`openEditNew` 复位 false、保存路径两处传 `this.editAllDay`、返回/保存后/删除后清 false。**ArkUI 页面不执行，接线是源码静态抽取**。 |
+| `harmony/entry/src/main/ets/model/UiState.ets` | 11 | 真实 `UiState` 实例：`editAllDay` 是布尔字段且默认 false、既有默认界面状态不回归、`editAllDay=true` 写入后复制到新实例仍为 true；`editOriginalDurationText` 默认空且写入后随重建保留；再从 `Index.ets` 真实源码静态抽取 `stashUi`/`restoreUi` 的赋值对驱动真实 `UiState`（编辑已有全天事件 stash→restore 后仍为 true、原始时长文本仍为 2880，修复前此条红）；核对 `openEditExisting` 取 `item.allDay`、`openEditNew` 复位 false、保存路径两处传 `this.editAllDay`、返回/保存后/删除后清 false。**ArkUI 页面不执行，接线是源码静态抽取**。 |
 | `harmony/entry/src/main/ets/data/PendingReplaceModel.ets` | 25 | 真实纯逻辑：`parsePendingRaw` 三态（`[]`/空串/缺省 → 成功空列表；合法数组保留原记录；坏 JSON、`{}`、`null`、数字等 → `ok=false` 不当空）、`pendingReconcileList`（读失败 → null 放弃本轮）、`filterPendingList`/`appendPendingList` 不改入参、`commitPendingRemoval`/`commitPendingAppend` 读失败**不调用 save**且返回 false、save 失败不吞。再从 `CalendarStore.ets` 真实源码静态断言接线：`loadPending` 改用三态、`reconcilePending` 守卫在删事件/写盘之前、`removePending`/`updateCalendarTodo` 走带守卫的写回且失败返回 `CAL_WRITE_UNVERIFIED`、3 个调用点都在、错误日志不含 title/note。**`CalendarStore` 依赖 `@kit.*` 不 import 执行，接线是静态断言**。 |
+| `harmony/entry/src/main/ets/model/TodoModel.ets` | 16 | 真实纯逻辑：`resolveEditDuration` 编辑已有且输入文本与原始时长文本一致（未改）→ 保留原时长（多日全天 2880/4320、普通定时 30/1440、原值低于 5 也保留）；明确改过或新建 → 仍夹在 5..1440、非数字回落 60；全天整天口径 `allDayWholeDays`/`allDayWholeDayMinutes`（2 天=2880、3 天=4320）。再从 `Index.ets` 真实源码静态断言接线：`openEditExisting` 记录 `item.durationMinutes` 文本、`openEditNew` 清空、`saveEditInner` 调用 `resolveEditDuration` 且不再硬夹、返回/保存后/删除后清空、`stashUi`/`restoreUi` 带上字段。**ArkUI 页面不执行，接线是源码静态抽取**。 |
 
-合计 **235 条**；各模块条数以命令实际输出为准，用例增删时同步更新本节。
+合计 **252 条**；各模块条数以命令实际输出为准，用例增删时同步更新本节。
 
 ## 怎么保证跑的是仓库真实 `.ets`
 
@@ -89,7 +90,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File harmony\scripts\run_ets_chec
 $LASTEXITCODE   # 预期 0
 ```
 
-预期红：`[QuickParse.ets] FAIL 28/29`、`FAIL [QuickParse.ets] 跨天区间 周四晚八点到周五早四点 | ... actual="去图书馆" expected="故意改坏"`、`合计 PASS 234/235`、退出码 1；然后正常命令退出码 0、`合计 PASS 235/235`。
+预期红：`[QuickParse.ets] FAIL 28/29`、`FAIL [QuickParse.ets] 跨天区间 周四晚八点到周五早四点 | ... actual="去图书馆" expected="故意改坏"`、`合计 PASS 251/252`、退出码 1；然后正常命令退出码 0、`合计 PASS 252/252`。
 
 ## 维护约定
 
