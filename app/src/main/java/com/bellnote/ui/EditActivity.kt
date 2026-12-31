@@ -104,6 +104,10 @@ class EditActivity : AppCompatActivity() {
         ).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
 
         eventId = intent.getLongExtra(EXTRA_EVENT_ID, -1L)
+        // 已有日程：先把它自己的日历 id 带上（保存时遇到回读未完成/失败，也绝不能回落到默认/目标日历去改别本日历）。
+        if (eventId > 0) {
+            eventCalendarId = intent.getLongExtra(EXTRA_CALENDAR_ID, -1L)
+        }
         startMillis = if (intent.hasExtra(EXTRA_TIME)) {
             intent.getLongExtra(EXTRA_TIME, defaultStart())
         } else {
@@ -620,9 +624,15 @@ class EditActivity : AppCompatActivity() {
             return
         }
 
-        val targetCalendar = when {
-            eventId > 0 && eventCalendarId > 0 -> eventCalendarId
-            else -> repository.defaultCalendarId()
+        val targetCalendar = if (eventId > 0) {
+            // 已有日程必须写回它自己所在的日历；还没读到/读不到时拒绝保存，绝不回落默认/目标日历换日历。
+            if (eventCalendarId <= 0) {
+                toast("这条日程还没读取完，稍等一下再保存")
+                return
+            }
+            eventCalendarId
+        } else {
+            repository.defaultCalendarId()
         }
         if (targetCalendar <= 0) {
             toast("没有可写入的日历，请先到设置里选一个")
@@ -772,6 +782,7 @@ class EditActivity : AppCompatActivity() {
         const val EXTRA_DURATION = "duration"
         const val EXTRA_NOTE = "note"
         const val EXTRA_REPEAT = "repeat"
+        const val EXTRA_CALENDAR_ID = "calendar_id"
 
         fun intentForItem(context: Context, item: TodoItem): Intent =
             Intent(context, EditActivity::class.java).apply {
@@ -781,6 +792,7 @@ class EditActivity : AppCompatActivity() {
                 putExtra(EXTRA_DURATION, item.durationMinutes)
                 putExtra(EXTRA_NOTE, item.note)
                 putExtra(EXTRA_REPEAT, item.repeat.name)
+                putExtra(EXTRA_CALENDAR_ID, item.calendarId)
             }
 
         fun intentForSpec(context: Context, spec: TodoSpec): Intent =

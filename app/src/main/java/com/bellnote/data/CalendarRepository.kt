@@ -204,12 +204,9 @@ class CalendarRepository(private val context: Context) {
                 val durationCol = cursor.getColumnIndex(Events.DURATION)
                 val rruleCol = cursor.getColumnIndex(Events.RRULE)
                 val descriptionCol = cursor.getColumnIndex(Events.DESCRIPTION)
-                val duration = when {
-                    rruleCol >= 0 && !cursor.isNull(rruleCol) -> durationMinutes(durationCol.let { if (it >= 0) cursor.getString(it) else null })
-                    end > start -> ((end - start) / 60_000L).toInt()
-                    else -> DEFAULT_DURATION_MINUTES
-                }
                 val rrule = if (rruleCol >= 0) cursor.getString(rruleCol) else null
+                val rawDur = if (durationCol >= 0 && !cursor.isNull(durationCol)) cursor.getString(durationCol) else null
+                val duration = EventDuration.fromFields(start, end, rrule, rawDur)
                 TodoItem(
                     id = eventId,
                     title = cursor.getString(cursor.getColumnIndex(Events.TITLE)).orEmpty(),
@@ -347,6 +344,7 @@ class CalendarRepository(private val context: Context) {
                 val titleIdx = cursor.getColumnIndex(Events.TITLE)
                 val startIdx = cursor.getColumnIndex(Events.DTSTART)
                 val endIdx = cursor.getColumnIndex(Events.DTEND)
+                val durationCol = cursor.getColumnIndex(Events.DURATION)
                 val descIdx = cursor.getColumnIndex(Events.DESCRIPTION)
                 val organizerIdx = cursor.getColumnIndex(Events.ORGANIZER)
                 val calIdx = cursor.getColumnIndex(Events.CALENDAR_ID)
@@ -358,6 +356,10 @@ class CalendarRepository(private val context: Context) {
                     val calendar = calendars[calendarId] ?: continue
                     val start = cursor.getLong(startIdx)
                     val end = if (endIdx >= 0 && !cursor.isNull(endIdx)) cursor.getLong(endIdx) else start
+                    val rruleRaw = if (rruleIdx >= 0) cursor.getString(rruleIdx) else null
+                    val rawDur = if (durationCol >= 0 && !cursor.isNull(durationCol)) cursor.getString(durationCol) else null
+                    // 重复事件的 DTEND 常为空、时长在 DURATION 里；纳入时不能把时长记成 1 分钟（3.22.4）
+                    val duration = EventDuration.fromFields(start, end, rruleRaw, rawDur)
                     val description = if (descIdx >= 0) cursor.getString(descIdx) else null
                     val organizer = if (organizerIdx >= 0) cursor.getString(organizerIdx) else null
                     items.add(
@@ -365,13 +367,13 @@ class CalendarRepository(private val context: Context) {
                             id = cursor.getLong(idIdx),
                             title = if (titleIdx >= 0) cursor.getString(titleIdx).orEmpty() else "",
                             startMillis = start,
-                            endMillis = if (end > start) end else start,
+                            endMillis = start + duration * 60_000L,
                             calendarId = calendarId,
                             calendarName = calendar.displayName,
                             isOwn = isOwnMarker(description, organizer),
                             allDay = allDayIdx >= 0 && cursor.getInt(allDayIdx) == 1,
                             note = stripDescription(description),
-                            repeat = RepeatRule.fromRaw(if (rruleIdx >= 0) cursor.getString(rruleIdx) else null)
+                            repeat = RepeatRule.fromRaw(rruleRaw)
                         )
                     )
                 }
@@ -729,11 +731,8 @@ class CalendarRepository(private val context: Context) {
             val start = cursor.getLong(startIdx)
             val end = if (endIdx >= 0 && !cursor.isNull(endIdx)) cursor.getLong(endIdx) else 0L
             val rrule = if (rruleIdx >= 0) cursor.getString(rruleIdx) else null
-            val duration = when {
-                !rrule.isNullOrBlank() -> durationMinutes(if (durationIdx >= 0) cursor.getString(durationIdx) else null)
-                end > start -> ((end - start) / 60_000L).toInt()
-                else -> DEFAULT_DURATION_MINUTES
-            }
+                val rawDur = if (durationIdx >= 0 && !cursor.isNull(durationIdx)) cursor.getString(durationIdx) else null
+                val duration = EventDuration.fromFields(start, end, rrule, rawDur)
             items.add(
                 TodoItem(
                     id = cursor.getLong(idIdx),

@@ -185,7 +185,7 @@ class AllEventsActivity : AppCompatActivity() {
             startMillis = startMillis,
             durationMinutes = minutes,
             note = note,
-            repeat = RepeatRule.NONE,
+            repeat = repeat,
             calendarId = calendarId
         )
     }

@@ -25,6 +25,14 @@ class AdoptSpecTest {
     }
 
     @Test
+    fun `重复事件经 EventDuration 算出的 endMillis 纳入后时长正确`() {
+        val duration = EventDuration.fromFields(start, start, "FREQ=WEEKLY", "PT30M")
+        val weekly = AdoptSpec.from("周会", start, start + duration * 60_000L, null, RepeatRule.WEEKLY)
+        assertEquals(30, weekly.durationMinutes)
+        assertEquals(RepeatRule.WEEKLY, weekly.repeat)
+    }
+
+    @Test
     fun `不重复的事件纳入后仍是不重复`() {
         val once = AdoptSpec.from("交作业", start, start + 15 * 60_000L, null, RepeatRule.NONE)
         assertEquals(RepeatRule.NONE, once.repeat)
