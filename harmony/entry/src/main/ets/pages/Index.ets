@@ -645,6 +645,7 @@ struct Index {
     uiState.editRepeatIndex = this.editRepeatIndex;
     uiState.editStartMillis = this.editStartMillis;
     uiState.editExistingId = this.editExistingId;
+    uiState.editAllDay = this.editAllDay;
     uiState.collapsedGroups = this.collapsedGroups.slice();
     uiState.expandedGroups = this.expandedGroups.slice();
     uiState.widthVp = this.widthVp;
@@ -664,6 +665,7 @@ struct Index {
     this.editRepeatIndex = uiState.editRepeatIndex;
     this.editStartMillis = uiState.editStartMillis;
     this.editExistingId = uiState.editExistingId;
+    this.editAllDay = uiState.editAllDay;
     this.collapsedGroups = uiState.collapsedGroups.slice();
     this.expandedGroups = uiState.expandedGroups.slice();
     this.widthVp = uiState.widthVp;

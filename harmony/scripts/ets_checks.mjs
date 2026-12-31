@@ -55,6 +55,7 @@ const SOURCE = {
   syncMath: 'harmony/entry/src/main/ets/sync/SyncMath.ets',
   spaceDoc: 'harmony/entry/src/main/ets/sync/SpaceDoc.ets',
   syncCodec: 'harmony/entry/src/main/ets/sync/SyncCodec.ets',
+  uiState: 'harmony/entry/src/main/ets/model/UiState.ets',
 };
 
 function sha256(text) {
@@ -752,6 +753,150 @@ function syncAllDayCases(load, ctx) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// 用例：界面状态 UiState.ets（真实 .ets 实例执行） + Index.ets 的 stashUi/restoreUi 接线
+// 旋转/重建时 aboutToAppear → restoreUi()：编辑已有全天事件，editExistingId 恢复了但
+// editAllDay 被漏掉就会回默认 false，保存后账本 allDay 写成 false。这里既跑真实
+// UiState.ets，也从 Index.ets 真实源码里抽出 stashUi/restoreUi 的赋值对来驱动它。
+// 注意：Index.ets 是 ArkUI 页面，不能 import 执行；接线部分是对真实源文件的静态抽取。
+// ---------------------------------------------------------------------------
+
+/** 从源码里按方法签名取出花括号内的完整方法体（花括号配对计数；仅用于本页无花括号字面量的方法）。 */
+function sourceMethodBody(source, marker) {
+  const at = source.indexOf(marker);
+  if (at < 0) {
+    throw new Error('源码里找不到方法：' + marker);
+  }
+  const open = source.indexOf('{', at);
+  if (open < 0) {
+    throw new Error('方法没有花括号：' + marker);
+  }
+  let depth = 0;
+  for (let i = open; i < source.length; i++) {
+    const ch = source[i];
+    if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return source.slice(open + 1, i);
+      }
+    }
+  }
+  throw new Error('方法花括号不配对：' + marker);
+}
+
+function uiStateCases(load, ctx) {
+  const US = load('UiState');
+  const indexSource = readFileSync(join(repo, 'harmony/entry/src/main/ets/pages/Index.ets'), 'utf8');
+  const stashBody = sourceMethodBody(indexSource, 'private stashUi(): void {');
+  const restoreBody = sourceMethodBody(indexSource, 'private restoreUi(): void {');
+  const stashPairs = [...stashBody.matchAll(/uiState\.(\w+)\s*=\s*this\.(\w+);/g)].map((m) => [m[1], m[2]]);
+  const restorePairs = [...restoreBody.matchAll(/this\.(\w+)\s*=\s*uiState\.(\w+);/g)].map((m) => [m[1], m[2]]);
+
+  ctx.caseCheck('真实 UiState：editAllDay 是布尔字段且默认 false', () => {
+    const s = new US.UiState();
+    assert.equal(typeof s.editAllDay, 'boolean');
+    assert.equal(s.editAllDay, false);
+  });
+
+  ctx.caseCheck('真实 UiState：既有默认界面状态不回归', () => {
+    const s = new US.UiState();
+    assert.equal(s.screen, 'home');
+    assert.equal(s.drawerOpen, false);
+    assert.equal(s.editTitle, '');
+    assert.equal(s.editExistingId, '');
+    assert.equal(s.editDurationText, '60');
+    assert.equal(s.configCodeMode, 'generate');
+  });
+
+  ctx.caseCheck('真实 UiState：editAllDay=true 写入后复制到新实例仍为 true', () => {
+    const stored = new US.UiState();
+    assert.ok(Object.prototype.hasOwnProperty.call(stored, 'editAllDay'), 'UiState 实例上没有 editAllDay 字段');
+    stored.editAllDay = true;
+    stored.editExistingId = 'ev-1';
+    stored.screen = 'edit';
+    const rebuilt = new US.UiState();
+    for (const k of Object.keys(stored)) {
+      rebuilt[k] = stored[k];
+    }
+    assert.equal(rebuilt.editAllDay, true);
+    assert.equal(rebuilt.editExistingId, 'ev-1');
+    assert.equal(rebuilt.screen, 'edit');
+  });
+
+  ctx.caseCheck('Index.ets stashUi 源码把 editAllDay 存进 UiState', () => {
+    assert.ok(stashBody.includes('uiState.editAllDay = this.editAllDay;'), 'stashUi 缺少 uiState.editAllDay 赋值');
+  });
+
+  ctx.caseCheck('Index.ets restoreUi 源码从 UiState 恢复 editAllDay', () => {
+    assert.ok(restoreBody.includes('this.editAllDay = uiState.editAllDay;'), 'restoreUi 缺少 editAllDay 恢复');
+  });
+
+  ctx.caseCheck('真源码驱动往返：编辑已有全天→旋转重建（stash→restore）后 editAllDay 仍为 true', () => {
+    assert.ok(stashPairs.some((p) => p[0] === 'editAllDay' && p[1] === 'editAllDay'),
+      'stashUi 提取到的赋值对里没有 editAllDay：' + JSON.stringify(stashPairs));
+    assert.ok(restorePairs.some((p) => p[0] === 'editAllDay' && p[1] === 'editAllDay'),
+      'restoreUi 提取到的赋值对里没有 editAllDay：' + JSON.stringify(restorePairs));
+    // 重建前页面字段（打开已有全天事件后）：editAllDay=true，editExistingId 有值
+    const page = {
+      screen: 'edit', drawerOpen: false, quickText: 'x', editTitle: '全天事件', editNote: '',
+      editDurationText: '1440', editRepeatIndex: 0, editStartMillis: 1800000000000,
+      editExistingId: 'ev-1', editAllDay: true, healthFromSettings: false,
+      reconcileFromSettings: false, configCodeMode: 'generate',
+    };
+    const stored = new US.UiState();
+    for (const [uiField, pageField] of stashPairs) {
+      stored[uiField] = page[pageField];
+    }
+    assert.equal(stored.editAllDay, true);
+    // 组件重建：新页面字段回到默认值，再执行 restoreUi 的赋值对
+    const rebuilt = {
+      screen: 'home', drawerOpen: false, quickText: '', editTitle: '', editNote: '',
+      editDurationText: '60', editRepeatIndex: 0, editStartMillis: 0,
+      editExistingId: '', editAllDay: false, healthFromSettings: false,
+      reconcileFromSettings: false, configCodeMode: 'generate',
+    };
+    for (const [pageField, uiField] of restorePairs) {
+      rebuilt[pageField] = stored[uiField];
+    }
+    assert.equal(rebuilt.editAllDay, true);
+    assert.equal(rebuilt.editExistingId, 'ev-1');
+    assert.equal(rebuilt.screen, 'edit');
+    assert.equal(rebuilt.editTitle, '全天事件');
+    // 新建事件（editAllDay=false）重建后仍 false，新建默认不回归
+    const fresh = new US.UiState();
+    assert.equal(fresh.editAllDay, false);
+  });
+
+  ctx.caseCheck('打开已有事件时 editAllDay 取自 item.allDay', () => {
+    const b = sourceMethodBody(indexSource, 'private openEditExisting(item: TodoItem): void {');
+    assert.ok(b.includes('this.editAllDay = item.allDay;'), 'openEditExisting 没有把 item.allDay 赋给 editAllDay');
+  });
+
+  ctx.caseCheck('打开新建事件时 editAllDay 复位为 false', () => {
+    const b = sourceMethodBody(indexSource, 'private openEditNew(');
+    assert.ok(b.includes('this.editAllDay = false;'), 'openEditNew 没有把 editAllDay 复位为 false');
+  });
+
+  ctx.caseCheck('保存路径：编辑已有与新建都传 this.editAllDay 给 TodoItem', () => {
+    const b = sourceMethodBody(indexSource, 'private async saveEditInner(): Promise<void> {');
+    const uses = [...b.matchAll(/new TodoItem\([^)]*this\.editAllDay\)/g)];
+    assert.equal(uses.length, 2, 'saveEditInner 里带 editAllDay 的 TodoItem 构造应为 2 处，实际 ' + uses.length);
+  });
+
+  ctx.caseCheck('返回/保存后/删除后都把 editAllDay 清回 false', () => {
+    for (const marker of [
+      'private backHome(): void {',
+      'private async saveEditInner(): Promise<void> {',
+      'private async deleteTodoInner(id: string): Promise<void> {',
+    ]) {
+      const b = sourceMethodBody(indexSource, marker);
+      assert.ok(b.includes('this.editAllDay = false;'), marker + ' 里没有把 editAllDay 清回 false');
+    }
+  });
+}
+
 const MODULES = [
   {
     key: 'QuickParse.ets',
@@ -846,6 +991,15 @@ const MODULES = [
     note: 'bellnote+allDay 快照 v2 往返、定点仍 v1、旧版不遇 bad-kind',
     suite: (load, ctx) => syncAllDayCases(load, ctx),
   },
+  {
+    key: 'UiState.ets',
+    deps: [],
+    sources: [
+      [SOURCE.uiState, 'UiState.ts', []],
+    ],
+    note: '真实 UiState 实例：editAllDay 默认 false/往返；追加以 Index.ets 真实源码驱动的 stash→restore 旋转往返与各重置点接线（静态抽取，不是 ArkUI 执行）',
+    suite: (load, ctx) => uiStateCases(load, ctx),
+  },
 ];
 
 let exitCode = 0;
@@ -876,6 +1030,7 @@ try {
     'SyncMath.ts': 'SyncMath',
     'SpaceDoc.ts': 'SpaceDoc',
     'SyncCodec.ts': 'SyncCodec',
+    'UiState.ts': 'UiState',
   };
   const loaded = {};
   const loadErrors = {};

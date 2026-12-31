@@ -13,6 +13,8 @@ export class UiState {
   editRepeatIndex: number = 0;
   editStartMillis: number = 0;
   editExistingId: string = '';
+  /** 编辑页正在编辑的日程是否全天：旋转/重建后要跟着 editExistingId 一起恢复，否则保存会把全天写丢。 */
+  editAllDay: boolean = false;
   collapsedGroups: string[] = [];
   expandedGroups: string[] = [];
   scrollOffset: number = 0;

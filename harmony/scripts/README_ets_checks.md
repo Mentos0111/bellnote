@@ -22,7 +22,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File harmony\scripts\run_ets_chec
 
 **退出码**：`0` = 全部模块都执行且全部 PASS；`1` = 有断言失败 / 模块跑不动 / 临时目录清理失败；`2` = 找不到 Node 24+ 或内部执行器缺失。
 
-## 覆盖哪些模块（2027-01-01 共 200 条）
+## 覆盖哪些模块（2027-01-01 共 210 条）
 
 | 模块（仓库真实源文件） | 条数 | 覆盖内容 |
 |---|---|---|
@@ -33,13 +33,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File harmony\scripts\run_ets_chec
 | `harmony/entry/src/main/ets/sync/SyncModels.ets` | 14 | 校验放开 `bellnote+allDay`（仍禁日历专属字段）、bellnote 全天墓碑保留 allDay、`forLedger` 带 allDay、全天日期口径；用空常量桩顶替 `@kit.*`，不跑加解密。 |
 | `harmony/entry/src/main/ets/sync/SpaceDoc.ets` | 14 | 能力位 `allDaySync` 编解码往返、旧文档缺第 7 列按旧版 false、旧版在场时暂缓发送 bellnote+allDay（定时版本照发）、旧版发布者自报缺列降级、`touchLocal` 自报；附鸿蒙主链路源码接线核对。 |
 | `harmony/entry/src/main/ets/sync/SyncCodec.ets` | 14 | bellnote+allDay 快照编 v2 并往返保留 allDay、定点 bellnote 仍编 v1、过滤后旧版解码不会遇 bad-kind；附 `SyncMath`/`SpaceDoc`/`SyncModels` 真实源文件。 |
+| `harmony/entry/src/main/ets/model/UiState.ets` | 10 | 真实 `UiState` 实例：`editAllDay` 是布尔字段且默认 false、既有默认界面状态不回归、`editAllDay=true` 写入后复制到新实例仍为 true；再从 `Index.ets` 真实源码静态抽取 `stashUi`/`restoreUi` 的赋值对驱动真实 `UiState`（编辑已有全天事件 stash→restore 后仍为 true，修复前此条红）；核对 `openEditExisting` 取 `item.allDay`、`openEditNew` 复位 false、保存路径两处传 `this.editAllDay`、返回/保存后/删除后清 false。**ArkUI 页面不执行，接线是源码静态抽取**。 |
 
-合计 **200 条**；各模块条数以命令实际输出为准，用例增删时同步更新本节。
+合计 **210 条**；各模块条数以命令实际输出为准，用例增删时同步更新本节。
 
 ## 怎么保证跑的是仓库真实 `.ets`
 
 - 每次运行都打印读到的源文件相对路径、`sha256` 前 16 位、行数、导入改写处数；源文件不存在直接失败。
-- 临时副本只改 import 路径（去掉 `.ets` 扩展名并指向临时目录里的 `.ts`）：`QuickParse.ets`、`HomeEvents.ets`、`ReconcileNotifyModel.ets` 各 1 处；`TodoModel.ets` 原样复制 0 处；`ReconcileModel.ets` 2 处（`Theme` 换成空常量桩、`TodoModel` 指向临时副本）。改写次数不符合预期（比如源码头变了）会直接报「import 改写失败」，不会静默跑旧路径。
+- 临时副本只改 import 路径（去掉 `.ets` 扩展名并指向临时目录里的 `.ts`）：`QuickParse.ets`、`HomeEvents.ets`、`ReconcileNotifyModel.ets` 各 1 处；`TodoModel.ets` 原样复制 0 处；`ReconcileModel.ets` 2 处（`Theme` 换成空常量桩、`TodoModel` 指向临时副本）；`UiState.ets` 无 import、原样复制 0 处。改写次数不符合预期（比如源码头变了）会直接报「import 改写失败」，不会静默跑旧路径。
 - `ReconcileModel.ets` 只在 `diffInk` / `diffColor` 里用 `T`，本命令不调用那两个函数，所以 `Theme` 用空对象常量桩；通知正文用到的 `diffBadge` 是真实 `ReconcileModel.ets` 里的函数。
 - 断言全部在 `ets_checks.mjs` 里；临时副本里没有任何用例。
 
@@ -47,6 +48,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File harmony\scripts\run_ets_chec
 
 - **不是 ArkTS 单测**：不经过 ArkTS 编译器、不验类型、不验 ArkUI / 资源 / 系统 API。
 - 不覆盖任何页面 / 服务 / 存储 / 权限 / 通知发送 / WorkScheduler 调度 / 跨进程锁逻辑。
+- `UiState.ets` 模块只真实执行纯类 `UiState`；`Index.ets` 的 `stashUi`/`restoreUi` 接线是对真实源码的字符串/正则抽取，不执行 ArkUI 页面，**不等于真机旋转已验证**。
 - 不覆盖 `ReconcileModel.compare` 及其他非目标函数；不覆盖 `HomeEvents` 之外的 `TodoModel` 分组 / 格式化；不覆盖 Python 镜像里 B1 / B2 的调度与锁用例（它们镜像的不是这四个文件里的函数）；不覆盖 `TodoAiExtractor` 提示词。
 - 不覆盖真机（本次无设备，`hdc` 为空）。
 - 日期期望按执行机器的本地时间构造，与镜像一致（目标环境为中国时区、无夏令时）。
@@ -86,7 +88,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File harmony\scripts\run_ets_chec
 $LASTEXITCODE   # 预期 0
 ```
 
-预期红：`[QuickParse.ets] FAIL 28/29`、`FAIL [QuickParse.ets] 跨天区间 周四晚八点到周五早四点 | ... actual="去图书馆" expected="故意改坏"`、`合计 PASS 199/200`、退出码 1；然后正常命令退出码 0、`合计 PASS 200/200`。
+预期红：`[QuickParse.ets] FAIL 28/29`、`FAIL [QuickParse.ets] 跨天区间 周四晚八点到周五早四点 | ... actual="去图书馆" expected="故意改坏"`、`合计 PASS 209/210`、退出码 1；然后正常命令退出码 0、`合计 PASS 210/210`。
 
 ## 维护约定
 
