@@ -31,6 +31,7 @@ import {
 } from '../sync/SyncGuard';
 import { acquireAppWrite } from '../sync/AppWriteLock';
 import { requestAutoSync } from '../sync/SyncAuto';
+import { isTodoItemLike } from './TodoPendingModel';
 
 const LOG_DOMAIN = 0x0001;
 const LOG_TAG = 'BellnoteTodoOp';
@@ -91,15 +92,6 @@ function newIdentifier(prefix: string): string {
 
 async function getPrefs(ctx: common.UIAbilityContext): Promise<preferences.Preferences> {
   return await preferences.getPreferences(ctx, { name: PREFS_NAME });
-}
-
-function isTodoItemLike(v: TodoItem | null): boolean {
-  if (v === null || v === undefined || typeof v !== 'object') {
-    return false;
-  }
-  return typeof v.title === 'string' && typeof v.startMillis === 'number' &&
-    typeof v.durationMinutes === 'number' && typeof v.note === 'string' && typeof v.repeat === 'string' &&
-    typeof v.id === 'string';
 }
 
 /** 读 pending。null = 读/解析失败（不是空）；坏一份就整份不用。 */

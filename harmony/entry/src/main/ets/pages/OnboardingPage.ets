@@ -2,9 +2,10 @@ import { T } from '../theme/Theme';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { notificationManager } from '@kit.NotificationKit';
-import { calendarManager } from '@kit.CalendarKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { ensureCalendarAccess, hasCalendarAccess } from '../data/CalendarStore';
+import {
+  ensureCalendarAccess, getTargetCalendarId, hasCalendarAccess, listAccessibleCalendars
+} from '../data/CalendarStore';
 
 const LOG_DOMAIN = 0x0001;
 const LOG_TAG = 'BellnoteOnboarding';
@@ -121,14 +122,50 @@ export struct OnboardingPage {
     }
     try {
       const ctx = getContext(this) as common.UIAbilityContext;
-      const mgr = calendarManager.getCalendarManager(ctx);
-      const cal = await mgr.getCalendar();
-      // 鸿蒙 CalendarKit 只给本应用默认/自建日历，不暴露 displayName；Bellnote 自建日历的显示名固定是「待办」。
-      this.calText = cal.id > 0 ? '待办' : '（没有可写日历）';
-      this.calHintVisible = false;
+      const prefId = await getTargetCalendarId(ctx);
+      if (prefId < 0) {
+        this.calText = '（读取目标日历设置失败，暂时显示不了）';
+        this.calHintVisible = true;
+        this.calHintText = '读取失败不代表没有日历，请到设置里重新选择目标日历';
+        return;
+      }
+      const res = await listAccessibleCalendars(ctx);
+      if (!res.ok) {
+        this.calText = '（读取日历列表失败，暂时显示不了）';
+        this.calHintVisible = true;
+        this.calHintText = '请稍后重试，或到设置里重新选择目标日历';
+        return;
+      }
+      if (prefId > 0 && res.ids.indexOf(prefId) < 0) {
+        this.calText = '（设置里的目标日历已不存在，请到设置里重新选择）';
+        this.calHintVisible = true;
+        this.calHintText = '目标日历可能被删了，请到设置里重选目标日历';
+        return;
+      }
+      if (!res.targetOk || res.selectedId <= 0) {
+        if (res.ids.length === 0) {
+          this.calText = '（没有可写日历）';
+          this.calHintVisible = false;
+          return;
+        }
+        this.calText = '（目标日历状态读不出来，请到设置里重新选择）';
+        this.calHintVisible = true;
+        this.calHintText = '稍后再试，或到设置里重新选择目标日历';
+        return;
+      }
+      const idx = res.ids.indexOf(res.selectedId);
+      const label = idx >= 0 && idx < res.labels.length ? res.labels[idx] : '';
+      if (label.length > 0 && label !== '（未知日历）') {
+        this.calText = label;
+        this.calHintVisible = false;
+      } else {
+        this.calText = '（日历名读不出来，id=' + res.selectedId.toString() + '）';
+        this.calHintVisible = false;
+      }
     } catch (e) {
-      this.calText = '（没有可写日历）';
-      this.calHintVisible = false;
+      this.calText = '（读取目标日历失败，请稍后重试）';
+      this.calHintVisible = true;
+      this.calHintText = '读取失败不代表没有日历，请到设置里重新选择目标日历';
     }
   }
 

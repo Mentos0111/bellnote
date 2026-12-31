@@ -8,6 +8,7 @@ import {
   inspectCloudModel, isLocalModelReady, localModelById, readApiKey, readCloudModel,
   readCloudModelEnabled, readLocalModelEnabled, readLocalModelId
 } from '../model/AiSettings';
+import { CalendarListResult, getTargetCalendarId, listAccessibleCalendars } from './CalendarStore';
 
 /**
  * 运行体检 + 首页两颗状态灯的数据层（只读状态；唯一写入 = health_cache / health_cached_at 两个缓存键）。
@@ -422,28 +423,53 @@ async function checkCalendarPermission(): Promise<HealthItem> {
   }
 }
 
-/** 2) 目标日历：有读写权限时才查；读不到 ≠ 没有，读失败如实显示「无法判定」。 */
+/**
+ * 2) 目标日历：按设置里真实的 calendar_id / 可访问日历列表选中项核对；
+ * 读失败/无法判定如实 UNKNOWN/WARN，不拿默认日历冒充目标；只有真实目标确认在可访问列表里才 OK。
+ */
 async function checkTargetCalendar(ctx: common.UIAbilityContext): Promise<HealthItem> {
   try {
-    const mgr = calendarManager.getCalendarManager(ctx);
-    let calId = 0;
-    try {
-      const cal = await mgr.getCalendar();
-      calId = cal.id;
-    } catch (eDefault) {
-      try {
-        const all = await mgr.getAllCalendars();
-        if (all.length > 0) {
-          calId = all[0].id;
-        }
-      } catch (eAll) {
-        hilog.error(LOG_DOMAIN, LOG_TAG, 'checkTargetCalendar error=%{public}s', JSON.stringify(eAll));
-        return new HealthItem('calendar_target', '目标日历', STATUS_UNKNOWN, '读取目标日历失败，请稍后重新检测',
-          ACTION_NONE);
-      }
+    const targetId = await getTargetCalendarId(ctx);
+    if (targetId < 0) {
+      return new HealthItem('calendar_target', '目标日历', STATUS_UNKNOWN,
+        '读取目标日历设置失败，无法判定；请稍后重新检测，或到设置里重新选择目标日历', ACTION_NONE);
     }
-    if (calId > 0) {
-      return new HealthItem('calendar_target', '目标日历', STATUS_OK, '能写入日历（id=' + calId.toString() + '）',
+    let res: CalendarListResult;
+    try {
+      res = await listAccessibleCalendars(ctx);
+    } catch (eList) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'checkTargetCalendar list error=%{public}s', JSON.stringify(eList));
+      return new HealthItem('calendar_target', '目标日历', STATUS_UNKNOWN, '读取可访问日历失败，无法判定目标日历',
+        ACTION_NONE);
+    }
+    if (!res.ok) {
+      return new HealthItem('calendar_target', '目标日历', STATUS_UNKNOWN, '读取可访问日历失败，无法判定目标日历',
+        ACTION_NONE);
+    }
+    if (targetId > 0) {
+      const idx = res.ids.indexOf(targetId);
+      if (idx < 0) {
+        return new HealthItem('calendar_target', '目标日历', STATUS_WARN,
+          '设置里选的目标日历已不存在，请在设置里重新选择目标日历', ACTION_CALENDAR);
+      }
+      if (res.selectedId !== targetId) {
+        return new HealthItem('calendar_target', '目标日历', STATUS_UNKNOWN,
+          '目标日历设置刚刚变化或读不出来，请稍后重新检测', ACTION_NONE);
+      }
+      const name = idx < res.labels.length && res.labels[idx].length > 0
+        ? res.labels[idx] : ('id=' + targetId.toString());
+      return new HealthItem('calendar_target', '目标日历', STATUS_OK, '目标日历可写：' + name, ACTION_CALENDAR);
+    }
+    // targetId === 0：从未单独设置过 → 新待办按原逻辑用默认日历（列表里选中的默认项）。
+    if (!res.targetOk) {
+      return new HealthItem('calendar_target', '目标日历', STATUS_UNKNOWN,
+        '读取目标日历设置失败，无法判定；请到设置里重新选择目标日历', ACTION_NONE);
+    }
+    if (res.selectedId > 0) {
+      const idx = res.ids.indexOf(res.selectedId);
+      const name = idx >= 0 && idx < res.labels.length && res.labels[idx].length > 0
+        ? res.labels[idx] : ('id=' + res.selectedId.toString());
+      return new HealthItem('calendar_target', '目标日历', STATUS_OK, '未单独选择目标日历，将用默认日历：' + name,
         ACTION_CALENDAR);
     }
     return new HealthItem('calendar_target', '目标日历', STATUS_WARN,

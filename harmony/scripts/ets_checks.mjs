@@ -65,6 +65,9 @@ const SOURCE = {
   uiState: 'harmony/entry/src/main/ets/model/UiState.ets',
   pendingReplaceModel: 'harmony/entry/src/main/ets/data/PendingReplaceModel.ets',
   ntfyMergeModel: 'harmony/entry/src/main/ets/model/NtfyMergeModel.ets',
+  todoPendingModel: 'harmony/entry/src/main/ets/data/TodoPendingModel.ets',
+  targetCalendarModel: 'harmony/entry/src/main/ets/data/TargetCalendarModel.ets',
+  guardModel: 'harmony/entry/src/main/ets/sync/GuardModel.ets',
 };
 
 function sha256(text) {
@@ -1651,6 +1654,226 @@ async function ledgerAllDayCases(load, ctx) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// 4b pending item allDay 类型校验：真实 TodoPendingModel.ets 执行 + TodoOps 接线静态断言。
+// 缺省兼容旧记录；存在但非 boolean 整份 pending 判失败（fail-closed）；三态读取不变。
+// ---------------------------------------------------------------------------
+
+function todoPendingCases(load, ctx) {
+  const TP = load('TodoPendingModel');
+  const opsSource = readFileSync(join(repo, 'harmony/entry/src/main/ets/data/TodoOps.ets'), 'utf8');
+  const base = () => ({
+    title: 't', startMillis: 1000, durationMinutes: 30, note: '', repeat: '不重复', id: 'id-1',
+  });
+
+  ctx.caseCheck('4b 真实校验：allDay 缺省（旧记录）兼容通过', () => {
+    assert.equal(TP.isTodoItemLike(base()), true);
+  });
+  ctx.caseCheck('4b 真实校验：allDay=true / false 均通过', () => {
+    assert.equal(TP.isTodoItemLike({ ...base(), allDay: true }), true);
+    assert.equal(TP.isTodoItemLike({ ...base(), allDay: false }), true);
+  });
+  ctx.caseCheck('4b 真实校验：allDay 是字符串 → 拒绝', () => {
+    for (const bad of ['true', 'false', '']) {
+      assert.equal(TP.isTodoItemLike({ ...base(), allDay: bad }), false, 'allDay=' + JSON.stringify(bad));
+    }
+  });
+  ctx.caseCheck('4b 真实校验：allDay 是数字/null/对象/数组 → 拒绝', () => {
+    for (const bad of [1, 0, -1, null, {}, []]) {
+      assert.equal(TP.isTodoItemLike({ ...base(), allDay: bad }), false, 'allDay=' + JSON.stringify(bad));
+    }
+  });
+  ctx.caseCheck('4b 真实校验：其它必填字段坏类型仍拒绝（不因 allDay 缺省放行）', () => {
+    assert.equal(TP.isTodoItemLike({ ...base(), title: 1 }), false);
+    assert.equal(TP.isTodoItemLike({ ...base(), durationMinutes: '30' }), false);
+    assert.equal(TP.isTodoItemLike(null), false);
+  });
+  ctx.caseCheck('4b 接线：TodoOps 从纯模型 import isTodoItemLike，本地旧实现已删除', () => {
+    assert.ok(opsSource.includes("import { isTodoItemLike } from './TodoPendingModel';"), 'TodoOps 没有从纯模型 import');
+    assert.ok(!/function\s+isTodoItemLike\s*\(/.test(opsSource), 'TodoOps 仍保留本地 isTodoItemLike');
+  });
+  const loadBody = sourceMethodBody(opsSource, 'async function loadPendingOps(');
+  ctx.caseCheck('4b 接线：loadPendingOps 任一条 item 校验失败即整份 return null（三态不变）', () => {
+    assert.ok(loadBody.includes('if (!isTodoItemLike(s.item))'), 'item 校验调用被改动');
+    const at = loadBody.indexOf('if (!isTodoItemLike(s.item))');
+    assert.ok(loadBody.slice(at, at + 80).includes('return null;'), '坏 item 没有让整份 pending 失败');
+    assert.ok(loadBody.includes('return [];'), '空串/从未写入仍应成功返回空列表');
+    assert.ok(loadBody.includes('return null;'), '读/解析失败仍返回 null');
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 4e 目标日历偏好 -1 判非法：真实 TargetCalendarModel.ets 执行 + CalendarStore 接线静态断言。
+// 4d 体检/引导读真实目标日历：页面/服务依赖系统 API，只做源码静态断言（不是 ArkUI 执行）。
+// ---------------------------------------------------------------------------
+
+function targetCalendarCases(load, ctx) {
+  const TC = load('TargetCalendarModel');
+  const storeSource = readFileSync(join(repo, 'harmony/entry/src/main/ets/data/CalendarStore.ets'), 'utf8');
+  const healthSource = readFileSync(join(repo, 'harmony/entry/src/main/ets/data/HealthInspector.ets'), 'utf8');
+  const onboardingSource = readFileSync(join(repo, 'harmony/entry/src/main/ets/pages/OnboardingPage.ets'), 'utf8');
+
+  ctx.caseCheck('4e 真实解析：旧值 -1 → ok=false（不再当未设置）', () => {
+    const r = TC.parseTargetCalendarPref(-1);
+    assert.equal(r.ok, false);
+    assert.equal(r.id, 0);
+  });
+  ctx.caseCheck('4e 真实解析：0 → ok=true/id=0（从未设置，可按原逻辑用默认日历）', () => {
+    const r = TC.parseTargetCalendarPref(0);
+    assert.equal(r.ok, true);
+    assert.equal(r.id, 0);
+  });
+  ctx.caseCheck('4e 真实解析：正数 id → ok=true 且 id 保留', () => {
+    const r = TC.parseTargetCalendarPref(42);
+    assert.equal(r.ok, true);
+    assert.equal(r.id, 42);
+  });
+  ctx.caseCheck('4e 真实解析：字符串 "42" 仍接受、"0" 视为未设置、"-1" 拒绝', () => {
+    const s42 = TC.parseTargetCalendarPref('42');
+    const s0 = TC.parseTargetCalendarPref('0');
+    const sNeg = TC.parseTargetCalendarPref('-1');
+    assert.deepEqual({ ok: s42.ok, id: s42.id }, { ok: true, id: 42 });
+    assert.deepEqual({ ok: s0.ok, id: s0.id }, { ok: true, id: 0 });
+    assert.equal(sNeg.ok, false);
+  });
+  ctx.caseCheck('4e 真实解析：其它负数/小数/NaN/布尔/null/undefined/空串 → 拒绝', () => {
+    for (const bad of [-2, -100, 1.5, NaN, Infinity, true, false, null, undefined, '', 'abc']) {
+      const r = TC.parseTargetCalendarPref(bad);
+      assert.equal(r.ok, false, 'value=' + String(bad));
+      assert.equal(r.id, 0, 'value=' + String(bad));
+    }
+  });
+  const readBody = sourceMethodBody(storeSource, 'async function readTargetCalendarState(');
+  ctx.caseCheck('4e 接线：CalendarStore 偏好解析走纯模型，读失败仍 fail-closed，缺省值仍 0', () => {
+    assert.ok(storeSource.includes("from './TargetCalendarModel'"), 'CalendarStore 没有 import 纯模型');
+    assert.ok(readBody.includes('parseTargetCalendarPref(v)'), 'readTargetCalendarState 没有调用纯解析');
+    assert.ok(readBody.includes('p.get(TARGET_CALENDAR_KEY, 0)'), '缺省值 0 被改动（缺省仍应按未设置）');
+    assert.ok(readBody.includes('out.ok = false;'), '读盘异常没有 fail-closed');
+    assert.ok(!storeSource.includes('v !== -1'), 'CalendarStore 仍把 -1 当未设置放行');
+  });
+  ctx.caseCheck('4e 接线：设置页写正数 id 的路径未改（setTargetCalendar 仍只接受 >0）', () => {
+    const setBody = sourceMethodBody(storeSource, 'export async function setTargetCalendar(');
+    assert.ok(setBody.includes('id <= 0'), 'setTargetCalendar 不再拒绝非正数');
+    assert.ok(setBody.includes('await p.put(TARGET_CALENDAR_KEY, id)'), 'setTargetCalendar 写盘路径被改');
+  });
+
+  const healthBody = sourceMethodBody(healthSource, 'async function checkTargetCalendar(');
+  ctx.caseCheck('4d 体检：读真实目标偏好与可访问日历列表，不用默认日历冒充', () => {
+    assert.ok(healthSource.includes('getTargetCalendarId'), 'HealthInspector 没有 import getTargetCalendarId');
+    assert.ok(healthSource.includes('listAccessibleCalendars'), 'HealthInspector 没有 import listAccessibleCalendars');
+    assert.ok(healthBody.includes('const targetId = await getTargetCalendarId(ctx);'), '未读真实目标偏好');
+    assert.ok(healthBody.includes('await listAccessibleCalendars(ctx)'), '未读可访问日历/选中项');
+    assert.ok(!healthBody.includes('getCalendar()'), '仍用默认日历 getCalendar()');
+    assert.ok(!healthBody.includes('getAllCalendars()'), '仍绕过设置读全部日历取第一本');
+    assert.ok(!healthBody.includes('all[0].id'), '仍保留回落第一本的旧逻辑');
+  });
+  ctx.caseCheck('4d 体检：偏好读失败/值非法 → UNKNOWN，不报默认日历 OK', () => {
+    const prefFailAt = healthBody.indexOf('if (targetId < 0)');
+    assert.ok(prefFailAt >= 0, '缺少 targetId<0 的失败分支');
+    const block = healthBody.slice(prefFailAt, prefFailAt + 400);
+    assert.ok(block.includes('STATUS_UNKNOWN'), '偏好读失败没有 UNKNOWN');
+    assert.ok(!block.includes('STATUS_OK'), '偏好读失败仍报 OK');
+    assert.ok(prefFailAt < healthBody.indexOf('STATUS_OK'), '偏好失败分支不在 OK 之前');
+  });
+  ctx.caseCheck('4d 体检：可访问日历读失败 → UNKNOWN，不回落默认', () => {
+    assert.ok(healthBody.includes('if (!res.ok)'), '缺少列表读失败分支');
+    const listFailAt = healthBody.indexOf('if (!res.ok)');
+    const block = healthBody.slice(listFailAt, listFailAt + 300);
+    assert.ok(block.includes('STATUS_UNKNOWN'), '列表读失败没有 UNKNOWN');
+  });
+  ctx.caseCheck('4d 体检：选中的目标日历已不存在 → WARN 明确提示重选', () => {
+    const missingAt = healthBody.indexOf('res.ids.indexOf(targetId)');
+    assert.ok(missingAt >= 0, '缺少目标日历不在列表里的判断');
+    const block = healthBody.slice(missingAt, missingAt + 450);
+    assert.ok(block.includes('idx < 0'), '缺少目标不在列表的分支');
+    assert.ok(block.includes('STATUS_WARN'), '目标日历丢失没有 WARN');
+    assert.ok(block.includes('重新选择'), '目标日历丢失没有提示重选');
+  });
+  ctx.caseCheck('4d 体检：只有真实目标在可访问列表且设置仍指向它时才 OK，名称取真实列表标签', () => {
+    const missingAt = healthBody.indexOf('res.ids.indexOf(targetId)');
+    const okAt = healthBody.indexOf('STATUS_OK');
+    assert.ok(okAt > missingAt, 'OK 分支不在目标存在校验之后');
+    assert.ok(healthBody.includes('res.labels[idx]'), 'OK 文案没有用真实日历名');
+    assert.ok(healthBody.includes('res.selectedId !== targetId'), '缺少二次读取一致性保护');
+  });
+
+  const loadCalBody = sourceMethodBody(onboardingSource, 'private async loadCalendarInfo(');
+  ctx.caseCheck('4d 引导：读真实目标与可访问日历，不再用 getCalendar()/固定「待办」', () => {
+    assert.ok(loadCalBody.includes('const prefId = await getTargetCalendarId(ctx);'), '引导没有读目标偏好');
+    assert.ok(loadCalBody.includes('await listAccessibleCalendars(ctx)'), '引导没有读可访问日历列表');
+    assert.ok(loadCalBody.includes('res.labels[idx]'), '引导没有用真实选中日历名');
+    assert.ok(!loadCalBody.includes('getCalendar()'), '引导仍用默认日历');
+    assert.ok(!loadCalBody.includes("'待办'"), '引导仍固定写「待办」');
+    assert.ok(!loadCalBody.includes('cal.id > 0'), '引导仍有旧的 cal.id 判定');
+  });
+  ctx.caseCheck('4d 引导：读失败/目标丢失如实显示（不写成可写/待办）', () => {
+    assert.ok(loadCalBody.includes('if (prefId < 0)'), '缺少偏好读失败分支');
+    assert.ok(loadCalBody.includes('if (!res.ok)'), '缺少列表读失败分支');
+    assert.ok(loadCalBody.includes('读取目标日历设置失败'), '没有如实提示读失败');
+    assert.ok(loadCalBody.includes('已不存在'), '没有提示目标已不存在');
+    assert.ok(loadCalBody.includes('重新选择'), '没有提示重选');
+  });
+  ctx.caseCheck('4d 引导：import 已切换到真实目标日历接口（不再依赖 calendarManager）', () => {
+    assert.ok(onboardingSource.includes('listAccessibleCalendars') && onboardingSource.includes('getTargetCalendarId'));
+    assert.ok(!onboardingSource.includes("import { calendarManager } from '@kit.CalendarKit';"),
+      '仍保留无用的 calendarManager import');
+  });
+}
+
+// ---------------------------------------------------------------------------
+// SyncGuard 收尾：真实 GuardModel.ets 重建 TodoContent 带 allDay；SyncGuard 接线静态断言。
+// 该内容只用于向量冲突判断，不参与落账/发布。
+// ---------------------------------------------------------------------------
+
+function guardModelCases(load, ctx) {
+  const GM = load('GuardModel');
+  const guardSource = readFileSync(join(repo, 'harmony/entry/src/main/ets/sync/SyncGuard.ets'), 'utf8');
+  const base = () => ({
+    title: 't', startMillis: 1000, durationMinutes: 30, note: 'n', repeat: 'NONE', present: true,
+  });
+
+  ctx.caseCheck('SyncGuard 真实重建：allDay=true 复制到 TodoContent', () => {
+    const c = GM.guardTodoContent({ ...base(), allDay: true });
+    assert.equal(c.allDay, true);
+  });
+  ctx.caseCheck('SyncGuard 真实重建：allDay=false 保持 false', () => {
+    assert.equal(GM.guardTodoContent({ ...base(), allDay: false }).allDay, false);
+  });
+  ctx.caseCheck('SyncGuard 真实重建：旧记录缺 allDay → false，不抛', () => {
+    assert.equal(GM.guardTodoContent(base()).allDay, false);
+  });
+  ctx.caseCheck('SyncGuard 真实重建：allDay 坏值（字符串/数字/null）→ false，不抛', () => {
+    for (const bad of ['true', 'yes', 1, 0, null, {}]) {
+      assert.equal(GM.guardTodoContent({ ...base(), allDay: bad }).allDay, false, 'allDay=' + JSON.stringify(bad));
+    }
+  });
+  ctx.caseCheck('SyncGuard 真实重建：其它字段照旧复制、kind 仍 bellnote、未新增落账字段', () => {
+    const c = GM.guardTodoContent({ ...base(), allDay: true });
+    assert.equal(c.title, 't');
+    assert.equal(c.startMillis, 1000);
+    assert.equal(c.durationMinutes, 30);
+    assert.equal(c.note, 'n');
+    assert.equal(c.repeat, 'NONE');
+    assert.equal(c.present, true);
+    assert.equal(c.kind, 'bellnote');
+    assert.equal(c.location, null);
+    assert.equal(c.rrule, null);
+    assert.equal(c.durationRaw, null);
+    assert.equal(c.readOnly, false);
+    assert.equal(c.ownerDevice, '');
+  });
+  ctx.caseCheck('SyncGuard 接线：loadGuardState 用 GuardModel 重建内容，本地旧 GuardContent 已删除', () => {
+    assert.ok(guardSource.includes("from './GuardModel'"), 'SyncGuard 没有 import GuardModel');
+    assert.ok(guardSource.includes('v.content = guardTodoContent(s.content);'), 'loadGuardState 没有用纯重建函数');
+    assert.ok(!/\bclass\s+GuardContent\b/.test(guardSource), 'SyncGuard 仍保留本地 GuardContent');
+  });
+  ctx.caseCheck('SyncGuard 接线：仍只用 ledger.conflicts() 得出拦截 id，未新增落账/发布路径', () => {
+    assert.ok(guardSource.includes('const conflicts = ledger.conflicts();'), '冲突来源被改动');
+    assert.ok(guardSource.includes('st.ids = ids;'), '拦截 id 赋值被改动');
+    assert.ok(!guardSource.includes('recordLedger'), 'SyncGuard 不应落账');
+  });
+}
+
 const MODULES = [
   {
     key: 'QuickParse.ets',
@@ -1803,6 +2026,38 @@ const MODULES = [
     note: '真实 TodoLedger.loadLedger/saveLedger/recordLedgerNew 用假偏好执行（旧格式缺 allDay→未知、坏类型整份失败、读失败 null、未知不落盘 allDay）+ ReconcileModel 的 allDay 回填/差异/修复决策；ReconcileEngine/CalendarStore 接线为源码静态断言',
     suite: (load, ctx) => ledgerAllDayCases(load, ctx),
   },
+  {
+    key: 'TodoPendingModel.ets',
+    deps: ['TodoModel'],
+    sources: [
+      [SOURCE.todoPendingModel, 'TodoPendingModel.ts', [["from '../model/TodoModel'", "from './TodoModel.ts'"]]],
+      [SOURCE.todoModel, 'TodoModel.ts', []],
+    ],
+    note: '4b pending item allDay：缺省兼容/true/false 通过，字符串/数字/null 拒绝、坏字段仍拒绝；TodoOps 整份 null 接线为静态断言',
+    suite: (load, ctx) => todoPendingCases(load, ctx),
+  },
+  {
+    key: 'TargetCalendarModel.ets',
+    deps: [],
+    sources: [
+      [SOURCE.targetCalendarModel, 'TargetCalendarModel.ts', []],
+    ],
+    note: '4e 目标偏好解析：-1 非法、0/缺省未设置、正数正常；4d 体检按真实目标判定/读失败不回落/丢失提示重选、引导读真实日历名为源码静态断言',
+    suite: (load, ctx) => targetCalendarCases(load, ctx),
+  },
+  {
+    key: 'GuardModel.ets',
+    deps: ['SyncModels'],
+    sources: [
+      [SOURCE.guardModel, 'GuardModel.ts', [["from './SyncModels'", "from './SyncModels.ts'"]]],
+      [SOURCE.syncModels, 'SyncModels.ts', [
+        ["import { cryptoFramework } from '@kit.CryptoArchitectureKit';", "const cryptoFramework: any = {};"],
+        ["import { util } from '@kit.ArkTS';", "const util: any = { TextEncoder: class { encodeInto(s: string): Uint8Array { return new globalThis.TextEncoder().encode(s); } }, TextDecoder: { create: (): any => ({ decodeToString: (b: Uint8Array): string => new globalThis.TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(b) }) }, Type: { BASIC_URL_SAFE: 1 }, Base64Helper: class { encodeToStringSync(): string { return ''; } decodeSync(): Uint8Array { return new Uint8Array(0); } } };"],
+      ]],
+    ],
+    note: 'SyncGuard 重建 TodoContent：allDay=true/false 复制、缺省/坏值按 false 不抛、其它字段不变；接线为源码静态断言',
+    suite: (load, ctx) => guardModelCases(load, ctx),
+  },
 ];
 
 let exitCode = 0;
@@ -1837,6 +2092,9 @@ try {
     'PendingReplaceModel.ts': 'PendingReplaceModel',
     'NtfyMergeModel.ts': 'NtfyMergeModel',
     'TodoLedger.ts': 'TodoLedger',
+    'TodoPendingModel.ts': 'TodoPendingModel',
+    'TargetCalendarModel.ts': 'TargetCalendarModel',
+    'GuardModel.ts': 'GuardModel',
   };
   const loaded = {};
   const loadErrors = {};

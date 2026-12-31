@@ -22,7 +22,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File harmony\scripts\run_ets_chec
 
 **退出码**：`0` = 全部模块都执行且全部 PASS；`1` = 有断言失败 / 模块跑不动 / 临时目录清理失败；`2` = 找不到 Node 24+ 或内部执行器缺失。
 
-## 覆盖哪些模块（2027-01-01 共 301 条）
+## 覆盖哪些模块（2027-01-01 共 330 条）
 
 | 模块（仓库真实源文件） | 条数 | 覆盖内容 |
 |---|---|---|
@@ -38,20 +38,23 @@ powershell -NoProfile -ExecutionPolicy Bypass -File harmony\scripts\run_ets_chec
 | `harmony/entry/src/main/ets/model/TodoModel.ets` | 16 | 真实纯逻辑：`resolveEditDuration` 编辑已有且输入文本与原始时长文本一致（未改）→ 保留原时长（多日全天 2880/4320、普通定时 30/1440、原值低于 5 也保留）；明确改过或新建 → 仍夹在 5..1440、非数字回落 60；全天整天口径 `allDayWholeDays`/`allDayWholeDayMinutes`（2 天=2880、3 天=4320）。再从 `Index.ets` 真实源码静态断言接线：`openEditExisting` 记录 `item.durationMinutes` 文本、`openEditNew` 清空、`saveEditInner` 调用 `resolveEditDuration` 且不再硬夹、返回/保存后/删除后清空、`stashUi`/`restoreUi` 带上字段。**ArkUI 页面不执行，接线是源码静态抽取**。 |
 | `harmony/entry/src/main/ets/model/NtfyMergeModel.ets` | 10 | 真实纯逻辑：`ntfyUpdateRepeat` 命中已有待办时沿用已有重复（每周/每月/每年/不重复、空值回落「不重复」）；`ntfyContentSame` 按实际要写入的标题/开始时间/时长/备注/重复值比较（重复项同内容跳过、改备注/时长/开始时间才更新、已有不重复同内容跳过）。再从 `NtfyReceive.ets` 真实源码静态断言接线：更新 item 用 `ntfyUpdateRepeat(existing.repeat)`、新建分支仍写「不重复」、`same` 调 `ntfyContentSame` 且不再要求已有项是「不重复」。**NtfyReceive 服务不执行，接线是源码静态断言**。 |
 | `harmony/entry/src/main/ets/data/TodoLedger.ets` | 39 | 真实执行 `loadLedger`/`saveLedger`/`recordLedgerNew`/`ledgerAfterUpdate`（`@kit.ArkData` 偏好换成可替换假实现）：旧账本缺 `allDay` → 未知（`allDayKnown=false`）不再当权威 false、明确 false/true 保持已知、坏类型（字符串/数字/null）仍整份失败、坏 JSON/非数组/读失败 → null、未知行写盘不落 `allDay`（保持旧格式）且明确 false 行显式写 false。真实执行 `ReconcileModel.ets` 的 `describeChange`/`compare`/`backfillAllDayFromCalendar`/`repairAllDayForCalendar`：allDay 参与差异、按 eventId 回填（不按标题猜）、事件缺失/读失败不改写保持未知、全天只升不降（不用旧 false 覆盖日历 true）、修复后账本一致。`ReconcileEngine.ets` 的回填位置（后台只读不落盘、前台保存失败返回 ledger）、`applyMissing`/`applyChanged` 未知 allDay 保守跳过、`applyExtra` 不按 allDay 分支，以及 `CalendarStore.ets` 读取 keys 含 `isAllDay`、更新全天只升不降，均为**源码静态断言，不执行 ArkTS/系统日历**。 |
+| `harmony/entry/src/main/ets/data/TodoPendingModel.ets` | 7 | 真实执行 `isTodoItemLike`：pending item 的 `allDay` 缺省（旧记录）兼容、true/false 通过、字符串/数字/null/对象/数组拒绝，其它必填字段坏类型仍拒绝；`TodoOps.ets` 整份 pending 校验失败 `return null`、三态读取不变的接线是**源码静态断言**。 |
+| `harmony/entry/src/main/ets/data/TargetCalendarModel.ets` | 15 | 真实执行 `parseTargetCalendarPref`：旧值 `-1` 判非法（fail-closed）、`0`/字符串 `"0"` 为未设置、正数保留、其它负数/小数/NaN/布尔/null/undefined/空串拒绝。`CalendarStore.ets` 走纯解析/读失败 fail-closed/缺省 0/写正数路径，以及 4d 体检 `HealthInspector.ets` 按真实目标偏好与可访问日历列表判定（偏好失败 UNKNOWN、列表失败 UNKNOWN、目标丢失 WARN 提示重选、仅真实目标在场才 OK、文案取真实日历名）和 `OnboardingPage.ets` 展示真实选中日历名/读失败/目标丢失如实提示，均为**源码静态断言，不执行 ArkUI/系统日历**。 |
+| `harmony/entry/src/main/ets/sync/GuardModel.ets` | 7 | 真实执行 `guardTodoContent`（重建 `TodoContent`）：`allDay=true/false` 复制、旧记录缺字段按 false、坏值（字符串/数字/null）按 false 不抛、其它字段照旧、kind 仍 bellnote；`SyncGuard.ets` 改用纯重建函数、仍只由 `ledger.conflicts()` 得出拦截 id、没有新增落账路径，为**源码静态断言**。 |
 
-合计 **301 条**；各模块条数以命令实际输出为准，用例增删时同步更新本节。
+合计 **330 条**；各模块条数以命令实际输出为准，用例增删时同步更新本节。
 
 ## 怎么保证跑的是仓库真实 `.ets`
 
 - 每次运行都打印读到的源文件相对路径、`sha256` 前 16 位、行数、导入改写处数；源文件不存在直接失败。
-- 临时副本只改 import 路径（去掉 `.ets` 扩展名并指向临时目录里的 `.ts`）：`QuickParse.ets`、`HomeEvents.ets`、`ReconcileNotifyModel.ets` 各 1 处；`TodoModel.ets`、`NtfyMergeModel.ets` 原样复制 0 处；`ReconcileModel.ets` 2 处（`Theme` 换成空常量桩、`TodoModel` 指向临时副本）；`UiState.ets`、`PendingReplaceModel.ets` 无 import、原样复制 0 处。改写次数不符合预期（比如源码头变了）会直接报「import 改写失败」，不会静默跑旧路径。
+- 临时副本只改 import 路径（去掉 `.ets` 扩展名并指向临时目录里的 `.ts`）：`QuickParse.ets`、`HomeEvents.ets`、`ReconcileNotifyModel.ets`、`TodoPendingModel.ets`（`TodoModel`）、`GuardModel.ets`（`SyncModels`）各 1 处；`TodoModel.ets`、`NtfyMergeModel.ets`、`TargetCalendarModel.ets` 原样复制 0 处；`ReconcileModel.ets` 2 处（`Theme` 换成空常量桩、`TodoModel` 指向临时副本）；`UiState.ets`、`PendingReplaceModel.ets` 无 import、原样复制 0 处；`SyncModels.ets` 的 `@kit.*` 换成常量桩。改写次数不符合预期（比如源码头变了）会直接报「import 改写失败」，不会静默跑旧路径。
 - `ReconcileModel.ets` 只在 `diffInk` / `diffColor` 里用 `T`，本命令不调用那两个函数，所以 `Theme` 用空对象常量桩；通知正文用到的 `diffBadge` 是真实 `ReconcileModel.ets` 里的函数。
 - 断言全部在 `ets_checks.mjs` 里；临时副本里没有任何用例。
 
 ## 不覆盖什么（如实列）
 
 - **不是 ArkTS 单测**：不经过 ArkTS 编译器、不验类型、不验 ArkUI / 资源 / 系统 API。
-- 不覆盖任何页面 / 服务 / 存储 / 权限 / 通知发送 / WorkScheduler 调度 / 跨进程锁逻辑；`PendingReplaceModel.ets` 只真跑纯判定，`CalendarStore.ets` 的偏好读写与 pending 接线是源码静态断言，不执行 ArkTS；`NtfyMergeModel.ets` 只真跑重复保留/same 纯判定，`NtfyReceive.ets` 的接线是源码静态断言。
+- 不覆盖任何页面 / 服务 / 存储 / 权限 / 通知发送 / WorkScheduler 调度 / 跨进程锁逻辑；`PendingReplaceModel.ets` 只真跑纯判定，`CalendarStore.ets` 的偏好读写与 pending/目标日历接线是源码静态断言，不执行 ArkTS；`NtfyMergeModel.ets` 只真跑重复保留/same 纯判定，`NtfyReceive.ets` 的接线是源码静态断言。`TodoPendingModel.ets` 只真跑 pending item 校验；`TodoOps.ets` 整份拒绝接线、`HealthInspector.ets` 体检判定、`OnboardingPage.ets` 引导展示均为源码静态断言，不执行 ArkUI/系统日历。`GuardModel.ets` 只真跑 `versions_json` 内容重建；`SyncGuard.ets` 的偏好读取/`SyncLedger.conflicts()` 接线是源码静态断言，不执行同步落账/真机。
 - `UiState.ets` 模块只真实执行纯类 `UiState`；`Index.ets` 的 `stashUi`/`restoreUi` 接线是对真实源码的字符串/正则抽取，不执行 ArkUI 页面，**不等于真机旋转已验证**。
 - 不覆盖 `ReconcileModel` / `TodoLedger` 的其他非目标函数（如 `applyTodoToEntry` 的 pending 收尾边界）；不覆盖 `HomeEvents` 之外的 `TodoModel` 分组 / 格式化；不覆盖 Python 镜像里 B1 / B2 的调度与锁用例（它们镜像的不是这四个文件里的函数）；不覆盖 `TodoAiExtractor` 提示词。
 - 不覆盖真机（本次无设备，`hdc` 为空）。

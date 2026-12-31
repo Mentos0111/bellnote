@@ -18,6 +18,7 @@ import {
   commitPendingRemoval,
   commitPendingAppend
 } from './PendingReplaceModel';
+import { parseTargetCalendarPref, TargetCalendarPrefState } from './TargetCalendarModel';
 
 const LOG_DOMAIN = 0x0001;
 const LOG_TAG = 'BellnoteCal';
@@ -206,40 +207,14 @@ async function getDefaultCalendar(ctx: common.UIAbilityContext): Promise<calenda
   }
 }
 
-/**
- * 目标日历偏好三态：ok=false 是读取失败/值不合法（必须 fail-closed，不能静默当没选）；
- * ok=true 且 id=0 才是「没选过」（此时新待办用默认日历）。
- */
-class TargetCalendarPrefState {
-  ok: boolean = false;
-  id: number = 0;
-}
-
 async function readTargetCalendarState(ctx: common.UIAbilityContext): Promise<TargetCalendarPrefState> {
-  const out = new TargetCalendarPrefState();
   try {
     const p = await preferences.getPreferences(ctx, { name: PREFS_NAME });
     const v = await p.get(TARGET_CALENDAR_KEY, 0);
-    if (typeof v === 'number' && Number.isFinite(v) && Math.floor(v) === v) {
-      out.ok = true;
-      out.id = v > 0 ? v : 0; // 0（或旧值 -1）= 没设置；其它负数/非法值在下面按不合法处理
-      if (v < 0 && v !== -1) {
-        out.ok = false;
-      }
-      return out;
-    }
-    if (typeof v === 'string' && v.length > 0) {
-      const n = Number(v);
-      if (Number.isFinite(n) && n >= 0 && Math.floor(n) === n) {
-        out.ok = true;
-        out.id = n;
-        return out;
-      }
-    }
-    out.ok = false;
-    return out;
+    return parseTargetCalendarPref(v);
   } catch (e) {
     hilog.warn(LOG_DOMAIN, LOG_TAG, 'readTargetCalendarState failed');
+    const out = new TargetCalendarPrefState();
     out.ok = false;
     return out;
   }

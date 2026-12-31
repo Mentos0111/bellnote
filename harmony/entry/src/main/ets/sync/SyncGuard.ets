@@ -13,22 +13,14 @@
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { loadLedger } from '../data/TodoLedger';
-import { SyncVersion, TodoContent, KIND_BELLNOTE, validateContent } from './SyncModels';
+import { SyncVersion, TodoContent, validateContent } from './SyncModels';
 import { SyncLedger } from './SyncMath';
 import { SpaceDoc, SpaceDocCodec, SyncVisibility, ROLE_PENDING } from './SpaceDoc';
+import { GuardContent, guardTodoContent } from './GuardModel';
 
 class GuardPair {
   d: string = '';
   s: number = 0;
-}
-
-class GuardContent {
-  title: string = '';
-  startMillis: number = 0;
-  durationMinutes: number = 0;
-  note: string | null = null;
-  repeat: string = 'NONE';
-  present: boolean = true;
 }
 
 class GuardVersion {
@@ -88,15 +80,7 @@ async function loadGuardState(ctx: common.UIAbilityContext): Promise<GuardState>
       for (let j = 0; j < s.vector.length; j++) {
         v.vector.set(s.vector[j].d, s.vector[j].s);
       }
-      const c = new TodoContent();
-      c.title = s.content.title;
-      c.startMillis = s.content.startMillis;
-      c.durationMinutes = s.content.durationMinutes;
-      c.note = s.content.note;
-      c.repeat = s.content.repeat;
-      c.present = s.content.present;
-      c.kind = KIND_BELLNOTE;
-      v.content = c;
+      v.content = guardTodoContent(s.content);
       ledger.add(v);
     }
     const ids = new Set<string>();
