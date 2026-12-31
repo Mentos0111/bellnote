@@ -1141,7 +1141,7 @@ struct Index {
           // 日历已改成功但账本没记上：绝不能 toast 成功；pending 留着，占账本收尾 / 阻止危险修复
           this.toast('日历已更新，但本地清单没记上，稍后再试');
         } else {
-          this.toast('写入失败：换个目标日历再试');
+          this.toast('写入失败：这条日程所在的日历可能暂时读不到，稍后再试');
         }
         return;
       }
@@ -1158,7 +1158,7 @@ struct Index {
         if (added.calendarWritten) {
           this.toast('日历已写入，但本地清单没记上，稍后再试');
         } else {
-          this.toast('写入失败：换个目标日历再试');
+          this.toast('写入失败：目标日历没选好或暂时读不到，请到设置里重选目标日历再试');
         }
         return;
       }

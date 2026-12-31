@@ -197,29 +197,49 @@ async function getDefaultCalendar(ctx: common.UIAbilityContext): Promise<calenda
   }
 }
 
-/** 读用户选的目标日历 id；没选过/读失败/值不合法 → -1（交给默认日历兜底）。 */
-async function readTargetCalendarId(ctx: common.UIAbilityContext): Promise<number> {
+/**
+ * 目标日历偏好三态：ok=false 是读取失败/值不合法（必须 fail-closed，不能静默当没选）；
+ * ok=true 且 id=0 才是「没选过」（此时新待办用默认日历）。
+ */
+class TargetCalendarPrefState {
+  ok: boolean = false;
+  id: number = 0;
+}
+
+async function readTargetCalendarState(ctx: common.UIAbilityContext): Promise<TargetCalendarPrefState> {
+  const out = new TargetCalendarPrefState();
   try {
     const p = await preferences.getPreferences(ctx, { name: PREFS_NAME });
-    const v = await p.get(TARGET_CALENDAR_KEY, -1);
-    if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
-      return v;
+    const v = await p.get(TARGET_CALENDAR_KEY, 0);
+    if (typeof v === 'number' && Number.isFinite(v) && Math.floor(v) === v) {
+      out.ok = true;
+      out.id = v > 0 ? v : 0; // 0（或旧值 -1）= 没设置；其它负数/非法值在下面按不合法处理
+      if (v < 0 && v !== -1) {
+        out.ok = false;
+      }
+      return out;
     }
     if (typeof v === 'string' && v.length > 0) {
       const n = Number(v);
-      if (Number.isFinite(n) && n > 0 && Math.floor(n) === n) {
-        return n;
+      if (Number.isFinite(n) && n >= 0 && Math.floor(n) === n) {
+        out.ok = true;
+        out.id = n;
+        return out;
       }
     }
+    out.ok = false;
+    return out;
   } catch (e) {
-    hilog.warn(LOG_DOMAIN, LOG_TAG, 'readTargetCalendarId failed');
+    hilog.warn(LOG_DOMAIN, LOG_TAG, 'readTargetCalendarState failed');
+    out.ok = false;
+    return out;
   }
-  return -1;
 }
 
-/** 目标日历 id（导出给设置页/测试）：-1 表示未设置或读失败，将回落默认日历。 */
+/** 目标日历 id（导出给测试）：-1 表示读取失败或值不合法；0 表示没设置。 */
 export async function getTargetCalendarId(ctx: common.UIAbilityContext): Promise<number> {
-  return await readTargetCalendarId(ctx);
+  const st = await readTargetCalendarState(ctx);
+  return st.ok ? st.id : -1;
 }
 
 /** 保存目标日历（设置里选中时调用）。返回是否写盘成功。 */
@@ -238,26 +258,51 @@ export async function setTargetCalendar(ctx: common.UIAbilityContext, id: number
   }
 }
 
+/** 新建用的目标日历解析结果：ok=false 时调用方必须如实失败，不许回落到默认日历硬写。 */
+class TargetCalendarResolution {
+  ok: boolean = false;
+  cal: calendarManager.Calendar | null = null;
+  reason: string = '';
+}
+
 /**
- * 新建待办写到哪本日历：设置里选中的本应用可访问日历；没选/选的日历已不在 → 默认日历。
- * 与安卓 defaultCalendarId 的「用保存的 calendar_id，不在列表里就回落默认」一致。
+ * 新建待办写到哪本日历：没设置过（读盘正常且 id=0）→ 默认日历；
+ * 读盘失败/值不合法/getAllCalendars 失败/选中的日历已不存在 → ok=false（如实失败，避免悄悄写到错日历）。
  */
-async function getTargetCalendar(ctx: common.UIAbilityContext): Promise<calendarManager.Calendar | null> {
-  const wanted = await readTargetCalendarId(ctx);
-  if (wanted > 0) {
+async function resolveTargetCalendar(ctx: common.UIAbilityContext): Promise<TargetCalendarResolution> {
+  const out = new TargetCalendarResolution();
+  const st = await readTargetCalendarState(ctx);
+  if (!st.ok) {
+    out.reason = 'target-pref-unreadable';
+    return out;
+  }
+  if (st.id > 0) {
+    let all: calendarManager.Calendar[] = [];
     try {
       const mgr = calendarManager.getCalendarManager(ctx);
-      const all = await mgr.getAllCalendars();
-      for (let i = 0; i < all.length; i++) {
-        if (all[i].id === wanted) {
-          return all[i];
-        }
-      }
+      all = await mgr.getAllCalendars();
     } catch (e) {
-      hilog.warn(LOG_DOMAIN, LOG_TAG, 'getTargetCalendar list failed, fallback default');
+      out.reason = 'target-calendar-list-failed';
+      return out;
     }
+    for (let i = 0; i < all.length; i++) {
+      if (all[i].id === st.id) {
+        out.ok = true;
+        out.cal = all[i];
+        return out;
+      }
+    }
+    out.reason = 'target-calendar-missing';
+    return out;
   }
-  return await getDefaultCalendar(ctx);
+  const def = await getDefaultCalendar(ctx);
+  if (def === null) {
+    out.reason = 'no-default-calendar';
+    return out;
+  }
+  out.ok = true;
+  out.cal = def;
+  return out;
 }
 
 /** Android CalendarRepository.buildDescription：备注 + 换行 + 固定标记。 */
@@ -666,11 +711,14 @@ function buildEvent(item: TodoItem, reminders: number[], id?: number, identifier
  */
 export async function addCalendarTodo(ctx: common.UIAbilityContext, item: TodoItem,
   identifier?: string): Promise<string> {
-  // 3.22.4：新建写到设置里选中的目标日历（本应用可访问日历之一）；没选过/已失效回落默认日历。
-  const cal = await getTargetCalendar(ctx);
-  if (cal === null) {
+  // 3.22.4：新建写到设置里选中的目标日历（本应用可访问日历之一）；没选过用默认日历。
+  // 目标日历读不出来/列表读不出来/选中的日历已不存在 → 如实失败（不悄悄写到默认日历）。
+  const target = await resolveTargetCalendar(ctx);
+  if (!target.ok || target.cal === null) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'addCalendarTodo target unavailable reason=%{public}s', target.reason);
     return '';
   }
+  const cal = target.cal;
   try {
     if (identifier !== undefined && identifier.length > 0) {
       const check = await loadOwnEvents(ctx);
@@ -1119,6 +1167,8 @@ export class CalendarListResult {
   ids: number[] = [];
   /** 设置里当前显示/生效的目标日历 id（优先保存的 calendar_id，其次默认日历，再其次第一本）。 */
   selectedId: number = -1;
+  /** false = 目标日历设置读不出来，或保存的目标日历已不在列表里（设置页要如实提示重选）。 */
+  targetOk: boolean = true;
 }
 
 /** 列出本应用可访问的日历（CalendarKit getAllCalendars：本应用默认/自建），并给出当前选中的目标日历。 */
@@ -1139,9 +1189,17 @@ export async function listAccessibleCalendars(ctx: common.UIAbilityContext): Pro
         res.labels.push('（未知日历）');
       }
     }
-    const wanted = await readTargetCalendarId(ctx);
-    if (wanted > 0 && res.ids.indexOf(wanted) >= 0) {
-      res.selectedId = wanted;
+    const st = await readTargetCalendarState(ctx);
+    if (!st.ok) {
+      res.targetOk = false;
+      res.selectedId = -1;
+    } else if (st.id > 0) {
+      if (res.ids.indexOf(st.id) >= 0) {
+        res.selectedId = st.id;
+      } else {
+        res.targetOk = false;
+        res.selectedId = -1;
+      }
     } else {
       try {
         const def = await mgr.getCalendar();

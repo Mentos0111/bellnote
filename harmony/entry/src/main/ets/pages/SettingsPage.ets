@@ -582,13 +582,17 @@ export struct SettingsPage {
       if (r.labels.length === 0) {
         this.calendarTargetText = '（没有可写日历）';
         this.calendarHintText = '读不到可写日历（不少系统不自带可写的日历账号）：点下面「创建本地日历」';
+      } else if (!r.targetOk) {
+        this.calendarTargetText = '（目标日历要重选）';
+        this.calendarHintText = '原来的目标日历找不到了或设置读不出来：新待办暂时不会写入，点这里重新选一本';
       } else {
         const idx = r.ids.indexOf(r.selectedId);
         this.calendarTargetText = idx >= 0 ? r.labels[idx] : r.labels[0];
         this.calendarHintText = '共 ' + r.labels.length.toString() + ' 个本应用可访问日历，新待办写到选中的这个';
       }
     } catch (e) {
-      // 读失败保持当前显示
+      this.calendarTargetText = '（读日历列表失败）';
+      this.calendarHintText = '读不到日历列表：稍后再试，或点「日历读写权限」重查';
     }
   }
 
