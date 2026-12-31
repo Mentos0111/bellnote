@@ -1,0 +1,789 @@
+/**
+ * 鸿蒙纯逻辑 .ets 真实执行核对（Node 类型剥离直接跑仓库真实源码）。
+ *
+ * 做法（沿用 2027-01-01 回执 0218 独立审查员的手法）：
+ *   1. 从仓库读真实 .ets，原样复制到 _tmp 下的临时目录并改名为 .ts；
+ *   2. 只把 import 路径改成临时目录里的 .ts 文件名 / 常量桩，不改任何逻辑；
+ *   3. 用 Node 24 类型剥离直接 import 并调用真实导出的函数；
+ *   4. 断言写在脚本里，逐模块输出 PASS 数 / 总数；有失败或模块跑不动时退出码非 0。
+ *
+ * 这不是 ArkTS 单测、不编译、不上真机；只证明这些纯函数在 JS 语义下的行为。
+ * 由 harmony/scripts/run_ets_checks.ps1 调用（也接受 --repo / --tmp-root / --keep-temp）。
+ */
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { inspect, isDeepStrictEqual } from 'node:util';
+
+const scriptDir = dirname(fileURLToPath(import.meta.url));
+
+function parseArgs(argv) {
+  const out = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--repo') {
+      out.repo = argv[++i];
+    } else if (a === '--tmp-root') {
+      out.tmpRoot = argv[++i];
+    } else if (a === '--keep-temp') {
+      out.keepTemp = true;
+    } else {
+      throw new Error('未知参数：' + a);
+    }
+  }
+  return out;
+}
+
+const args = parseArgs(process.argv.slice(2));
+const repo = resolve(args.repo ?? resolve(scriptDir, '..', '..'));
+const tmpRoot = resolve(args.tmpRoot ?? join(repo, '_tmp'));
+const keepTemp = args.keepTemp === true;
+
+const runDir = join(tmpRoot, 'ets_checks_' + process.pid + '_' + Date.now());
+const srcDir = join(runDir, 'src');
+
+const SOURCE = {
+  quickParse: 'harmony/entry/src/main/ets/parser/QuickParse.ets',
+  homeEvents: 'harmony/entry/src/main/ets/data/HomeEvents.ets',
+  reconcileSettings: 'harmony/entry/src/main/ets/model/ReconcileSettings.ets',
+  reconcileNotify: 'harmony/entry/src/main/ets/model/ReconcileNotifyModel.ets',
+  todoModel: 'harmony/entry/src/main/ets/model/TodoModel.ets',
+  reconcileModel: 'harmony/entry/src/main/ets/model/ReconcileModel.ets',
+};
+
+function sha256(text) {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+function errText(e) {
+  if (e && typeof e.message === 'string') {
+    const first = e.message.split('\n')[0];
+    if (e.code === 'ERR_ASSERTION' && 'actual' in e && 'expected' in e) {
+      return first + ' | actual=' + show(e.actual) + ' expected=' + show(e.expected);
+    }
+    return first;
+  }
+  return String(e);
+}
+
+function show(value) {
+  if (typeof value === 'string') {
+    return JSON.stringify(value);
+  }
+  if (typeof value === 'number' || typeof value === 'boolean' || value === null || value === undefined) {
+    return String(value);
+  }
+  return inspect(value, { depth: 5, breakLength: 200 });
+}
+
+/** 读真实 .ets → 只改 import → 写到临时目录的 .ts；记录源文件 sha256 与行数。 */
+function copyTransformed(relSource, outName, rewrites) {
+  const abs = join(repo, relSource);
+  if (!existsSync(abs)) {
+    throw new Error('源文件不存在：' + relSource);
+  }
+  const original = readFileSync(abs, 'utf8');
+  let text = original;
+  for (const [from, to] of rewrites) {
+    const count = text.split(from).length - 1;
+    if (count !== 1) {
+      throw new Error('import 改写失败：' + relSource + ' 里 "' + from + '" 出现 ' + count +
+        ' 次（期望 1 次）；源码 import 可能变了，请更新 ets_checks.mjs');
+    }
+    text = text.replace(from, to);
+  }
+  const remaining = [...text.matchAll(/from\s+['"](\.[^'"]+)['"]/g)].map((m) => m[1]);
+  const bad = remaining.filter((s) => !s.endsWith('.ts'));
+  if (bad.length > 0) {
+    throw new Error('仍有未改写的相对 import：' + relSource + ' -> ' + bad.join(', '));
+  }
+  const outPath = join(srcDir, outName);
+  writeFileSync(outPath, text, 'utf8');
+  return {
+    source: relSource,
+    sha256: sha256(original),
+    lines: original.split(/\r?\n/).length,
+    rewrites: rewrites.length,
+  };
+}
+
+function makeChecker(display) {
+  const state = { passed: 0, failed: [] };
+  return {
+    state,
+    check(label, got, want) {
+      let ok = false;
+      try {
+        ok = isDeepStrictEqual(got, want);
+      } catch {
+        ok = false;
+      }
+      if (ok) {
+        state.passed += 1;
+      } else {
+        state.failed.push('FAIL [' + display + '] ' + label + ' | got=' + show(got) + ' want=' + show(want));
+      }
+    },
+    caseCheck(label, fn) {
+      try {
+        fn();
+        state.passed += 1;
+      } catch (e) {
+        state.failed.push('FAIL [' + display + '] ' + label + ' | ' + errText(e));
+      }
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 用例：QuickParse.ets（与镜像 quickparse_crossday_logic_check.py 同用例）
+// 跨天 4 条 + 旧回归 25 条 = 29 条；每条用例算 1 个 PASS。
+// 多行用例：鸿蒙无 parseFirstLine，脚本按镜像同规则拆行后逐行调用真实 quickParse。
+// ---------------------------------------------------------------------------
+
+function quickParseCases(qp, ctx) {
+  // 与 Python 镜像 NOW = datetime(2026, 11, 11, 23, 0) 等价的本地时间。
+  const NOW = new Date(2026, 10, 11, 23, 0, 0, 0).getTime();
+  const pad = (n) => (n < 10 ? '0' + n : '' + n);
+  const fmt = (ms) => {
+    const d = new Date(ms);
+    return d.getFullYear().toString() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+      'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  };
+  const parsed = (text) => qp.quickParse(text, NOW);
+  const timeOf = (text) => {
+    const r = parsed(text);
+    assert.ok(r !== null, '应该能解析：' + text);
+    return fmt(r.startMillis);
+  };
+  const parseFirstLine = (text) => {
+    for (const line of text.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (trimmed.length < 2) {
+        continue;
+      }
+      const r = qp.quickParse(trimmed, NOW);
+      if (r !== null) {
+        return r;
+      }
+    }
+    return null;
+  };
+
+  const cases = [
+    // ---- 本次新增 4 条（对应镜像 / QuickParseTest）----
+    ['跨天区间 周四晚八点到周五早四点', () => {
+      const text = '周四晚上八点去图书馆，待到周五早上四点';
+      const result = parsed(text);
+      assert.ok(result !== null);
+      assert.equal(result.title, '去图书馆');
+      assert.equal(timeOf(text), '2026-11-12T20:00');
+      assert.equal(result.durationMinutes, 480);
+    }],
+    ['跨零点区间 今晚到明天早上', () => {
+      const text = '今晚十点值班到明天早上六点';
+      const result = parsed(text);
+      assert.ok(result !== null);
+      assert.equal(result.title, '值班');
+      assert.equal(timeOf(text), '2026-11-11T22:00');
+      assert.equal(result.durationMinutes, 480);
+    }],
+    ['跨天区间 周五下午到周六上午', () => {
+      const text = '周五下午三点到周六上午十点开会';
+      const result = parsed(text);
+      assert.ok(result !== null);
+      assert.equal(result.title, '开会');
+      assert.equal(timeOf(text), '2026-11-13T15:00');
+      assert.equal(result.durationMinutes, 1140);
+    }],
+    ['跨天区间 冒号加短横带星期', () => {
+      const text = '周四20:00-周五04:00图书馆';
+      const result = parsed(text);
+      assert.ok(result !== null);
+      assert.equal(result.title, '图书馆');
+      assert.equal(timeOf(text), '2026-11-12T20:00');
+      assert.equal(result.durationMinutes, 480);
+    }],
+
+    // ---- 原有 25 条（回归）----
+    ['明天下午三点交作业', () => {
+      const result = parsed('明天下午三点交作业');
+      assert.ok(result !== null);
+      assert.equal(result.title, '交作业');
+      assert.equal(timeOf('明天下午三点交作业'), '2026-11-12T15:00');
+      assert.equal(result.durationMinutes, 15);
+    }],
+    ['后天晚8点开会', () => {
+      assert.equal(timeOf('后天晚8点开会'), '2026-11-13T20:00');
+    }],
+    ['明早八点半跑步', () => {
+      assert.equal(timeOf('明早八点半跑步'), '2026-11-12T08:30');
+    }],
+    ['周五下午两点化学课', () => {
+      assert.equal(timeOf('周五下午两点化学课'), '2026-11-13T14:00');
+    }],
+    ['带具体日期和冒号时间', () => {
+      const result = parsed('11月14日 20:30 化学课');
+      assert.ok(result !== null);
+      assert.equal(result.title, '化学课');
+      assert.equal(timeOf('11月14日 20:30 化学课'), '2026-11-14T20:30');
+    }],
+    ['两小时后提醒我交作业', () => {
+      const result = parsed('2小时后提醒我交作业');
+      assert.ok(result !== null);
+      assert.equal(result.title, '交作业');
+      assert.equal(result.startMillis, NOW + 2 * 3600000);
+    }],
+    ['带时长的课', () => {
+      const result = parsed('周四 20:30 物理课 2小时');
+      assert.ok(result !== null);
+      assert.equal(result.title, '物理课');
+      assert.equal(result.durationMinutes, 120);
+      assert.equal(timeOf('周四 20:30 物理课 2小时'), '2026-11-12T20:30');
+    }],
+    ['只说了时间且已过 顺延到明天', () => {
+      assert.equal(timeOf('晚上八点吃饭'), '2026-11-12T20:00');
+    }],
+    ['今天上午九点已过 照原文留在今天', () => {
+      assert.equal(timeOf('今天上午九点开会'), '2026-11-11T09:00');
+    }],
+    ['中午十二点', () => {
+      assert.equal(timeOf('明天中午12点吃饭'), '2026-11-12T12:00');
+    }],
+    ['没有时间就返回 null', () => {
+      assert.equal(parsed('交作业'), null);
+      assert.equal(parsed('把第三章习题做完'), null);
+      assert.equal(parsed(''), null);
+    }],
+    ['多行文本取第一行能解析的', () => {
+      const result = parseFirstLine('老师说：\n明天下午三点交作业\n别忘了');
+      assert.ok(result !== null);
+      assert.equal(result.title, '交作业');
+    }],
+    ['标题不会把时间词带进去', () => {
+      const result = parsed('明天下午三点 开项目会');
+      assert.ok(result !== null);
+      assert.equal(result.title, '开项目会');
+    }],
+    ['中文分钟加区间', () => {
+      const text = '数学物理方法24号测试，九点五十到十一点二十五';
+      const result = parsed(text);
+      assert.ok(result !== null);
+      assert.equal(result.title, '数学物理方法测试');
+      assert.equal(timeOf(text), '2026-11-24T09:50');
+      assert.equal(result.durationMinutes, 95);
+    }],
+    ['阿拉伯数字的点区间', () => {
+      const text = '数学物理方法24号测试 9点50到11点25';
+      const result = parsed(text);
+      assert.ok(result !== null);
+      assert.equal(result.title, '数学物理方法测试');
+      assert.equal(timeOf(text), '2026-11-24T09:50');
+      assert.equal(result.durationMinutes, 95);
+    }],
+    ['冒号加短横的区间', () => {
+      const text = '数学物理方法24号测试 9:50-11:25';
+      const result = parsed(text);
+      assert.ok(result !== null);
+      assert.equal(result.title, '数学物理方法测试');
+      assert.equal(timeOf(text), '2026-11-24T09:50');
+      assert.equal(result.durationMinutes, 95);
+    }],
+    ['带分字的区间', () => {
+      const text = '24号 九点五十分到十一点二十五分 考试';
+      const result = parsed(text);
+      assert.ok(result !== null);
+      assert.equal(result.title, '考试');
+      assert.equal(timeOf(text), '2026-11-24T09:50');
+      assert.equal(result.durationMinutes, 95);
+    }],
+    ['下午两点到四点半 终点继承下午', () => {
+      const text = '明天下午两点到四点半教研';
+      const result = parsed(text);
+      assert.ok(result !== null);
+      assert.equal(result.title, '教研');
+      assert.equal(timeOf(text), '2026-11-12T14:00');
+      assert.equal(result.durationMinutes, 150);
+    }],
+    ['跨零点的区间按次日算', () => {
+      const result = parsed('明天22:00到01:00值班');
+      assert.ok(result !== null);
+      assert.equal(result.durationMinutes, 180);
+    }],
+    ['明晚十点之前交作业 之前不进标题 十点是晚上', () => {
+      const result = parsed('明晚十点之前交数学物理方法作业');
+      assert.ok(result !== null);
+      assert.equal(result.title, '交数学物理方法作业');
+      assert.equal(timeOf('明晚十点之前交数学物理方法作业'), '2026-11-12T22:00');
+    }],
+    ['期限词不算标题', () => {
+      assert.equal(parsed('明天十点前交作业').title, '交作业');
+      assert.equal(parsed('截止到明天下午三点交作业').title, '交作业');
+      assert.equal(parsed('交作业 明晚十点之前').title, '交作业');
+      assert.equal(parsed('十点以后去跑步').title, '去跑步');
+    }],
+    ['前台不是期限词', () => {
+      assert.equal(parsed('明天十点去前台开会').title, '去前台开会');
+    }],
+    ['微信群里转出来的通知 剪掉列表符号和通知标签', () => {
+      const text = '·通知：大家今天下午14：05到风雨馆集合，测试俯卧撑仰卧起坐';
+      const result = parsed(text);
+      assert.ok(result !== null);
+      assert.equal(result.title, '大家到风雨馆集合，测试俯卧撑仰卧起坐');
+      assert.equal(timeOf(text), '2026-11-11T14:05');
+    }],
+    ['没有列表符号的通知标签也剪掉', () => {
+      assert.equal(parsed('通知：明天下午三点开会').title, '开会');
+      assert.equal(parsed('群公告：明天下午三点开会').title, '开会');
+    }],
+    ['正文里的通知不算标签', () => {
+      assert.equal(parsed('明天下午三点通知大家开会').title, '通知大家开会');
+    }],
+  ];
+
+  for (const [name, fn] of cases) {
+    ctx.caseCheck(name, fn);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 用例：HomeEvents.ets（与镜像 home_events_logic_check.py 的 HomeEvents 段同用例）
+// ---------------------------------------------------------------------------
+
+function homeEventsCase(H, ctx) {
+  const todo = (id, start, title = null, minutes = 60, note = '', repeat = '不重复', allDay = false) =>
+    new H.TodoItem(id, title === null ? '事件' + id : title, start, minutes, note, repeat, allDay);
+  const ids = (list) => list.map((x) => x.id);
+  const start = 1700000000000;
+  const hour = 3600000;
+  const { mergeHome, mergeManaged, fromEventInfo, timeText, durationText, allDayDays } = H.HomeEvents;
+
+  // ---------- 首页并集 / 去重 / managed 优先 / 排序 ----------
+  let visible = [fromEventInfo('501', '日历事件501', start + hour, start + 2 * hour, '', '不重复', false)];
+  let home = mergeHome([], visible);
+  ctx.check('普通可访问日历事件进入首页并集', ids(home), ['501']);
+  ctx.check('普通事件非全天', home[0].allDay, false);
+  ctx.check('普通事件时长 60 分', home[0].durationMinutes, 60);
+
+  const old = todo('100', 1000, '很早的重复待办', 60, '', '每周');
+  home = mergeHome([old], []);
+  ctx.check('自家旧待办不在时间窗内也不消失', ids(home), ['100']);
+  ctx.check('自家旧待办标题保留', home[0].title, '很早的重复待办');
+  ctx.check('自家旧待办重复保留', home[0].repeat, '每周');
+
+  const managed = [todo('2', 200, 'managed')];
+  const vis = [todo('2', 999, 'visible'), todo('1', 100), todo('3', 50)];
+  home = mergeHome(managed, vis);
+  ctx.check('并集按 id 去重且 managed 优先并按开始时间升序', ids(home), ['3', '1', '2']);
+  ctx.check('同 id 保留 managed 那条', home.filter((x) => x.id === '2')[0].title, 'managed');
+  ctx.check('首页严格按 startMillis 升序',
+    home.every((x, i) => i === 0 || home[i - 1].startMillis <= x.startMillis), true);
+
+  // ---------- fromEventInfo ----------
+  let it = fromEventInfo('7', '日历事件7', start, start + 2 * 86400000, '', '每周', true);
+  ctx.check('fromEventInfo id/标题/开始', [it.id, it.title, it.startMillis], ['7', '日历事件7', start]);
+  ctx.check('fromEventInfo 两天 = 2880 分', it.durationMinutes, 2880);
+  ctx.check('fromEventInfo 带 allDay', it.allDay, true);
+  ctx.check('fromEventInfo 带 repeat', it.repeat, '每周');
+  it = fromEventInfo('8', '日历事件8', start, start + 90000, '', '不重复', false);
+  ctx.check('fromEventInfo 非全天默认 allDay false', it.allDay, false);
+  ctx.check('fromEventInfo 非全天默认 repeat 不重复', it.repeat, '不重复');
+  ctx.check('fromEventInfo 90 秒算 1 分钟', it.durationMinutes, 1);
+  it = fromEventInfo('9', '日历事件9', start, start, '', '不重复', false);
+  ctx.check('fromEventInfo 零时长也至少 1 分钟', it.durationMinutes, 1);
+  it = fromEventInfo('10', '日历事件10', start, start - 60000, '', '不重复', false);
+  ctx.check('fromEventInfo 负时长也至少 1 分钟', it.durationMinutes, 1);
+
+  // ---------- 全天文案 ----------
+  const oneDay = todo('1', start, null, 1440, '', '不重复', true);
+  const threeDays = todo('2', start, null, 3 * 1440, '', '不重复', true);
+  ctx.check('全天时间列显示 全天', timeText(oneDay), '全天');
+  ctx.check('全天一天时长显示 1 天', durationText(oneDay), '1 天');
+  ctx.check('全天三天时长显示 3 天', durationText(threeDays), '3 天');
+  ctx.check('全天时间列不出现点钟', timeText(oneDay).includes(':'), false);
+  ctx.check('全天天数文案不出现 分', durationText(oneDay).includes('分'), false);
+  ctx.check('allDayDays 0→1', allDayDays(0), 1);
+  ctx.check('allDayDays 5→1', allDayDays(5), 1);
+  ctx.check('allDayDays 1440→1', allDayDays(1440), 1);
+  ctx.check('allDayDays 1441→2', allDayDays(1441), 2);
+  ctx.check('allDayDays 2880→2', allDayDays(2880), 2);
+  ctx.check('allDayDays 负值→1', allDayDays(-5), 1);
+  const dailyAllDay = todo('3', start, null, 2 * 1440, '', '每天', true);
+  ctx.check('全天重复事件保留重复后缀', durationText(dailyAllDay), '2 天 · 每天');
+  const plain = todo('4', start);
+  const weekly = todo('5', start, null, 60, '', '每周');
+  ctx.check('定时时间列保持 HH:mm', /^\d\d:\d\d$/.test(timeText(plain)), true);
+  ctx.check('定时时长保持 60 分', durationText(plain), '60 分');
+  ctx.check('定时重复后缀保留', durationText(weekly), '60 分 · 每周');
+
+  // ---------- mergeManaged ----------
+  const own = [todo('100', 1000, 'own')];
+  let merged = mergeManaged(own, new Set(['100']), new Map([['100', todo('100', 1000, 'ledger')]]));
+  ctx.check('own 与账本项同 id 不重复', merged.length, 1);
+  ctx.check('同 id 保留 own 那条', merged[0].title, 'own');
+
+  merged = mergeManaged(own, new Set(['100', '200']), new Map([['200', todo('200', 2000, '日历里那条')]]));
+  ctx.check('账本项在 own 之外要出现', ids(merged), ['100', '200']);
+  ctx.check('账本项内容来自日历回读', merged[1].title, '日历里那条');
+
+  merged = mergeManaged(
+    [todo('100', 3000), todo('101', 1000)],
+    new Set(['200', '201']),
+    new Map([['200', todo('200', 2000)], ['201', todo('201', 500)]]));
+  ctx.check('mergeManaged 按开始时间升序', ids(merged), ['201', '101', '200', '100']);
+  ctx.check('mergeManaged 升序断言',
+    merged.every((x, i) => i === 0 || merged[i - 1].startMillis <= x.startMillis), true);
+
+  merged = mergeManaged(own, new Set(['100', '200', '300']), new Map([['200', todo('200', 2000)]]));
+  ctx.check('取不到的账本 id 不进列表', ids(merged), ['100', '200']);
+
+  merged = mergeManaged(own, new Set(['200', '201']), new Map([['201', todo('201', 2000)]]));
+  ctx.check('mergeManaged 传入的 loaded 缺某 id 时只跳过那一条（纯合并层）', ids(merged), ['100', '201']);
+
+  merged = mergeManaged(
+    [],
+    new Set(['-1', '0', '300']),
+    new Map([['-1', todo('-1', 1)], ['0', todo('0', 1)], ['300', todo('300', 1)]]));
+  ctx.check('非正数 eventId 不当作账本项去读', ids(merged), ['300']);
+
+  merged = mergeManaged(
+    [],
+    new Set(['abc', '', '300']),
+    new Map([['abc', todo('abc', 1)], ['300', todo('300', 1)]]));
+  ctx.check('非数字 eventId 不当作账本项去读', ids(merged), ['300']);
+
+  merged = mergeManaged([], new Set(), new Map());
+  ctx.check('账本没有 eventId 时 managed 只剩 own/空', merged, []);
+
+  // ---------- 纳入后：首页认它 ----------
+  const adoptedCal = todo('100', start, '别人的会议', 1440, '', '每周', true);
+  const managedHome = mergeManaged([], new Set(['100']), new Map([['100', adoptedCal]]));
+  const visibleHome = [fromEventInfo('100', '别人的会议', start, start + 1440 * 60000, '', '每周', true)];
+  home = mergeHome(managedHome, visibleHome);
+  ctx.check('纳入后首页出现且只出现一次', ids(home), ['100']);
+  ctx.check('纳入后首页 managed 优先（保留日历回读的 repeat/allDay）',
+    [home[0].repeat, home[0].allDay], ['每周', true]);
+  ctx.check('纳入后首页全天文案', [timeText(home[0]), durationText(home[0])], ['全天', '1 天 · 每周']);
+}
+
+// ---------------------------------------------------------------------------
+// 用例：ReconcileSettings.ets（与镜像 reconcile_schedule_logic_check.py 的
+// interval 解析 / 选项 / 标签 / 后台周期段同用例，另加导出常量默认值）
+// ---------------------------------------------------------------------------
+
+function reconcileSettingsCase(S, ctx) {
+  const PRESETS = [15, 30, 45, 60, 90, 120, 180, 1440];
+  const { normalizeReconcileInterval, reconcileIntervalOptions, reconcileIntervalLabel, reconcileWorkMinutes,
+    reconcileWorkCycleMs } = S;
+
+  // ---------- 导出常量 / 默认值 ----------
+  ctx.check('默认值 DEFAULT_RECONCILE_INTERVAL', S.DEFAULT_RECONCILE_INTERVAL, 30);
+  ctx.check('默认值 MIN_RECONCILE_INTERVAL', S.MIN_RECONCILE_INTERVAL, 15);
+  ctx.check('默认值 RECONCILE_WORK_MIN_MINUTES', S.RECONCILE_WORK_MIN_MINUTES, 20);
+  ctx.check('预设列表 RECONCILE_INTERVAL_PRESETS', S.RECONCILE_INTERVAL_PRESETS, PRESETS);
+  ctx.check('偏好键 reconcile_enabled', S.RECONCILE_ENABLED_KEY, 'reconcile_enabled');
+  ctx.check('偏好键 reconcile_interval', S.RECONCILE_INTERVAL_KEY, 'reconcile_interval');
+  ctx.check('偏好键 reconcile_notify', S.RECONCILE_NOTIFY_KEY, 'reconcile_notify');
+
+  // ---------- interval 解析 ----------
+  ctx.check('normalize default 30', normalizeReconcileInterval(30), 30);
+  ctx.check('normalize preset 15 stays 15', normalizeReconcileInterval(15), 15);
+  ctx.check('normalize 14 -> 15 (min 15)', normalizeReconcileInterval(14), 15);
+  ctx.check('normalize 0 -> 15', normalizeReconcileInterval(0), 15);
+  ctx.check('normalize -5 -> 15', normalizeReconcileInterval(-5), 15);
+  ctx.check('normalize 1440 stays 1440', normalizeReconcileInterval(1440), 1440);
+  ctx.check('normalize 30.9 -> floor 30', normalizeReconcileInterval(30.9), 30);
+  ctx.check('normalize 20 (non-preset) stays 20', normalizeReconcileInterval(20), 20);
+  ctx.check('normalize NaN -> 30', normalizeReconcileInterval(Number.NaN), 30);
+  ctx.check('normalize inf -> 30', normalizeReconcileInterval(Number.POSITIVE_INFINITY), 30);
+  ctx.check('normalize non-number -> 30', normalizeReconcileInterval('abc'), 30);
+  ctx.check('normalize bool -> 30', normalizeReconcileInterval(true), 30);
+
+  // ---------- interval 选项（当前值不在列表补进去） ----------
+  ctx.check('options current 30 = presets', reconcileIntervalOptions(30), PRESETS);
+  ctx.check('options current 20 inserts 20 sorted', reconcileIntervalOptions(20),
+    [15, 20, 30, 45, 60, 90, 120, 180, 1440]);
+  ctx.check('options current 1440 = presets (no dup)', reconcileIntervalOptions(1440), PRESETS);
+  ctx.check('options current 17 inserts 17', reconcileIntervalOptions(17),
+    [15, 17, 30, 45, 60, 90, 120, 180, 1440]);
+  ctx.check('options current 15 = presets (no dup)', reconcileIntervalOptions(15), PRESETS);
+  ctx.check('options current 2880 appends largest', reconcileIntervalOptions(2880),
+    [15, 30, 45, 60, 90, 120, 180, 1440, 2880]);
+  ctx.check('options length 8 for preset', reconcileIntervalOptions(30).length, 8);
+
+  // ---------- interval 标签（照安卓） ----------
+  ctx.check('label 15', reconcileIntervalLabel(15), '15 分钟');
+  ctx.check('label 30', reconcileIntervalLabel(30), '30 分钟');
+  ctx.check('label 45', reconcileIntervalLabel(45), '45 分钟');
+  ctx.check('label 60', reconcileIntervalLabel(60), '1 小时');
+  ctx.check('label 90', reconcileIntervalLabel(90), '90 分钟');
+  ctx.check('label 120', reconcileIntervalLabel(120), '2 小时');
+  ctx.check('label 180', reconcileIntervalLabel(180), '3 小时');
+  ctx.check('label 1440', reconcileIntervalLabel(1440), '每天一次（1 天）');
+  ctx.check('label 2880', reconcileIntervalLabel(2880), '每天一次（2 天）');
+  ctx.check('label 100', reconcileIntervalLabel(100), '100 分钟');
+  ctx.check('label 1500 = 25 小时', reconcileIntervalLabel(1500), '25 小时');
+  ctx.check('label 2160 = 36 小时（不是整天）', reconcileIntervalLabel(2160), '36 小时');
+
+  // ---------- 后台实际周期：不得短于 20 分钟 ----------
+  for (const m of PRESETS) {
+    const expected = Math.max(m, 20);
+    ctx.check('work minutes preset ' + m + ' -> ' + expected, reconcileWorkMinutes(m), expected);
+  }
+  ctx.check('work minutes 15 -> 20 (platform lower bound)', reconcileWorkMinutes(15), 20);
+  ctx.check('work minutes 14 -> 20 (normalize 15 then bound)', reconcileWorkMinutes(14), 20);
+  ctx.check('work minutes 20 -> 20', reconcileWorkMinutes(20), 20);
+  ctx.check('work cycle 15 -> 1200000 ms', reconcileWorkCycleMs(15), 20 * 60 * 1000);
+  ctx.check('work cycle 30 -> 1800000 ms', reconcileWorkCycleMs(30), 30 * 60 * 1000);
+  ctx.check('work cycle 1440 -> 86400000 ms', reconcileWorkCycleMs(1440), 1440 * 60 * 1000);
+  ctx.check('every preset actual cycle >= 20 minutes',
+    PRESETS.every((m) => reconcileWorkCycleMs(m) >= 20 * 60 * 1000), true);
+  ctx.check('option label for 15 stays 15 分钟 (not rewritten)', reconcileIntervalLabel(15), '15 分钟');
+}
+
+// ---------------------------------------------------------------------------
+// 用例：ReconcileNotifyModel.ets（与镜像 reconcile_schedule_logic_check.py 的
+// 通知标题 / 正文拼装 / 开关判定段同用例）
+// ---------------------------------------------------------------------------
+
+function reconcileNotifyCase(N, M, ctx) {
+  const diff = (kind, title = '标题', detail = '说明') => new M.DiffItem(kind, title, 0, null, null, detail);
+  const notifyBody = N.reconcileNotifyBody;
+
+  ctx.check('RECONCILE_NOTIFY_ID = 1002', N.RECONCILE_NOTIFY_ID, 1002);
+  ctx.check('notify title', N.reconcileNotifyTitle('缺 1 · 多 2'), '日历和待办清单对不上：缺 1 · 多 2');
+
+  // ---------- 通知正文拼装 ----------
+  const one = [diff(0, '交作业', '日历里没有这条')];
+  ctx.check('body 1 diff', notifyBody(3, 2, one),
+    '清单 3 条 · 日历 2 条\n〔缺〕交作业　日历里没有这条\n点这里去补齐或清理');
+  const five = Array.from({ length: 5 }, (_, k) => diff(k % 4, '标题' + k, '说明' + k));
+  const body5 = notifyBody(10, 11, five);
+  ctx.check('body 5 diffs has no rest line', body5.includes('…还有'), false);
+  ctx.check('body 5 diffs has 7 lines', body5.split('\n').length, 7);
+  ctx.check('body 5 diffs line1', body5.split('\n')[1], '〔缺〕标题0　说明0');
+  ctx.check('body 5 diffs last line', body5.split('\n')[body5.split('\n').length - 1], '点这里去补齐或清理');
+  const six = Array.from({ length: 6 }, (_, k) => diff(k % 4, '标题' + k, '说明' + k));
+  const body6 = notifyBody(10, 11, six);
+  ctx.check('body 6 diffs rest = 1', body6.split('\n')[body6.split('\n').length - 2], '…还有 1 条，点开看全部');
+  ctx.check('body 6 diffs only first 5 listed', body6.includes('标题5'), false);
+  ctx.check('body 6 diffs 8 lines', body6.split('\n').length, 8);
+  const ten = Array.from({ length: 10 }, (_, k) => diff(k % 4, '标题' + k, '说明' + k));
+  const body10 = notifyBody(10, 11, ten);
+  ctx.check('body 10 diffs rest = 5', body10.split('\n')[body10.split('\n').length - 2], '…还有 5 条，点开看全部');
+  const badges = notifyBody(1, 1, [diff(0), diff(1), diff(2), diff(3)]);
+  ctx.check('body badge 缺', badges.includes('〔缺〕标题　说明'), true);
+  ctx.check('body badge 改', badges.includes('〔改〕标题　说明'), true);
+  ctx.check('body badge 多', badges.includes('〔多〕标题　说明'), true);
+  ctx.check('body badge 删', badges.includes('〔删〕标题　说明'), true);
+  ctx.check('body header', notifyBody(12, 34, one).split('\n')[0], '清单 12 条 · 日历 34 条');
+  ctx.check('body full-width space between title and detail', notifyBody(1, 1, one).includes('　'), true);
+  ctx.check('body full-width brackets',
+    notifyBody(1, 1, one).includes('〔') && notifyBody(1, 1, one).includes('〕'), true);
+
+  // ---------- 开关判定 ----------
+  ctx.check('run true+true', N.shouldRunScheduledReconcile(true, true), true);
+  ctx.check('run true+privacy false', N.shouldRunScheduledReconcile(true, false), false);
+  ctx.check('run enabled false', N.shouldRunScheduledReconcile(false, true), false);
+  ctx.check('run both false', N.shouldRunScheduledReconcile(false, false), false);
+  ctx.check('notify all ok', N.shouldNotifyReconcile(true, true, true, 1), true);
+  ctx.check('notify switch off', N.shouldNotifyReconcile(false, true, true, 1), false);
+  ctx.check('notify permission off', N.shouldNotifyReconcile(true, false, true, 1), false);
+  ctx.check('notify run failed', N.shouldNotifyReconcile(true, true, false, 1), false);
+  ctx.check('notify no diffs', N.shouldNotifyReconcile(true, true, true, 0), false);
+  ctx.check('notify negative diffs', N.shouldNotifyReconcile(true, true, true, -1), false);
+}
+
+// ---------------------------------------------------------------------------
+// 主流程：复制 → 导入 → 逐模块跑 → 汇总 → 清理
+// ---------------------------------------------------------------------------
+
+const MODULES = [
+  {
+    key: 'QuickParse.ets',
+    deps: ['TodoModel'],
+    sources: [
+      [SOURCE.quickParse, 'QuickParse.ts', [["from '../model/TodoModel'", "from './TodoModel.ts'"]]],
+      [SOURCE.todoModel, 'TodoModel.ts', []],
+    ],
+    note: '跨天 4 + 旧回归 25；多行用例由脚本按镜像同规则拆行后调用真实 quickParse',
+    suite: (load, ctx) => quickParseCases(load('QuickParse'), ctx),
+  },
+  {
+    key: 'HomeEvents.ets',
+    deps: ['TodoModel'],
+    sources: [
+      [SOURCE.homeEvents, 'HomeEvents.ts', [["from '../model/TodoModel'", "from './TodoModel.ts'"]]],
+      [SOURCE.todoModel, 'TodoModel.ts', []],
+    ],
+    note: '合并/去重/managed 优先/排序、fromEventInfo floor、timeText、durationText、allDayDays 边界',
+    suite: (load, ctx) => homeEventsCase(
+      { HomeEvents: load('HomeEvents'), TodoItem: load('TodoModel').TodoItem }, ctx),
+  },
+  {
+    key: 'ReconcileSettings.ets',
+    deps: [],
+    sources: [
+      [SOURCE.reconcileSettings, 'ReconcileSettings.ts', []],
+    ],
+    note: '导出常量/默认值、间隔预设/补入/标签、后台实际周期 ≥20 分钟',
+    suite: (load, ctx) => reconcileSettingsCase(load('ReconcileSettings'), ctx),
+  },
+  {
+    key: 'ReconcileNotifyModel.ets',
+    deps: ['ReconcileModel', 'TodoModel'],
+    sources: [
+      [SOURCE.reconcileNotify, 'ReconcileNotifyModel.ts', [["from './ReconcileModel'", "from './ReconcileModel.ts'"]]],
+      [SOURCE.reconcileModel, 'ReconcileModel.ts', [
+        ["from '../theme/Theme'", "from './ThemeStub.ts'"],
+        ["from './TodoModel'", "from './TodoModel.ts'"],
+      ]],
+      [SOURCE.todoModel, 'TodoModel.ts', []],
+    ],
+    note: '通知标题/正文（前 5 条 + 剩余条数 + 末行）、开关/权限/运行/差异门槛；Theme 仅用空常量桩',
+    suite: (load, ctx) => reconcileNotifyCase(
+      load('ReconcileNotifyModel'), load('ReconcileModel'), ctx),
+  },
+];
+
+let exitCode = 0;
+let cleanupOk = true;
+
+console.log('== 鸿蒙纯逻辑 .ets 实跑核对（Node 类型剥离；不是 ArkTS 单测、不是真机） ==');
+console.log('Node: ' + process.version);
+console.log('仓库: ' + repo);
+console.log('临时目录: ' + runDir + (keepTemp ? '（--keep-temp，结束后保留）' : '（结束后自动删除）'));
+
+try {
+  mkdirSync(srcDir, { recursive: true });
+  writeFileSync(join(runDir, 'package.json'), '{"type":"module"}\n', 'utf8');
+
+  // 常量桩：ReconcileModel 只在 diffInk/diffColor 里用 T，本核对不调用那两个函数。
+  writeFileSync(join(srcDir, 'ThemeStub.ts'), 'export const T = {};\n', 'utf8');
+
+  // 去重复制：同一依赖（TodoModel / ReconcileModel）只复制一次。
+  const copied = new Map();
+  const outNameToKey = {
+    'QuickParse.ts': 'QuickParse',
+    'HomeEvents.ts': 'HomeEvents',
+    'ReconcileSettings.ts': 'ReconcileSettings',
+    'ReconcileNotifyModel.ts': 'ReconcileNotifyModel',
+    'TodoModel.ts': 'TodoModel',
+    'ReconcileModel.ts': 'ReconcileModel',
+  };
+  const loaded = {};
+  const loadErrors = {};
+
+  console.log('读取仓库真实源文件 → 复制到临时目录（只改 import 路径，不改逻辑）：');
+  for (const mod of MODULES) {
+    for (const [relSource, outName, rewrites] of mod.sources) {
+      if (copied.has(outName)) {
+        continue;
+      }
+      const info = copyTransformed(relSource, outName, rewrites);
+      copied.set(outName, info);
+      console.log('  ' + relSource + '  sha256=' + info.sha256.slice(0, 16) + '…  ' + info.lines +
+        ' 行  导入改写 ' + info.rewrites + ' 处 → ' + outName);
+    }
+  }
+
+  for (const [outName, key] of Object.entries(outNameToKey)) {
+    try {
+      loaded[key] = await import(pathToFileURL(join(srcDir, outName)).href);
+    } catch (e) {
+      loadErrors[key] = e;
+    }
+  }
+  const results = [];
+  for (const mod of MODULES) {
+    const checker = makeChecker(mod.key);
+    let unrun = null;
+    if (loadErrors[mod.key]) {
+      unrun = '导入失败：' + errText(loadErrors[mod.key]);
+    }
+    if (unrun === null) {
+      for (const dep of mod.deps) {
+        if (loadErrors[dep]) {
+          unrun = '依赖 ' + dep + ' 导入失败：' + errText(loadErrors[dep]);
+          break;
+        }
+      }
+    }
+    if (unrun === null) {
+      try {
+        mod.suite((name) => loaded[name], checker);
+      } catch (e) {
+        unrun = '用例执行中断：' + errText(e);
+      }
+    }
+    const total = checker.state.passed + checker.state.failed.length;
+    const result = {
+      key: mod.key,
+      status: unrun !== null ? 'unrun' : (checker.state.failed.length > 0 ? 'fail' : 'pass'),
+      passed: checker.state.passed,
+      total: total,
+      failed: checker.state.failed,
+      unrun: unrun,
+      note: mod.note,
+    };
+    results.push(result);
+    if (result.status === 'pass') {
+      console.log('[' + mod.key + '] PASS ' + result.passed + '/' + result.total + '  （' + mod.note + '）');
+    } else if (result.status === 'fail') {
+      console.log('[' + mod.key + '] FAIL ' + result.passed + '/' + result.total + '  （' + mod.note + '）');
+      for (const line of result.failed) {
+        console.log('  ' + line);
+      }
+    } else {
+      console.log('[' + mod.key + '] 跑不动：' + unrun + '  （已通过 ' + result.passed + ' 条，不计为 PASS）');
+    }
+  }
+
+  console.log('== 汇总 ==');
+  let sumPassed = 0;
+  let sumTotal = 0;
+  for (const r of results) {
+    const width = 26;
+    const pad = r.key.length < width ? r.key + ' '.repeat(width - r.key.length) : r.key;
+    if (r.status === 'unrun') {
+      console.log('  ' + pad + ' 跑不动：' + r.unrun);
+    } else {
+      console.log('  ' + pad + ' PASS ' + r.passed + '/' + r.total);
+      sumPassed += r.passed;
+      sumTotal += r.total;
+    }
+  }
+  console.log('  合计 PASS ' + sumPassed + '/' + sumTotal);
+  for (const r of results) {
+    if (r.status !== 'pass') {
+      exitCode = 1;
+    }
+  }
+  if (sumTotal === 0) {
+    exitCode = 1;
+  }
+} catch (e) {
+  console.log('运行失败（复制/准备阶段）：' + (e && e.stack ? e.stack : String(e)));
+  exitCode = 1;
+} finally {
+  if (!keepTemp) {
+    try {
+      rmSync(runDir, { recursive: true, force: true });
+    } catch (e) {
+      cleanupOk = false;
+      console.log('临时目录清理失败：' + errText(e));
+    }
+  }
+  const stillThere = existsSync(runDir);
+  if (!keepTemp && stillThere) {
+    cleanupOk = false;
+  }
+  console.log('临时目录' + (keepTemp ? '保留' : (stillThere ? '仍在（清理失败）' : '已清理')) + '：' + runDir);
+  if (!cleanupOk) {
+    exitCode = 1;
+  }
+}
+
+process.exitCode = exitCode;

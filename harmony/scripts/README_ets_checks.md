@@ -1,0 +1,92 @@
+# 鸿蒙纯逻辑 `.ets` 实跑核对（`run_ets_checks.ps1`）
+
+## 它替你干什么
+
+鸿蒙端没有可直接执行的 ArkTS 单测目录；以前只有 Python 镜像（把规则再抄一遍）和 hvigor 编译。这个命令把 2027-01-01 独立审查员临时用过的手法固化下来：**把仓库真实 `.ets` 复制到临时目录、只改 import 路径、用 Node 24 的类型剥离直接执行真实函数，并逐条断言**。
+
+它只能证明“这些纯函数在 Node/JS 语义下的行为与用例一致”：**不是 ArkTS 单测、不编译 ArkTS、不跑界面、不读系统日历/偏好、不上真机**。接受它，是因为它比镜像多一层“跑的是真实源码”的证据；它替代不了真机验收。
+
+## 用法（一条命令）
+
+在仓库根目录（或任意目录用完整路径）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File harmony\scripts\run_ets_checks.ps1
+```
+
+可选参数：
+
+- `-NodePath <node.exe>`：指定 Node 24+。默认按顺序找：`D:\deepseek-harness\_tmp\ohos-sign\clt26full\command-line-tools\tool\node\node.exe`（2027-01-01 核对的 v24.14.1）→ 环境变量 `BN_NODE` → PATH 上的 `node`。只接受 v24 及以上（类型剥离从 v24 起默认开启）。
+- `-RepoRoot <path>`：指定仓库根目录；默认按脚本位置向上推两级，不依赖当前目录。
+- `-KeepTemp`：保留本次临时目录供排查，用完自己删。
+
+**退出码**：`0` = 全部模块都执行且全部 PASS；`1` = 有断言失败 / 模块跑不动 / 临时目录清理失败；`2` = 找不到 Node 24+ 或内部执行器缺失。
+
+## 覆盖哪些模块（2027-01-01 共 158 条）
+
+| 模块（仓库真实源文件） | 条数 | 覆盖内容 |
+|---|---|---|
+| `harmony/entry/src/main/ets/parser/QuickParse.ets` | 29 | 与镜像 `quickparse_crossday_logic_check.py` 同用例的 29 条解析（跨天 4 条 + 旧回归 25 条），每条用例算 1 个 PASS。多行用例（镜像的 `parseFirstLine`）鸿蒙没有该函数，由执行器按镜像同规则拆行后逐行调用真实 `quickParse`。镜像第 30 条提示词用例在 `TodoAiExtractor.ets`，不在本命令范围。 |
+| `harmony/entry/src/main/ets/data/HomeEvents.ets` | 47 | `mergeHome`（并集 / 按 id 去重 / managed 优先 / 按 startMillis 升序）、`mergeManaged`（own 优先、非正与非数字 eventId 跳过、loaded 缺项只跳过、升序）、`fromEventInfo`（floor 分钟、至少 1 分钟：90 秒 / 0 / 负时长、保留 repeat/allDay）、`timeText`（全天 / HH:mm）、`durationText`（N 天 / N 分、重复后缀）、`allDayDays` 边界（0 / 5 / 1440 / 1441 / 2880 / 负值）、纳入后首页出现且 managed 优先。 |
+| `harmony/entry/src/main/ets/model/ReconcileSettings.ets` | 54 | 导出常量与默认值（三个偏好键、默认 30、下限 15、后台下限 20、预设列表）、`normalizeReconcileInterval`（30 / 15 / 14 / 0 / -5 / 1440 / 30.9 / 20 / NaN / Infinity / 非数字 / bool）、`reconcileIntervalOptions`（预设原样、补入 20 / 17 / 2880、去重升序）、`reconcileIntervalLabel`（15～2880、100、1500、2160）、`reconcileWorkMinutes` 与 `reconcileWorkCycleMs`（全部预设及 15 / 14 / 20，实际后台周期 ≥20 分钟）。 |
+| `harmony/entry/src/main/ets/model/ReconcileNotifyModel.ets` | 28 | 通知 ID、标题、正文拼装（首行「清单 N 条 · 日历 M 条」、前 5 条〔缺/改/多/删〕与全角空格、恰 5 条不加剩余行、6 / 10 条的剩余行且只列前 5、末行「点这里去补齐或清理」）、`shouldRunScheduledReconcile` 4 种组合、`shouldNotifyReconcile` 6 种（开关 / 权限 / 本轮成功 / 差异数 >0）。 |
+
+合计 **158 条**；各模块条数以命令实际输出为准，用例增删时同步更新本节。
+
+## 怎么保证跑的是仓库真实 `.ets`
+
+- 每次运行都打印读到的源文件相对路径、`sha256` 前 16 位、行数、导入改写处数；源文件不存在直接失败。
+- 临时副本只改 import 路径（去掉 `.ets` 扩展名并指向临时目录里的 `.ts`）：`QuickParse.ets`、`HomeEvents.ets`、`ReconcileNotifyModel.ets` 各 1 处；`TodoModel.ets` 原样复制 0 处；`ReconcileModel.ets` 2 处（`Theme` 换成空常量桩、`TodoModel` 指向临时副本）。改写次数不符合预期（比如源码头变了）会直接报「import 改写失败」，不会静默跑旧路径。
+- `ReconcileModel.ets` 只在 `diffInk` / `diffColor` 里用 `T`，本命令不调用那两个函数，所以 `Theme` 用空对象常量桩；通知正文用到的 `diffBadge` 是真实 `ReconcileModel.ets` 里的函数。
+- 断言全部在 `ets_checks.mjs` 里；临时副本里没有任何用例。
+
+## 不覆盖什么（如实列）
+
+- **不是 ArkTS 单测**：不经过 ArkTS 编译器、不验类型、不验 ArkUI / 资源 / 系统 API。
+- 不覆盖任何页面 / 服务 / 存储 / 权限 / 通知发送 / WorkScheduler 调度 / 跨进程锁逻辑。
+- 不覆盖 `ReconcileModel.compare` 及其他非目标函数；不覆盖 `HomeEvents` 之外的 `TodoModel` 分组 / 格式化；不覆盖 Python 镜像里 B1 / B2 的调度与锁用例（它们镜像的不是这四个文件里的函数）；不覆盖 `TodoAiExtractor` 提示词。
+- 不覆盖真机（本次无设备，`hdc` 为空）。
+- 日期期望按执行机器的本地时间构造，与镜像一致（目标环境为中国时区、无夏令时）。
+- 不联网、不装依赖、不读日历 / 偏好；只读仓库 `.ets`、只写 `_tmp\` 临时目录。
+
+## 临时目录怎么处理
+
+- 每次在仓库 `_tmp\ets_checks_<进程号>_<时间戳>\` 下建临时目录，结束时 Node 在 `finally` 里删除；`run_ets_checks.ps1` 再核对 `_tmp` 下 `ets_checks_*` 本次残留为 0 个（不为 0 会尝试清理并把退出码置 1）。
+- 不碰 `_tmp` 下其他目录；若 `_tmp` 原本不存在且运行后为空，会顺手删掉 `_tmp`。
+- 想保留排查加 `-KeepTemp`，脚本会打印保留的目录路径，用完手动删。
+- `run_ets_checks.ps1` 保存为 **UTF-8 with BOM**（Windows PowerShell 5.1 不认无 BOM 的 UTF-8 中文）；`ets_checks.mjs` 是 UTF-8。
+
+## 失败时怎么看
+
+- `FAIL [模块] 用例名 | ...`：断言失败，会给出 `actual=` / `expected=`（字符串带引号，对象用 inspect）。
+- `跑不动：导入失败：...`：临时副本 import 失败（源码 import 变了、Node 版本太低、写法不是可擦除类型等）；`依赖 X 导入失败` 是连带失败。跑不动的模块**不计 PASS**，退出码 1。
+- `import 改写失败：... 出现 N 次（期望 1 次）`：源码头变了，去 `ets_checks.mjs` 的 `MODULES` / `sources` 更新对应 `from` 字符串。
+- `源文件不存在：...`：`-RepoRoot` 指错了或文件被删。
+- 退出码 2：看 `跳过 ...（版本 ... 不是 Node 24+）`；找不到 Node 时用 `-NodePath` 或 `BN_NODE` 指定。
+
+## 红 → 绿自检（不改仓库源码）
+
+把执行器复制一份到 `_tmp`，只把副本里 QuickParse 的一条期望值改坏，再临时目录里跑；坏值只存在于那份临时副本，跑完删掉。以下 PowerShell 可直接粘贴（在仓库根目录）：
+
+```powershell
+$repo = (Get-Location).Path
+$node = 'D:\deepseek-harness\_tmp\ohos-sign\clt26full\command-line-tools\tool\node\node.exe'
+$demo = Join-Path $repo '_tmp\ets_red_demo'
+New-Item -ItemType Directory -Force -Path $demo | Out-Null
+$text = Get-Content -Raw -Encoding UTF8 harmony\scripts\ets_checks.mjs
+Set-Content -Encoding UTF8 (Join-Path $demo 'ets_checks.mjs') $text.Replace("'去图书馆'", "'故意改坏'")
+& $node (Join-Path $demo 'ets_checks.mjs') --repo $repo --tmp-root (Join-Path $repo '_tmp')
+$LASTEXITCODE   # 预期 1
+Remove-Item -Recurse -Force $demo
+
+powershell -NoProfile -ExecutionPolicy Bypass -File harmony\scripts\run_ets_checks.ps1
+$LASTEXITCODE   # 预期 0
+```
+
+预期红：`[QuickParse.ets] FAIL 28/29`、`FAIL [QuickParse.ets] 跨天区间 周四晚八点到周五早四点 | ... actual="去图书馆" expected="故意改坏"`、`合计 PASS 157/158`、退出码 1；然后正常命令退出码 0、`合计 PASS 158/158`。
+
+## 维护约定
+
+- 新增 / 调整用例只改 `ets_checks.mjs`，对照镜像脚本抄用例；**不改镜像脚本**（卡要求用例与镜像一致，镜像仍留作静态对照）。
+- 每次运行会打印各模块 PASS 数 / 总数与合计；条数变化时同步更新本 README。
+- 任何地方都不要把本命令的结果写成 ArkTS 单测或真机验证。
