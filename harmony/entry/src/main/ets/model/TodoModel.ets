@@ -10,14 +10,18 @@ export class TodoItem {
   durationMinutes: number = 0;
   note: string = '';
   repeat: string = '不重复';
+  /** 系统日历的全天事件：首页显示「全天 / N 天」而不是点钟。默认 false 不破旧构造（对齐 Android TodoItem.allDay）。 */
+  allDay: boolean = false;
 
-  constructor(id: string, title: string, startMillis: number, durationMinutes: number, note: string, repeat: string) {
+  constructor(id: string, title: string, startMillis: number, durationMinutes: number, note: string, repeat: string,
+    allDay: boolean = false) {
     this.id = id;
     this.title = title;
     this.startMillis = startMillis;
     this.durationMinutes = durationMinutes;
     this.note = note;
     this.repeat = repeat;
+    this.allDay = allDay;
   }
 }
 

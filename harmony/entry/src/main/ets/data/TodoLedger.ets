@@ -18,6 +18,8 @@ const PREFS_NAME = 'bellnote_harmony';
 
 /** 账本 JSON 键（Preferences 里是一条 string）。 */
 export const LEDGER_KEY = 'todo_ledger';
+/** 纳入管理的账本来源（对齐 Android TodoStore.SOURCE_BASELINE）；首次对账基线导入也用它。 */
+export const SOURCE_BASELINE = 'baseline';
 /** 首次对账基线导入是否已做（与 Android Prefs.KEY_BASELINE_DONE 同名）。 */
 export const LEDGER_BASELINE_KEY = 'reconcile_baseline_done';
 /** 上次对账时间 / 摘要（与 Android Prefs 同名，HealthPage「最近状态」会读它们）。 */
@@ -104,6 +106,29 @@ export async function saveLedger(ctx: common.UIAbilityContext, list: LedgerEntry
     hilog.error(LOG_DOMAIN, LOG_TAG, 'saveLedger error=%{public}s', JSON.stringify(e));
     return false;
   }
+}
+
+/**
+ * 活跃账本行里「已经绑了系统日历事件」的 eventId 集合（对齐 Android TodoStore.activeEventIds）。
+ * 读账本失败返回 null（不能当空集：首页会丢已纳入项、对账会误判）。空 / '0' / 非正数不算。
+ */
+export async function activeLedgerEventIds(ctx: common.UIAbilityContext): Promise<Set<string> | null> {
+  const list = await loadLedger(ctx);
+  if (list === null) {
+    return null;
+  }
+  const out: Set<string> = new Set<string>();
+  for (let i = 0; i < list.length; i++) {
+    const id = list[i].eventId;
+    if (id.length === 0 || id === '0') {
+      continue;
+    }
+    const n = Number(id);
+    if (Number.isFinite(n) && n > 0) {
+      out.add(id);
+    }
+  }
+  return out;
 }
 
 /**

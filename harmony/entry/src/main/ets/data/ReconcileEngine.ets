@@ -1,7 +1,8 @@
 /**
  * 对账引擎 —— 对齐 Android 3.22.0 ReconcileRunner.check + Reconciler.run / applyMissing / applyExtra /
  * applyChanged / applyRemoved 的真实行为：
- *   1) 读本应用写进系统日历的事件（loadCalendarTodos；读失败 → error='calendar'，绝不当作「日历没有」）；
+ *   1) 读本应用管理的日历事件：own ∪ 账本里活跃 eventId 对应的已纳入项（loadManagedCalendarTodos；
+ *      读失败 → error='calendar' 或 'ledger'，绝不当作「日历没有」；对齐 Android 58a5757 的 queryManagedEvents）；
  *   1b) 先把上一轮没写完的「日历成功、账本没成功」pending 按 identifier 收尾；收不完就整轮报错（error='pending'），
  *       绝不拿旧账本去算「多 / 已删」并启用修复；
  *   2) 读本地账本（Preferences todo_ledger；读失败/结构不对 → error='ledger'）；
@@ -13,9 +14,9 @@
  * 已知对齐差异（如实记录）：compare 与 Android Reconciler 一样只比 标题/开始时间/时长/重复，不比 note。
  */
 import { common } from '@kit.AbilityKit';
-import { loadCalendarTodos } from './CalendarStore';
+import { loadManagedCalendarTodos } from './CalendarStore';
 import {
-  baselineDone, LEDGER_BASELINE_KEY, loadLedger, saveLedger, saveLastReconcile, setBaselineDone
+  activeLedgerEventIds, baselineDone, LEDGER_BASELINE_KEY, loadLedger, saveLedger, saveLastReconcile, setBaselineDone
 } from './TodoLedger';
 import {
   addTodoWithLedgerCore, deleteTodoWithLedgerCore, recoverPendingTodoOps, TodoOpResult, updateTodoWithLedgerCore
@@ -71,7 +72,13 @@ function nextLedgerId(list: LedgerEntry[]): number {
 
 /** 跑一次完整对账（读日历 → 收尾 pending → 读账本 → 首次基线导入 → 比对 → 记上次对账时间/摘要）。 */
 export async function runReconcile(ctx: common.UIAbilityContext): Promise<ReconcileRunResult> {
-  const cal = await loadCalendarTodos(ctx);
+  // 对账的「日历侧」= managed（own ∪ 已纳入），不是全部可访问日历（对齐 Android queryManagedEvents）
+  const ids = await activeLedgerEventIds(ctx);
+  if (ids === null) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'runReconcile ledger read failed (event ids)');
+    return new ReconcileRunResult(false, 'ledger', null);
+  }
+  const cal = await loadManagedCalendarTodos(ctx, ids);
   if (!cal.ok) {
     hilog.error(LOG_DOMAIN, LOG_TAG, 'runReconcile calendar read failed');
     return new ReconcileRunResult(false, 'calendar', null);
@@ -85,7 +92,12 @@ export async function runReconcile(ctx: common.UIAbilityContext): Promise<Reconc
   let calItems = cal.items;
   if (rec.recovered > 0) {
     // 收尾可能改动了日历（清重复旧事件）/ 至少改动了账本：重新读一遍日历再比
-    const again = await loadCalendarTodos(ctx);
+    const idsAgain = await activeLedgerEventIds(ctx);
+    if (idsAgain === null) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'runReconcile ledger reread failed (event ids)');
+      return new ReconcileRunResult(false, 'ledger', null);
+    }
+    const again = await loadManagedCalendarTodos(ctx, idsAgain);
     if (!again.ok) {
       hilog.error(LOG_DOMAIN, LOG_TAG, 'runReconcile calendar reread failed');
       return new ReconcileRunResult(false, 'calendar', null);

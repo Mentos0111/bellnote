@@ -5,9 +5,10 @@ import { http } from '@kit.NetworkKit';
 import { camera, cameraPicker } from '@kit.CameraKit';
 import { fileIo as fs, fileUri } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { ensureCalendarAccess, loadCalendarTodos } from '../data/CalendarStore';
+import { CalendarLoadResult, ensureCalendarAccess, loadHomeCalendarTodos } from '../data/CalendarStore';
+import { durationText, timeText } from '../data/HomeEvents';
 import {
-  alignedNextHour, clock, dayLabel, defaultEditStart, EXPIRED_LABEL, fullTime, groupByDay, GroupedTodos,
+  alignedNextHour, dayLabel, defaultEditStart, EXPIRED_LABEL, fullTime, groupByDay, GroupedTodos,
   humanize, isGroupCollapsed, MANUAL_DEFAULT_DURATION_MINUTES, newId, progressFraction, progressLabel,
   REPEAT_LABELS, TodoItem, TodoRow, todayProgress, TODAY_LABEL
 } from '../model/TodoModel';
@@ -496,6 +497,16 @@ struct Index {
     }
   }
 
+  /**
+   * 首页读取：managed（本应用待办 ∪ 已纳入管理的项，不限时间）∪ 范围内全部可访问日历事件；
+   * 窗口对齐 Android MainActivity.refresh（过去 7 天 ~ 未来 120 天）。
+   */
+  private async loadHomeList(): Promise<CalendarLoadResult> {
+    const ctx = getContext(this) as common.UIAbilityContext;
+    const now = Date.now();
+    return await loadHomeCalendarTodos(ctx, now - 7 * 86400000, now + 120 * 86400000);
+  }
+
   private async loadTodos(): Promise<void> {
     const ctx = getContext(this) as common.UIAbilityContext;
     try {
@@ -517,7 +528,7 @@ struct Index {
       this.restoreScrollSoon();
       return;
     }
-    const first = await loadCalendarTodos(ctx);
+    const first = await this.loadHomeList();
     if (!first.ok) {
       this.loaded = true;
       this.toast('读取日历失败，请稍后重试');
@@ -531,7 +542,7 @@ struct Index {
     if (!pendingClean) {
       hilog.warn(0x0001, 'BellnoteTodoOp', 'loadTodos pending not clean remaining=%{public}d', rec.remaining);
     } else if (rec.recovered > 0) {
-      const again = await loadCalendarTodos(ctx);
+      const again = await this.loadHomeList();
       if (again.ok) {
         list = again.items;
       }
@@ -559,7 +570,7 @@ struct Index {
           }
           await this.prefs.put('todos', JSON.stringify(left));
           await this.prefs.flush();
-          const reloaded = await loadCalendarTodos(ctx);
+          const reloaded = await this.loadHomeList();
           if (reloaded.ok) {
             list = reloaded.items;
           }
@@ -923,7 +934,7 @@ struct Index {
         this.screen = 'home';
       }
       this.stashUi();
-      const recoveredList = await loadCalendarTodos(ctx);
+      const recoveredList = await this.loadHomeList();
       if (recoveredList.ok) {
         this.todos = recoveredList.items;
       }
@@ -974,7 +985,7 @@ struct Index {
     if (!policyOk) {
       this.toast('待办已保存，但同步设置没保存成功；请到「跨设备同步」检查后再编辑一次');
     }
-    const refreshed = await loadCalendarTodos(ctx);
+    const refreshed = await this.loadHomeList();
     if (refreshed.ok) {
       this.todos = refreshed.items;
     }
@@ -1036,7 +1047,7 @@ struct Index {
       return;
     }
     this.toast('已删除');
-    const refreshed = await loadCalendarTodos(ctx);
+    const refreshed = await this.loadHomeList();
     if (refreshed.ok) {
       this.todos = refreshed.items;
     }
@@ -1453,7 +1464,7 @@ struct Index {
   private async refreshTodosFromCalendar(): Promise<void> {
     try {
       const ctx = getContext(this) as common.UIAbilityContext;
-      const r = await loadCalendarTodos(ctx);
+      const r = await this.loadHomeList();
       if (r.ok) {
         this.todos = r.items;
       }
@@ -1649,11 +1660,6 @@ struct Index {
     return progressLabel(item.startMillis, item.durationMinutes, Date.now());
   }
 
-  private durationLine(item: TodoItem): string {
-    const suffix = item.repeat === '不重复' || item.repeat.length === 0 ? '' : ' · ' + item.repeat;
-    return item.durationMinutes.toString() + ' 分' + suffix;
-  }
-
   private todayRatio(): number {
     return todayProgress(this.todos, Date.now()).ratio();
   }
@@ -1715,13 +1721,13 @@ struct Index {
     Stack({ alignContent: Alignment.BottomStart }) {
       Row() {
       Column() {
-        Text(clock(it.startMillis))
+        Text(timeText(it))
           .fontSize(16)
           .fontWeight(FontWeight.Bold)
           .fontColor(T.primary)
           .letterSpacing(0.32)
           .maxLines(1)
-        Text(this.durationLine(it))
+        Text(durationText(it))
           .fontSize(11)
           .fontColor(T.textSecondary)
           .margin({ top: 2 })
@@ -1844,7 +1850,7 @@ struct Index {
             }
           }
         }, (row: TodoRow) => row.item !== null
-          ? 'i:' + row.item.id + ':' + row.item.startMillis.toString() + ':' + row.item.title + ':' + row.item.durationMinutes.toString() + ':' + row.item.note + ':' + row.item.repeat
+          ? 'i:' + row.item.id + ':' + row.item.startMillis.toString() + ':' + row.item.title + ':' + row.item.durationMinutes.toString() + ':' + row.item.note + ':' + row.item.repeat + ':' + (row.item.allDay ? '1' : '0')
           : 'h:' + row.label + ':' + row.count.toString() + ':' + (row.collapsed ? '1' : '0'))
       }
       .width('100%')
@@ -2640,10 +2646,16 @@ struct Index {
           onBack: () => {
             this.screen = 'home';
             this.stashUi();
+            // 首页现在显示全部可访问日历事件；在「全部日程」里纳入/删过之后回来要重读（读失败保留旧列表）
+            this.refreshTodosFromCalendar();
           },
           onEdit: (item: TodoItem) => {
             this.editReturnScreen = 'allEvents';
             this.openEditExisting(item);
+          },
+          onAdopted: () => {
+            // 纳入成功只写了账本：后台按合并口径重读首页，回首页立刻能认到这条
+            this.refreshTodosFromCalendar();
           }
         })
       } else if (this.isWide()) {

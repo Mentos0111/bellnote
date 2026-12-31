@@ -13,7 +13,7 @@
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { loadLedger } from '../data/TodoLedger';
-import { SyncVersion, TodoContent, KIND_BELLNOTE } from './SyncModels';
+import { SyncVersion, TodoContent, KIND_BELLNOTE, validateContent } from './SyncModels';
 import { SyncLedger } from './SyncMath';
 import { SpaceDoc, SpaceDocCodec, SyncVisibility, ROLE_PENDING } from './SpaceDoc';
 
@@ -194,6 +194,43 @@ export async function isSyncConflictForEvent(ctx: common.UIAbilityContext, event
 
 export async function isSyncConflictForLedgerId(ctx: common.UIAbilityContext, ledgerId: number): Promise<boolean> {
   return (await syncBlockCodeForLedgerId(ctx, ledgerId)).length > 0;
+}
+
+/**
+ * 「纳入 Bellnote 管理」这类只写账本、不写日历的本地入口预检（对齐 Android SyncLocalHook /
+ * LocalWritePrecheck 对 TodoStore.record 的保护，规则与本文件其它入口一致）：
+ *   ''                      = 允许（未开启同步 / 检查通过）
+ *   'sync-state-unreadable' = 已开启同步但版本 / 空间状态 / 设备号读不出来 → 保守拒绝
+ *   'pending-role'          = 待分配 → 拒绝
+ *   'conflict-pending'      = 将要更新的账本行冲突未决 → 拒绝（新行没有旧版本，不会冲突）
+ *   'invalid-content'       = 内容不符合同步限制 → 拒绝
+ * existingLedgerId < 0 表示这次会新增一行账本（不查冲突，只查同步状态可读 / 角色 / 内容）。
+ * 只读，不写任何文件。
+ */
+export async function syncBlockCodeForAdopt(ctx: common.UIAbilityContext, existingLedgerId: number,
+  content: TodoContent): Promise<string> {
+  try {
+    const st = await loadGuardState(ctx);
+    if (!st.enabled) {
+      return '';
+    }
+    if (st.ids === null) {
+      return 'sync-state-unreadable';
+    }
+    const roleCode = await syncRoleBlockForAdd(ctx);
+    if (roleCode.length > 0) {
+      return roleCode;
+    }
+    if (existingLedgerId >= 0) {
+      const conflictCode = await blockCodeByLedgerId(ctx, existingLedgerId);
+      if (conflictCode.length > 0) {
+        return conflictCode;
+      }
+    }
+    return validateContent(content) === '' ? '' : 'invalid-content';
+  } catch (e) {
+    return 'sync-state-unreadable';
+  }
 }
 
 /**

@@ -20,10 +20,15 @@ import {
   findOwnTodoByIdentifier, settleCalendarPending, updateCalendarTodo, CAL_WRITE_FAILED, CAL_WRITE_UNVERIFIED
 } from './CalendarStore';
 import {
-  ledgerAfterUpdate, ledgerAttachById, LEDGER_WRITE_FAILED, LEDGER_WRITE_OK, ledgerRemoveByEventId, recordLedgerNew
+  ledgerAfterUpdate, ledgerAttachById, LEDGER_WRITE_FAILED, LEDGER_WRITE_OK, ledgerRemoveByEventId, loadLedger,
+  recordLedgerNew, SOURCE_BASELINE
 } from './TodoLedger';
 import { TodoItem } from '../model/TodoModel';
-import { syncBlockCodeForEvent, syncRoleBlockForAdd, syncRoleBlockForEvent } from '../sync/SyncGuard';
+import { sameTitle } from '../model/ReconcileModel';
+import { TodoContent } from '../sync/SyncModels';
+import {
+  syncBlockCodeForAdopt, syncBlockCodeForEvent, syncRoleBlockForAdd, syncRoleBlockForEvent
+} from '../sync/SyncGuard';
 import { SYNC_GATE } from '../sync/SyncGate';
 import { requestAutoSync } from '../sync/SyncAuto';
 
@@ -485,6 +490,56 @@ export async function deleteTodoWithLedgerCore(ctx: common.UIAbilityContext, eve
   return new TodoOpResult(true, true, false, eventId, '');
 }
 
+/**
+ * 「全部日程」→「纳入 Bellnote 管理」（对齐 Android AllEventsActivity.adopt →
+ * TodoStore.record(info.toSpec(), info.id, SOURCE_BASELINE)）：
+ * 只把事件字段记进本地账本（source='baseline'），**不改日历原件**、不写 pending。
+ * 先持 SYNC_GATE 串行，并按 SyncGuard 的同一套规则预检：待分配 / 无权限 / 冲突未决 /
+ * 同步状态读不出 / 内容不符合同步限制 一律拒绝、不写账本；返回 error 为拒绝码。
+ */
+async function adoptEventCore(ctx: common.UIAbilityContext, item: TodoItem): Promise<TodoOpResult> {
+  const roleCode = await syncRoleBlockForAdd(ctx);
+  if (roleCode.length > 0) {
+    return new TodoOpResult(false, false, false, item.id, roleCode);
+  }
+  const roleEventCode = await syncRoleBlockForEvent(ctx, item.id);
+  if (roleEventCode.length > 0) {
+    return new TodoOpResult(false, false, false, item.id, roleEventCode);
+  }
+  const ledger = await loadLedger(ctx);
+  if (ledger === null) {
+    return new TodoOpResult(false, false, false, item.id, 'ledger');
+  }
+  // 与 recordLedgerNew 完全同一口径找「这次会被更新的那一行」：先按 eventId，再按「无 eventId + 同标题 + 同开始时间」
+  let targetId = -1;
+  for (let i = 0; i < ledger.length; i++) {
+    if (ledger[i].eventId === item.id) {
+      targetId = ledger[i].id;
+      break;
+    }
+  }
+  if (targetId < 0) {
+    for (let i = 0; i < ledger.length; i++) {
+      if (ledger[i].eventId.length === 0 && sameTitle(ledger[i].title, item.title) &&
+        ledger[i].startMillis === item.startMillis) {
+        targetId = ledger[i].id;
+        break;
+      }
+    }
+  }
+  const content = TodoContent.forLedger(item.title, Math.floor(item.startMillis),
+    Math.floor(item.durationMinutes), item.note.length === 0 ? null : item.note, 'NONE', true);
+  const guardCode = await syncBlockCodeForAdopt(ctx, targetId, content);
+  if (guardCode.length > 0) {
+    return new TodoOpResult(false, false, false, item.id, guardCode);
+  }
+  const ok = await recordLedgerNew(ctx, item, item.id, SOURCE_BASELINE);
+  if (!ok) {
+    return new TodoOpResult(false, false, false, item.id, 'ledger');
+  }
+  return new TodoOpResult(true, false, false, item.id, '');
+}
+
 // ---------------- 共用 SYNC_GATE 的公开入口（内部 *Core 不 acquire；持闸门的 SyncEngine/ReconcileEngine 调 Core） ----------------
 // 成功写完（或回收完 pending）后 requestAutoSync()：防抖/单飞由 SyncAuto 负责；自动同步自己的落账走 *Core，不会回声。
 
@@ -545,6 +600,27 @@ export async function deleteTodoWithLedger(ctx: common.UIAbilityContext, eventId
     const roleCode = await syncRoleBlockForEvent(ctx, eventId);
     r = roleCode.length > 0 ? new TodoOpResult(false, false, false, eventId, roleCode) :
       await deleteTodoWithLedgerCore(ctx, eventId, accessible);
+  } finally {
+    release();
+  }
+  if (r.ok) {
+    requestAutoSync();
+  }
+  return r;
+}
+
+/**
+ * 纳入管理（账本写入）：共用 SYNC_GATE 的公开入口。成功只记账本、不改日历；
+ * 读失败 / 冲突 / 同步状态读不出 / 角色限制时 ok=false，error=拒绝码，界面据此提示。
+ */
+export async function adoptEventWithLedger(ctx: common.UIAbilityContext, item: TodoItem): Promise<TodoOpResult> {
+  if (item.id.length === 0 || item.id === '0') {
+    return new TodoOpResult(false, false, false, item.id, 'calendar');
+  }
+  const release = await SYNC_GATE.acquire();
+  let r: TodoOpResult;
+  try {
+    r = await adoptEventCore(ctx, item);
   } finally {
     release();
   }

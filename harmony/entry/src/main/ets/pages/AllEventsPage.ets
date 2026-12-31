@@ -4,7 +4,8 @@ import {
   AllEventInfo, loadAllCalendarEvents
 } from '../data/CalendarStore';
 import { TodoItem } from '../model/TodoModel';
-import { deleteTodoWithLedger, recoverPendingTodoOps } from '../data/TodoOps';
+import { adoptEventWithLedger, deleteTodoWithLedger, recoverPendingTodoOps } from '../data/TodoOps';
+import { MAX_NOTE_CHARS, MAX_TITLE_CHARS } from '../sync/SyncModels';
 
 // Android 3.22.0 AllEventsActivity / AllEventsAdapter / activity_all_events.xml / item_all_event.xml / item_day_header.xml
 
@@ -59,8 +60,8 @@ class AllEventRow {
 }
 
 /**
- * 「全部日程」页（Android AllEventsActivity）：读 [-7 天, +120 天] 的日历事件，按天分组，点卡片弹 编辑/删除
- * （非 Bellnote 写的事件还多一项「纳入 Bellnote 管理」——这条依赖本地账本，未做 → 保留选项、点按提示未适配）。
+ * 「全部日程」页（Android AllEventsActivity）：读 [-7 天, +120 天] 的日历事件，按天分组，点卡片弹
+ * 编辑 / 纳入 Bellnote 管理（非 Bellnote 写的事件）/ 删除。
  * 说明：Harmony CalendarKit 的 getAllCalendars 只返回本应用可访问的日历，读不到别家账号日历 → summary 用诚实措辞。
  * 「编辑」复用 Index 的编辑页（onEdit 回调）；返回/保存后会回到「全部日程」并重读。
  */
@@ -69,6 +70,9 @@ export struct AllEventsPage {
   onBack: () => void = () => {
   };
   onEdit: (item: TodoItem) => void = () => {
+  };
+  /** 纳入 Bellnote 管理成功（只写了账本、没动日历）后通知首页按合并口径重读。 */
+  onAdopted: () => void = () => {
   };
   @State loading: boolean = true;
   @State failed: boolean = false;
@@ -150,6 +154,47 @@ export struct AllEventsPage {
     this.onEdit(item);
   }
 
+  /**
+   * 纳入 Bellnote 管理（对齐 Android AllEventsActivity.adopt）：把事件按字段记进本地账本
+   * （source='baseline'），不改日历原件；同步冲突未选 / 同步状态读不出 / 待分配 / 无权限 /
+   * 内容超限时拒绝并提示，不写入。
+   */
+  private async adoptEvent(info: AllEventInfo): Promise<void> {
+    const ctx = getContext(this) as common.UIAbilityContext;
+    const minutes = Math.max(1, Math.floor((info.endMillis - info.startMillis) / 60000));
+    // 对齐 Android EventInfo.toSpec：repeat 取默认（不重复），时长与 allDay 等字段只用来记账
+    const item = new TodoItem(info.id, info.title, info.startMillis, minutes, info.note, '不重复');
+    const r = await adoptEventWithLedger(ctx, item);
+    if (r.ok) {
+      this.toast('已纳入管理：' + info.title);
+      this.onAdopted();
+      await this.reload();
+      return;
+    }
+    this.toast(this.adoptDeniedText(r.error));
+  }
+
+  /** 纳入被拒原因（对齐 Android 「没纳入：」+ SyncWriteGuard.describe 的文案口径）。 */
+  private adoptDeniedText(code: string): string {
+    if (code === 'conflict-pending') {
+      return '没纳入：这条待办有同步冲突还没选，先用「跨设备同步 → 处理冲突」选一个版本';
+    }
+    if (code === 'sync-state-unreadable') {
+      return '没纳入：同步状态读不出来，已拒绝这次纳入；请到「跨设备同步」检查一下';
+    }
+    if (code === 'pending-role') {
+      return '没纳入：已加入空间、等域主分配角色后才能查看和编辑事项';
+    }
+    if (code === 'no-permission') {
+      return '没纳入：这条事项是别的设备创建的：成员只能改自己创建的事项；需要修改请联系域主或管理者';
+    }
+    if (code === 'invalid-content') {
+      return '没纳入：这条待办的数据不符合同步限制（标题最多 ' + MAX_TITLE_CHARS.toString() + ' 字、备注最多 ' +
+        MAX_NOTE_CHARS.toString() + ' 字），这次没有保存';
+    }
+    return '没纳入：本地清单读写失败，请稍后重试';
+  }
+
   private async deleteEvent(info: AllEventInfo): Promise<void> {
     const ctx = getContext(this) as common.UIAbilityContext;
     // 与首页一致：上一轮没写完的 pending 先收尾，没收完不删新的
@@ -208,8 +253,7 @@ export struct AllEventsPage {
       sheets.push({
         title: '纳入 Bellnote 管理',
         action: () => {
-          // 依赖 TodoStore 本地账本（未移植）→ 保留原选项，点按如实提示
-          this.toast('该功能暂未适配');
+          this.adoptEvent(info);
         }
       });
     }

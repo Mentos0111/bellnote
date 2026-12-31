@@ -8,6 +8,8 @@ import { abilityAccessCtrl, bundleManager, common, Permissions } from '@kit.Abil
 import { preferences } from '@kit.ArkData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { TodoItem } from '../model/TodoModel';
+import { activeLedgerEventIds } from './TodoLedger';
+import { fromEventInfo, mergeHome, mergeManaged } from './HomeEvents';
 
 const LOG_DOMAIN = 0x0001;
 const LOG_TAG = 'BellnoteCal';
@@ -241,6 +243,15 @@ function toTodo(e: calendarManager.Event): TodoItem | null {
   if (!isOwnEvent(e.description)) {
     return null;
   }
+  return toTodoFromEvent(e);
+}
+
+/** 原始日历事件 → TodoItem（带 allDay / repeat / 时长）；缺 id 返回 null。own 事件与账本回读事件共用。 */
+function toTodoFromEvent(e: calendarManager.Event): TodoItem | null {
+  const eid: number | undefined = e.id;
+  if (eid === undefined || eid === null) {
+    return null;
+  }
   const title = e.title === undefined || e.title === null ? '' : e.title;
   const start = e.startTime === undefined || e.startTime === null ? 0 : e.startTime;
   const rr: calendarManager.RecurrenceRule | undefined = e.recurrenceRule;
@@ -249,7 +260,7 @@ function toTodo(e: calendarManager.Event): TodoItem | null {
   hilog.info(LOG_DOMAIN, LOG_TAG, 'event id=%{public}d freq=%{public}d', eid,
     freq === undefined ? -1 : freq);
   return new TodoItem(eid.toString(), title, start, durationOf(e), stripDescription(e.description),
-    repeatLabelFromFrequency(freq));
+    repeatLabelFromFrequency(freq), e.isAllDay === true);
 }
 
 /**
@@ -346,6 +357,128 @@ export async function loadCalendarTodos(ctx: common.UIAbilityContext): Promise<C
   }
   out.sort((a: TodoItem, b: TodoItem) => a.startMillis - b.startMillis);
   return new CalendarLoadResult(true, out);
+}
+
+/** 在一本可访问日历里按 eventId 回读到的 TodoItem 列表；任何一本读失败 → ok=false。 */
+class AccessibleEventsByIdResult {
+  ok: boolean = false;
+  items: TodoItem[] = [];
+}
+
+/**
+ * 按 eventId 在本应用可访问的全部日历里回读事件（账本里「已纳入管理」的项用）。
+ * 单本日历 getEvents 抛错不跳过（跳过会把已纳入项当「没有」）→ 整轮 ok=false。
+ */
+async function loadAccessibleEventsByIds(ctx: common.UIAbilityContext,
+  ids: number[]): Promise<AccessibleEventsByIdResult> {
+  const res = new AccessibleEventsByIdResult();
+  if (ids.length === 0) {
+    res.ok = true;
+    return res;
+  }
+  try {
+    const mgr = calendarManager.getCalendarManager(ctx);
+    const cals = await mgr.getAllCalendars();
+    const keys: (keyof calendarManager.Event)[] = [
+      'id', 'title', 'startTime', 'endTime', 'isAllDay', 'description', 'recurrenceRule', 'identifier'
+    ];
+    for (let c = 0; c < cals.length; c++) {
+      let evs: calendarManager.Event[] = [];
+      try {
+        evs = await cals[c].getEvents(calendarManager.EventFilter.filterById(ids), keys);
+      } catch (eOne) {
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'loadAccessibleEventsByIds getEvents error=%{public}s',
+          JSON.stringify(eOne));
+        return new AccessibleEventsByIdResult();
+      }
+      for (let i = 0; i < evs.length; i++) {
+        const t = toTodoFromEvent(evs[i]);
+        if (t !== null) {
+          res.items.push(t);
+        }
+      }
+    }
+    res.ok = true;
+    return res;
+  } catch (e) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'loadAccessibleEventsByIds error=%{public}s', JSON.stringify(e));
+    return new AccessibleEventsByIdResult();
+  }
+}
+
+/**
+ * 「Bellnote 管理的待办」= 本应用默认日历里 [bellnote] 事件（own，不限时间）∪ 账本里活跃的已纳入项
+ * （有 eventId，按 id 在本应用可访问日历里回读，不限时间）。对齐 Android queryManagedEvents。
+ * 只读，不改任何日历事件；任何一步读取失败 → ok=false（不能当空）。
+ */
+export async function loadManagedCalendarTodos(ctx: common.UIAbilityContext,
+  ledgerEventIds: Set<string>): Promise<CalendarLoadResult> {
+  await reconcilePending(ctx);
+  const ownR = await loadOwnEvents(ctx);
+  if (!ownR.ok) {
+    return new CalendarLoadResult(false, []);
+  }
+  const own: TodoItem[] = [];
+  const ownIds: Set<string> = new Set<string>();
+  for (let i = 0; i < ownR.events.length; i++) {
+    const t = toTodo(ownR.events[i]);
+    if (t !== null) {
+      own.push(t);
+      ownIds.add(t.id);
+    }
+  }
+  const toLoad: number[] = [];
+  const requested: Set<string> = new Set<string>();
+  ledgerEventIds.forEach((id: string) => {
+    if (ownIds.has(id) || requested.has(id)) {
+      return;
+    }
+    const n = Number(id);
+    if (!Number.isFinite(n) || n <= 0 || Math.floor(n) !== n) {
+      return;
+    }
+    requested.add(id);
+    toLoad.push(n);
+  });
+  const byIdR = await loadAccessibleEventsByIds(ctx, toLoad);
+  if (!byIdR.ok) {
+    return new CalendarLoadResult(false, []);
+  }
+  const loadedById: Map<string, TodoItem> = new Map<string, TodoItem>();
+  for (let i = 0; i < byIdR.items.length; i++) {
+    loadedById.set(byIdR.items[i].id, byIdR.items[i]);
+  }
+  return new CalendarLoadResult(true, mergeManaged(own, ledgerEventIds, loadedById));
+}
+
+/**
+ * 首页组合读取（对齐 Android CalendarRepository.queryHomeEvents）：
+ * managed（own ∪ 已纳入，**不受时间范围限制**）∪ [fromMillis, toMillis] 范围内全部可访问日历事件；
+ * 按 id 去重（managed 优先）、按 startMillis 升序。
+ * 账本读不出 / 任一读取失败 → ok=false（调用方保留旧列表并提示，不能当空）。
+ * 对账仍走 loadManagedCalendarTodos，不要用这个方法（免得范围外的可见事件污染对账口径）。
+ */
+export async function loadHomeCalendarTodos(ctx: common.UIAbilityContext, fromMillis: number,
+  toMillis: number): Promise<CalendarLoadResult> {
+  const ids = await activeLedgerEventIds(ctx);
+  if (ids === null) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'loadHomeCalendarTodos ledger read failed');
+    return new CalendarLoadResult(false, []);
+  }
+  const managed = await loadManagedCalendarTodos(ctx, ids);
+  if (!managed.ok) {
+    return new CalendarLoadResult(false, []);
+  }
+  const visR = await loadAllCalendarEvents(ctx, fromMillis, toMillis);
+  if (!visR.ok) {
+    return new CalendarLoadResult(false, []);
+  }
+  const visible: TodoItem[] = [];
+  for (let i = 0; i < visR.items.length; i++) {
+    const it = visR.items[i];
+    visible.push(fromEventInfo(it.id, it.title, it.startMillis, it.endMillis, it.note, it.repeat, it.allDay));
+  }
+  return new CalendarLoadResult(true, mergeHome(managed.items, visible));
 }
 
 /** 读取提醒设置：与 Android Prefs.remindMinutes 的默认值一致（1440,60）。 */
@@ -688,6 +821,8 @@ export class AllEventInfo {
   isOwn: boolean = false;
   allDay: boolean = false;
   note: string = '';
+  /** 从重复规则读出的重复文案（首页卡片显示用，默认不重复，不破旧构造）——对齐 Android EventInfo.repeat。 */
+  repeat: string = '不重复';
 }
 
 export class AllEventsLoadResult {
@@ -748,6 +883,10 @@ export async function loadAllCalendarEvents(ctx: common.UIAbilityContext, fromMi
         it.isOwn = isOwnEvent(e.description);
         it.allDay = e.isAllDay === true;
         it.note = stripDescription(e.description);
+        const rr: calendarManager.RecurrenceRule | undefined = e.recurrenceRule;
+        const freq: calendarManager.RecurrenceFrequency | undefined =
+          rr === undefined || rr === null ? undefined : rr.recurrenceFrequency;
+        it.repeat = repeatLabelFromFrequency(freq);
         out.push(it);
       }
     }
