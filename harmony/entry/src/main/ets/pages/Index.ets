@@ -42,6 +42,8 @@ import { EventPolicyInfo, SpaceInfo, SyncEngine } from '../sync/SyncEngine';
 import { SpaceDevice, roleLabel, ROLE_PENDING } from '../sync/SpaceDoc';
 import { requestNtfyWorkSync } from '../ntfy/NtfyWorkSchedule';
 import { refreshNtfyPrefs } from '../ntfy/NtfyReceive';
+import { requestReconcileWorkSync } from '../reconcile/ReconcileWorkSchedule';
+import { OPEN_TARGET_RECONCILE } from '../model/OpenTarget';
 import {
   addTodoWithLedger, deleteTodoWithLedger, recoverPendingTodoOps, updateTodoWithLedger
 } from '../data/TodoOps';
@@ -129,9 +131,12 @@ struct Index {
   @State editSyncOriginalMode: number = 0;
   /** 换肤信号：Theme.setThemeMode / 系统深浅变化会改它的值；奇偶分支切换 = 整套页面重建（对齐 Android recreate）。 */
   @StorageLink('bellnoteThemeEpoch') themeEpoch: number = 0;
+  /** 差异通知点击路由信号（EntryAbility 读写 AppStorage）：值变 reconcile 时进对账页。 */
+  @StorageLink('bellnoteOpenTarget') @Watch('onOpenTargetChange') openTarget: string = '';
   private themeReady: boolean = false;
   private healthFromSettings: boolean = false;
   private reconcileFromSettings: boolean = false;
+  private pendingReconcileOpen: boolean = false;
   // 首次启动的隐私同意（Android PrivacyGate）：gateReady=false 时还没读完偏好，不显示首页可操作态。
   @State privacyAccepted: boolean = true;
   @State gateReady: boolean = false;
@@ -161,10 +166,16 @@ struct Index {
       });
       requestAutoSync();
       requestNtfyWorkSync(getContext(this) as common.UIAbilityContext);
+      requestReconcileWorkSync(getContext(this) as common.UIAbilityContext);
     } catch (e) {
       // 自动同步上下文拿不到就不自动（手动同步/同步页照旧）
     }
     this.restoreUi();
+    if (this.openTarget === OPEN_TARGET_RECONCILE) {
+      // 冷启动点通知：onCreate 已写进 AppStorage（@Watch 不触发初值，这里消费一次）
+      this.openTarget = '';
+      this.pendingReconcileOpen = true;
+    }
     if (this.screen === 'edit') {
       // 旋转/重建后重新读这条的同步设置，避免把已勾选事项误存成未勾选。
       this.loadEditSyncPolicy(this.editExistingId);
@@ -190,9 +201,11 @@ struct Index {
       setAutoSyncContext(getContext(this) as common.UIAbilityContext);
       requestAutoSync();
       requestNtfyWorkSync(getContext(this) as common.UIAbilityContext);
+      requestReconcileWorkSync(getContext(this) as common.UIAbilityContext);
     } catch (e) {
       // ignore
     }
+    this.tryOpenReconcileFromNotification();
     // 回前台：WorkScheduler 独立进程可能刚在后台写了账本/游标 → 先丢本进程 preferences 缓存，再重读首页列表
     // （之前 onPageShow 不重载，UI 还会拿着旧账本：漏后台待办 / 对账假多 / 写账本盖掉后台那行）。
     if (this.loaded) {
@@ -259,6 +272,7 @@ struct Index {
     this.loadTodos();
     this.reloadDisplayPrefs();
     this.autoCheckUpdate();
+    this.tryOpenReconcileFromNotification();
   }
 
   /** 「同意」/「同意并继续」：写 privacy_accepted=true（Android 同键），之后不再弹。 */
@@ -350,6 +364,40 @@ struct Index {
     if (!(back === 'settings' && !finished)) {
       this.startMain();
     }
+    if (finished) {
+      this.tryOpenReconcileFromNotification();
+    }
+  }
+
+  /** 通知点击路由信号：EntryAbility onCreate/onNewWant 写入 AppStorage 后这里收到。 */
+  private onOpenTargetChange(): void {
+    if (this.openTarget === OPEN_TARGET_RECONCILE) {
+      this.openTarget = '';
+      this.pendingReconcileOpen = true;
+      this.tryOpenReconcileFromNotification();
+    }
+  }
+
+  /**
+   * 点差异通知进对账页：隐私未同意 / 引导没做完时先挂起（不盖过隐私弹窗与引导），
+   * 放行后由 startMain / onPageShow 再消费。用现有 screen='reconcile' 路由；返回回进入前所在页（设置或首页）。
+   */
+  private tryOpenReconcileFromNotification(): void {
+    if (!this.pendingReconcileOpen) {
+      return;
+    }
+    if (!this.gateReady || !this.privacyAccepted || !this.onboarded) {
+      return;
+    }
+    if (this.screen === 'onboarding') {
+      return;
+    }
+    this.pendingReconcileOpen = false;
+    this.reconcileFromSettings = this.screen === 'settings';
+    uiState.reconcileFromSettings = this.reconcileFromSettings;
+    this.drawerOpen = false;
+    this.screen = 'reconcile';
+    this.stashUi();
   }
 
   /**

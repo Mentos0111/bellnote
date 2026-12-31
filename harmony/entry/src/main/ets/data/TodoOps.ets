@@ -75,6 +75,12 @@ export class PendingRecovery {
   remaining: number = 0;
 }
 
+/** 只读查看 pending 队列的结果：ok=false 表示读/解析失败；count 是待收尾条数。 */
+export class PendingTodoOpsStatus {
+  ok: boolean = true;
+  count: number = 0;
+}
+
 let opSeq = 0;
 
 function newIdentifier(prefix: string): string {
@@ -142,6 +148,23 @@ async function savePendingOps(ctx: common.UIAbilityContext, list: PendingTodoOp[
     hilog.error(LOG_DOMAIN, LOG_TAG, 'savePendingOps error=%{public}s', JSON.stringify(e));
     return false;
   }
+}
+
+/**
+ * 只读查看 todo_pending_ops 条数（**不收尾、不改任何数据**）。
+ * 后台对账不能用 recoverPendingTodoOps（那会写日历/账本），改用这个：有 pending 或读不出来 → 调用方 fail-closed。
+ */
+export async function pendingTodoOpsStatus(ctx: common.UIAbilityContext): Promise<PendingTodoOpsStatus> {
+  const st = new PendingTodoOpsStatus();
+  const ops = await loadPendingOps(ctx);
+  if (ops === null) {
+    st.ok = false;
+    st.count = -1;
+    return st;
+  }
+  st.ok = true;
+  st.count = ops.length;
+  return st;
 }
 
 function sameOp(a: PendingTodoOp, b: PendingTodoOp): boolean {

@@ -40,6 +40,12 @@
         "srcEntry": "./ets/ntfy/NtfyWorkAbility.ets",
         "type": "workScheduler",
         "exported": false
+      },
+      {
+        "name": "ReconcileWorkAbility",
+        "srcEntry": "./ets/reconcile/ReconcileWorkAbility.ets",
+        "type": "workScheduler",
+        "exported": false
       }
     ],
     "requestPermissions": [

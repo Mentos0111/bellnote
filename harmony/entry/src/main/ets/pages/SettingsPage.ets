@@ -23,6 +23,11 @@ import {
 } from '../util/VerboseLog';
 import { readCrashLog, clearCrashLog } from '../util/CrashLog';
 import { createLocalTodoCalendar, ensureCalendarAccess, hasCalendarAccess, listAccessibleCalendars } from '../data/CalendarStore';
+import {
+  normalizeReconcileInterval, reconcileIntervalLabel, reconcileIntervalOptions, RECONCILE_ENABLED_KEY,
+  RECONCILE_INTERVAL_KEY, RECONCILE_NOTIFY_KEY
+} from '../model/ReconcileSettings';
+import { syncReconcileWork } from '../reconcile/ReconcileWorkSchedule';
 
 // Android 3.22.0 values/colors.xml + themes.xml（默认 Ink 浅色主题）
 
@@ -91,6 +96,11 @@ export struct SettingsPage {
   @State localOn: boolean = false;
   @State localReady: boolean = false;
   @State localShort: string = 'Gemma 1B';
+  // 日历对账（Android Prefs 同名键，默认值照 Prefs.kt：开 / 30 分钟 / 通知开）
+  @State reconcileEnabled: boolean = true;
+  @State reconcileNotify: boolean = true;
+  @State reconcileInterval: number = 30;
+  @State intervalOptions: number[] = [15, 30, 45, 60, 90, 120, 180, 1440];
   onBack: () => void = () => {
   };
   onOpenAbout: () => void = () => {
@@ -155,6 +165,12 @@ export struct SettingsPage {
       this.endedStyle = await p.get('ended_style', 'wash') as string;
       this.themeMode = normalizeThemeMode(await p.get('theme_mode', 'system') as string);
       this.themePalette = normalizeThemePalette(await p.get('theme_palette', 'ink') as string);
+      this.reconcileEnabled = (await p.get(RECONCILE_ENABLED_KEY, true)) === true;
+      this.reconcileNotify = (await p.get(RECONCILE_NOTIFY_KEY, true)) === true;
+      const reconcileRaw = await p.get(RECONCILE_INTERVAL_KEY, 30);
+      const reconcileNum = typeof reconcileRaw === 'number' ? reconcileRaw as number : 30;
+      this.reconcileInterval = normalizeReconcileInterval(reconcileNum);
+      this.intervalOptions = reconcileIntervalOptions(this.reconcileInterval);
       this.syncSummary = await syncSummaryText(ctx);
       this.ntfySummary = await ntfySettingsSummary(ctx);
       this.aiAllowed = await readAiAllowed(p);
@@ -284,11 +300,34 @@ export struct SettingsPage {
       const effective: number[] = minutes.length > 0 ? minutes : [1440, 60];
       const ctx = getContext(this) as common.UIAbilityContext;
       const p = await preferences.getPreferences(ctx, { name: 'bellnote_harmony' });
+      const interval = normalizeReconcileInterval(this.reconcileInterval);
       await p.put('remind_list', effective.join(','));
       await p.put('day_progress_visible', this.showDayProgress);
+      await p.put(RECONCILE_ENABLED_KEY, this.reconcileEnabled);
+      await p.put(RECONCILE_NOTIFY_KEY, this.reconcileNotify);
+      await p.put(RECONCILE_INTERVAL_KEY, interval);
       await p.flush();
       this.remindText = effective.join(',');
-      this.toast('设置已保存（提醒：' + effective.join(' / ') + ' 分钟前）');
+      this.reconcileInterval = interval;
+      this.intervalOptions = reconcileIntervalOptions(interval);
+      // 写三个键后按当前设置重排后台定时任务：关掉→注销；改间隔→周期变了会 stop 后按新周期重排
+      let scheduled = false;
+      try {
+        scheduled = await syncReconcileWork(ctx);
+      } catch (eSched) {
+        scheduled = false;
+      }
+      const reconcileText = this.reconcileEnabled
+        ? reconcileIntervalLabel(interval) + '对账一次'
+        : '定时对账已关';
+      if (!scheduled) {
+        // 设置已保存，但后台任务没排上/没注销掉必须如实说（不假装定时对账在跑或已停）
+        this.toast(this.reconcileEnabled
+          ? '设置已保存，但定时对账没排上：系统拒绝了后台任务，稍后再点保存重试'
+          : '设置已保存，但定时对账的后台任务没注销掉：系统拒绝了请求，稍后再点保存重试');
+      } else {
+        this.toast('设置已保存（提醒：' + effective.join(' / ') + ' 分钟前；' + reconcileText + '）');
+      }
       this.onBack();
     } catch (e) {
       this.toast('保存失败，请再试一次');
@@ -330,6 +369,27 @@ export struct SettingsPage {
     ];
     ActionSheet.show({
       title: '进度条',
+      message: '',
+      sheets: sheets,
+      cancel: () => {
+      }
+    });
+  }
+
+  /** 对账间隔选项：预设 + 当前值（加载时已补入，见 loadSettings），选中只改本地状态，点保存才写盘重排。 */
+  private chooseReconcileInterval(): void {
+    const sheets: SheetInfo[] = [];
+    for (let i = 0; i < this.intervalOptions.length; i++) {
+      const minutes = this.intervalOptions[i];
+      sheets.push({
+        title: reconcileIntervalLabel(minutes),
+        action: () => {
+          this.reconcileInterval = minutes;
+        }
+      });
+    }
+    ActionSheet.show({
+      title: '对账间隔',
       message: '',
       sheets: sheets,
       cancel: () => {
@@ -1258,6 +1318,114 @@ export struct SettingsPage {
       .fontColor(T.textSecondary)
   }
 
+  /** 定时对账开关：直接读 @State（按值传参的 @Builder 不刷新）；点按只改本地状态，保存才写盘。 */
+  @Builder
+  reconcileEnabledRow() {
+    Row() {
+      Stack() {
+        if (this.reconcileEnabled) {
+          Row()
+            .width(20)
+            .height(20)
+            .borderRadius(3)
+            .backgroundColor(T.accent)
+          Image($r('app.media.ic_check_white'))
+            .width(16)
+            .height(16)
+        } else {
+          Row()
+            .width(20)
+            .height(20)
+            .borderRadius(3)
+            .border({ width: 2, color: T.textSecondary })
+        }
+      }
+      .width(20)
+      .height(20)
+
+      Text('定时对账（本地清单 vs 手机日历）')
+        .layoutWeight(1)
+        .fontSize(15)
+        .lineHeight(22)
+        .fontColor(T.textPrimary)
+        .margin({ left: 12 })
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 48 })
+    .padding({ top: 8, bottom: 8 })
+    .alignItems(VerticalAlign.Center)
+    .margin({ top: 4 })
+    .onClick(() => {
+      this.reconcileEnabled = !this.reconcileEnabled;
+    })
+  }
+
+  /** 有差异时发通知开关：直接读 @State；点按只改本地状态，保存才写盘。 */
+  @Builder
+  reconcileNotifyRow() {
+    Row() {
+      Stack() {
+        if (this.reconcileNotify) {
+          Row()
+            .width(20)
+            .height(20)
+            .borderRadius(3)
+            .backgroundColor(T.accent)
+          Image($r('app.media.ic_check_white'))
+            .width(16)
+            .height(16)
+        } else {
+          Row()
+            .width(20)
+            .height(20)
+            .borderRadius(3)
+            .border({ width: 2, color: T.textSecondary })
+        }
+      }
+      .width(20)
+      .height(20)
+
+      Text('有差异时发通知')
+        .layoutWeight(1)
+        .fontSize(15)
+        .lineHeight(22)
+        .fontColor(T.textPrimary)
+        .margin({ left: 12 })
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 48 })
+    .padding({ top: 8, bottom: 8 })
+    .alignItems(VerticalAlign.Center)
+    .margin({ top: 12 })
+    .onClick(() => {
+      this.reconcileNotify = !this.reconcileNotify;
+    })
+  }
+
+  /** 对账间隔 Spinner（原版外观）：显示当前选中值的标签；点按弹原版风格选项。 */
+  @Builder
+  reconcileIntervalSpinner() {
+    Row() {
+      Text(reconcileIntervalLabel(this.reconcileInterval))
+        .layoutWeight(1)
+        .fontSize(16)
+        .fontColor(T.textPrimary)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .width('100%')
+    .height(48)
+    .padding({ left: 10, right: 10 })
+    .backgroundColor(T.surface)
+    .borderRadius(14)
+    .border({ width: 1, color: T.cardStroke })
+    .margin({ top: 0 })
+    .alignItems(VerticalAlign.Center)
+    .onClick(() => {
+      this.chooseReconcileInterval();
+    })
+  }
+
   @Builder
   remindInput() {
     Row() {
@@ -1653,10 +1821,11 @@ export struct SettingsPage {
       this.sectionSubLabel('提醒（分钟，逗号分隔，最多 3 条）', 14)
       this.remindInput()
       this.subHeadWithHelp('日历对账', 'reconcile')
-      this.checkboxRow('定时对账（本地清单 vs 手机日历）', true, false, 4)
+      this.reconcileEnabledRow()
       this.formLabel('对账间隔', 16)
-      this.spinnerRow('30 分钟', 0)
-      this.checkboxRow('有差异时发通知', true, false, 12)
+      this.reconcileIntervalSpinner()
+      this.hint('系统后台任务最短 20 分钟一次；选 15 分钟时实际按 20 分钟对账。', 6, 0)
+      this.reconcileNotifyRow()
       this.tonalButtonOpen('立即对账', 10, 'reconcile')
     }
     .width('100%')

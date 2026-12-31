@@ -4,7 +4,8 @@ import { T } from '../theme/Theme';
  *
  * 比较的是两份真实数据：Preferences 里的本地账本（todo_ledger）vs 系统日历里本应用写进去的事件。
  * 读失败（日历 / 账本）一律不当成「日历没有」，不给出修复按钮；所有修复都要手动点、点后重新读两边再报告。
- * 鸿蒙未做跨设备同步 / 定时对账 / 差异通知（本页只做手动对账）。
+ * 本页做手动对账与手动修复；定时对账与差异通知由后台 WorkScheduler（reconcile/ReconcileWorkAbility）走
+ * ReconcileEngine.runReconcile 的只读模式，后台绝不自动修复；差异通知点击后会路由到本页。
  */
 import { common } from '@kit.AbilityKit';
 import { requestAutoSync } from '../sync/SyncAuto';
@@ -99,6 +100,9 @@ export struct ReconcilePage {
     }
     if (code === 'baseline') {
       return '对账失败：读本地记录出错了，稍后再点一次';
+    }
+    if (code === 'busy') {
+      return '对账失败：有一轮对账或补查还在进行，稍后再点一次';
     }
     return '对账失败：读日历出错了，稍后再点一次';
   }

@@ -10,18 +10,24 @@
  *   4) 纯比对（compare）→ report；写 reconcile_last_at / reconcile_last_summary（同 Android Prefs 键名）。
  * 修复动作全部手动触发、只针对传入的差异列表；每一步都走 TodoOps 的 pending 可恢复写入并落盘，
  * 下一轮重新读日历/账本重新报告。部分失败会如实返回 done/failed 条数。
- * 鸿蒙未做跨设备同步 → pendingSyncIds 恒为空集；未做定时对账/差异通知（原生版尚无对应引擎）。
+ * 鸿蒙未做跨设备同步 → pendingSyncIds 恒为空集。定时对账/差异通知已接：后台（WorkScheduler）调
+ * runReconcile(ctx, true) 的只读模式（只读日历/账本 + 比对 + 写 last_*，不写日历/账本、不调 apply*），
+ * 由 reconcile/ReconcileWorkAbility + ReconcileNotify 负责开关/权限/差异门槛与通知点击路由。
  * 已知对齐差异（如实记录）：compare 与 Android Reconciler 一样只比 标题/开始时间/时长/重复，不比 note。
  */
 import { common } from '@kit.AbilityKit';
-import { loadManagedCalendarTodos } from './CalendarStore';
+import { fileIo as fs } from '@kit.CoreFileKit';
+import { preferences } from '@kit.ArkData';
+import { calendarPendingStatus, loadManagedCalendarTodos } from './CalendarStore';
 import {
   activeLedgerEventIds, baselineDone, LEDGER_BASELINE_KEY, loadLedger, saveLedger, saveLastReconcile, setBaselineDone
 } from './TodoLedger';
 import {
-  addTodoWithLedgerCore, deleteTodoWithLedgerCore, recoverPendingTodoOps, TodoOpResult, updateTodoWithLedgerCore
+  addTodoWithLedgerCore, deleteTodoWithLedgerCore, pendingTodoOpsStatus, recoverPendingTodoOpsCore, TodoOpResult,
+  updateTodoWithLedgerCore
 } from './TodoOps';
 import { SYNC_GATE } from '../sync/SyncGate';
+import { requestAutoSync } from '../sync/SyncAuto';
 import { syncBlockCodeForLedgerId } from '../sync/SyncGuard';
 import {
   compare, DIFF_CHANGED, DIFF_EXTRA, DIFF_MISSING, DIFF_REMOVED, DiffItem, LedgerEntry,
@@ -70,39 +76,148 @@ function nextLedgerId(list: LedgerEntry[]): number {
   return max + 1;
 }
 
-/** 跑一次完整对账（读日历 → 收尾 pending → 读账本 → 首次基线导入 → 比对 → 记上次对账时间/摘要）。 */
-export async function runReconcile(ctx: common.UIAbilityContext): Promise<ReconcileRunResult> {
+const RECONCILE_LOCK_FILE = '/reconcile_run.lock';
+// 与 ntfy 补查共用跨进程互斥：补查正在写账本/日历时不读（避免读到半套数据误发通知）
+const NTFY_LOCK_FILE = '/ntfy_catchup.lock';
+
+function openAndTryLock(ctx: common.UIAbilityContext, name: string): fs.File | null {
+  let f: fs.File | null = null;
+  try {
+    f = fs.openSync(ctx.filesDir + name, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE);
+    f.tryLock(true);
+    return f;
+  } catch (e) {
+    if (f !== null) {
+      try {
+        fs.closeSync(f);
+      } catch (e2) {
+        // ignore
+      }
+    }
+    return null;
+  }
+}
+
+function releaseReconcileLocks(files: fs.File[] | null): void {
+  if (files === null) {
+    return;
+  }
+  for (let i = 0; i < files.length; i++) {
+    try {
+      files[i].unlock();
+    } catch (e) {
+      // ignore
+    }
+    try {
+      fs.closeSync(files[i]);
+    } catch (e2) {
+      // ignore
+    }
+  }
+}
+
+/** 跨进程互斥：reconcile_run.lock（对账之间）+ ntfy_catchup.lock（ntfy 补查写账本/日历期间不读）。拿不到返回 null。 */
+function acquireReconcileLocks(ctx: common.UIAbilityContext): fs.File[] | null {
+  const files: fs.File[] = [];
+  const names: string[] = [RECONCILE_LOCK_FILE, NTFY_LOCK_FILE];
+  for (let i = 0; i < names.length; i++) {
+    const f = openAndTryLock(ctx, names[i]);
+    if (f === null) {
+      releaseReconcileLocks(files);
+      return null;
+    }
+    files.push(f);
+  }
+  return files;
+}
+
+/**
+ * 跑一次完整对账。
+ * 默认（手动，background=false）与旧行为一致：读日历 → 收尾 pending → 读账本 → 首次基线导入 → 比对 → 记 last_*。
+ * 后台只读模式（background=true）：只读日历/账本 + 比对 + 写 last_*；不写日历、不写账本、不调 apply*；
+ *   - 先只读检查 todo pending 与日历重建 pending：读不出或未收尾 → error='pending'（整轮放弃，不当作一致）；
+ *   - 首次基线未建（建基线要写账本）→ error='baseline'（整轮放弃，等前台/手动对账建好基线）；
+ *   - 日历读取跳过对账收尾（不删旧事件），见 loadManagedCalendarTodos(..., skipPendingSettle=true)。
+ * 互斥：本进程 SYNC_GATE（FIFO 等待；持闸门期间只调 *Core/只读函数，避免闸门重入死锁）+ 跨进程文件锁
+ *   reconcile_run.lock / ntfy_catchup.lock（非阻塞 tryLock；拿不到 → error='busy'，不读不写不发通知）。
+ */
+export async function runReconcile(ctx: common.UIAbilityContext,
+  background: boolean = false): Promise<ReconcileRunResult> {
+  const release = await SYNC_GATE.acquire();
+  let lockFiles: fs.File[] | null = null;
+  try {
+    if (background) {
+      // WorkScheduler 进程可能复用旧 preferences 缓存：开跑前丢掉，重新从磁盘读设置/账本
+      try {
+        await preferences.removePreferencesFromCache(ctx, { name: 'bellnote_harmony' });
+      } catch (e0) {
+        // ignore
+      }
+    }
+    lockFiles = acquireReconcileLocks(ctx);
+    if (lockFiles === null) {
+      hilog.info(LOG_DOMAIN, LOG_TAG, 'runReconcile busy (file lock held by another run)');
+      return new ReconcileRunResult(false, 'busy', null);
+    }
+    return await runReconcileLocked(ctx, background);
+  } finally {
+    releaseReconcileLocks(lockFiles);
+    release();
+  }
+}
+
+async function runReconcileLocked(ctx: common.UIAbilityContext,
+  background: boolean): Promise<ReconcileRunResult> {
+  if (background) {
+    // 只读模式：pending 只能看不能收尾；有未收尾或读不出来 → 整轮放弃（不改日历/账本、不发通知）
+    const pendOps = await pendingTodoOpsStatus(ctx);
+    if (!pendOps.ok || pendOps.count > 0) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'runReconcile pending todo ops not settled ok=%{public}s count=%{public}d',
+        pendOps.ok ? 'true' : 'false', pendOps.count);
+      return new ReconcileRunResult(false, 'pending', null);
+    }
+    const pendCal = await calendarPendingStatus(ctx);
+    if (!pendCal.ok || pendCal.count > 0) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'runReconcile calendar pending not settled ok=%{public}s count=%{public}d',
+        pendCal.ok ? 'true' : 'false', pendCal.count);
+      return new ReconcileRunResult(false, 'pending', null);
+    }
+  }
   // 对账的「日历侧」= managed（own ∪ 已纳入），不是全部可访问日历（对齐 Android queryManagedEvents）
   const ids = await activeLedgerEventIds(ctx);
   if (ids === null) {
     hilog.error(LOG_DOMAIN, LOG_TAG, 'runReconcile ledger read failed (event ids)');
     return new ReconcileRunResult(false, 'ledger', null);
   }
-  const cal = await loadManagedCalendarTodos(ctx, ids);
+  const cal = await loadManagedCalendarTodos(ctx, ids, background);
   if (!cal.ok) {
     hilog.error(LOG_DOMAIN, LOG_TAG, 'runReconcile calendar read failed');
     return new ReconcileRunResult(false, 'calendar', null);
   }
   // 上一轮「日历写成功、账本没写成功」的 pending 必须先收尾；收不完就整轮报错，不算差异、不启用修复。
-  const rec = await recoverPendingTodoOps(ctx);
-  if (!rec.ok || rec.remaining > 0) {
-    hilog.error(LOG_DOMAIN, LOG_TAG, 'runReconcile pending not settled remaining=%{public}d', rec.remaining);
-    return new ReconcileRunResult(false, 'pending', null);
-  }
+  // 后台只读模式不在这里收尾（前面已只读检查并 fail-closed），只调 *Core，避免 SYNC_GATE 重入。
   let calItems = cal.items;
-  if (rec.recovered > 0) {
-    // 收尾可能改动了日历（清重复旧事件）/ 至少改动了账本：重新读一遍日历再比
-    const idsAgain = await activeLedgerEventIds(ctx);
-    if (idsAgain === null) {
-      hilog.error(LOG_DOMAIN, LOG_TAG, 'runReconcile ledger reread failed (event ids)');
-      return new ReconcileRunResult(false, 'ledger', null);
+  if (!background) {
+    const rec = await recoverPendingTodoOpsCore(ctx);
+    if (!rec.ok || rec.remaining > 0) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'runReconcile pending not settled remaining=%{public}d', rec.remaining);
+      return new ReconcileRunResult(false, 'pending', null);
     }
-    const again = await loadManagedCalendarTodos(ctx, idsAgain);
-    if (!again.ok) {
-      hilog.error(LOG_DOMAIN, LOG_TAG, 'runReconcile calendar reread failed');
-      return new ReconcileRunResult(false, 'calendar', null);
+    if (rec.recovered > 0) {
+      requestAutoSync();
+      // 收尾可能改动了日历（清重复旧事件）/ 至少改动了账本：重新读一遍日历再比
+      const idsAgain = await activeLedgerEventIds(ctx);
+      if (idsAgain === null) {
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'runReconcile ledger reread failed (event ids)');
+        return new ReconcileRunResult(false, 'ledger', null);
+      }
+      const again = await loadManagedCalendarTodos(ctx, idsAgain);
+      if (!again.ok) {
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'runReconcile calendar reread failed');
+        return new ReconcileRunResult(false, 'calendar', null);
+      }
+      calItems = again.items;
     }
-    calItems = again.items;
   }
   const ledger = await loadLedger(ctx);
   if (ledger === null) {
@@ -119,6 +234,11 @@ export async function runReconcile(ctx: common.UIAbilityContext): Promise<Reconc
     return new ReconcileRunResult(false, 'baseline', null);
   }
   if (!done) {
+    if (background) {
+      // 后台绝不写账本：首次基线还没建好就本轮放弃（等前台/手动对账建好基线），不当作一致、不发通知
+      hilog.info(LOG_DOMAIN, LOG_TAG, 'runReconcile background skips baseline import (read-only)');
+      return new ReconcileRunResult(false, 'baseline', null);
+    }
     const now = Date.now();
     for (let i = 0; i < calItems.length; i++) {
       const item = calItems[i];

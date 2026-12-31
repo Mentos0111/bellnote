@@ -57,6 +57,43 @@ class PendingReplace {
 
 const PENDING_KEY = 'pendingReplace';
 
+/** 只读查看「重建清重复」pending 的结果：ok=false 表示读/解析失败；count 是待收尾条数。 */
+export class CalendarPendingStatus {
+  ok: boolean = true;
+  count: number = 0;
+}
+
+/**
+ * 只读查看 pendingReplace 条数（**不收尾、不删事件**）。
+ * 后台对账不能走 reconcilePending（那可能删旧事件），改用这个：有 pending 或读不出来 → 调用方 fail-closed。
+ * 注意与 loadPending 不同：解析/读取失败返回 ok=false，不当作空数组。
+ */
+export async function calendarPendingStatus(ctx: common.UIAbilityContext): Promise<CalendarPendingStatus> {
+  const out = new CalendarPendingStatus();
+  try {
+    const p = await preferences.getPreferences(ctx, { name: PREFS_NAME });
+    const raw = await p.get(PENDING_KEY, '[]') as string;
+    if (raw === undefined || raw === null || raw.length === 0) {
+      out.ok = true;
+      out.count = 0;
+      return out;
+    }
+    const arr = JSON.parse(raw) as PendingReplace[];
+    if (!Array.isArray(arr)) {
+      out.ok = false;
+      out.count = -1;
+      return out;
+    }
+    out.ok = true;
+    out.count = arr.length;
+    return out;
+  } catch (e) {
+    out.ok = false;
+    out.count = -1;
+    return out;
+  }
+}
+
 async function loadPending(ctx: common.UIAbilityContext): Promise<PendingReplace[]> {
   try {
     const p = await preferences.getPreferences(ctx, { name: PREFS_NAME });
@@ -416,8 +453,11 @@ async function loadAccessibleEventsByIds(ctx: common.UIAbilityContext,
  * 只读，不改任何日历事件；任何一步读取失败 → ok=false（不能当空）。
  */
 export async function loadManagedCalendarTodos(ctx: common.UIAbilityContext,
-  ledgerEventIds: Set<string>): Promise<CalendarLoadResult> {
-  await reconcilePending(ctx);
+  ledgerEventIds: Set<string>, skipPendingSettle: boolean = false): Promise<CalendarLoadResult> {
+  // 后台只读对账传 skipPendingSettle=true：不在这里删旧事件/收尾 pending（调用方会先只读检查 pending 并 fail-closed）
+  if (!skipPendingSettle) {
+    await reconcilePending(ctx);
+  }
   const ownR = await loadOwnEvents(ctx);
   if (!ownR.ok) {
     return new CalendarLoadResult(false, []);

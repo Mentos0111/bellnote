@@ -5,17 +5,42 @@ import {
   applySystemBars, bootTheme, onConfigurationUpdate as onThemeConfigurationUpdate, refreshFromContext
 } from '../theme/Theme';
 import { installCrashLog } from '../util/CrashLog';
+import { OPEN_TARGET_RECONCILE, setOpenTarget } from '../model/OpenTarget';
 
 const DOMAIN = 0x0001;
 const TAG = 'Bellnote';
 
+/** 差异通知点击：want 参数 bellnoteOpen=reconcile → 写进 AppStorage，Index 收到后切到对账页。 */
+function handleOpenWant(want: Want): void {
+  try {
+    const params = want.parameters;
+    if (params === undefined || params === null) {
+      return;
+    }
+    const raw = params['bellnoteOpen'];
+    if (typeof raw === 'string' && (raw as string) === OPEN_TARGET_RECONCILE) {
+      setOpenTarget(OPEN_TARGET_RECONCILE);
+      hilog.info(DOMAIN, TAG, 'EntryAbility wants open target reconcile');
+    }
+  } catch (e) {
+    // ignore
+  }
+}
+
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(DOMAIN, TAG, 'EntryAbility onCreate');
+    handleOpenWant(want);
     // 首帧前按 Android 同名键 theme_mode 定好明暗（默认 system 跟随系统）。
     bootTheme(this.context);
     // 对齐 Android Application.onCreate 的 CrashLog.install：最近一次未捕获异常写私有文件，设置→诊断与帮助→崩溃日志可看/清。
     installCrashLog(this.context);
+  }
+
+  /** 已在运行时点通知：want 再进来一次（默认单例 launchType 走 onNewWant）。 */
+  onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    hilog.info(DOMAIN, TAG, 'EntryAbility onNewWant');
+    handleOpenWant(want);
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
