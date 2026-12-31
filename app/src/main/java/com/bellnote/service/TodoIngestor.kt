@@ -177,31 +177,33 @@ object TodoIngestor {
                 }
             }
             if (existing != null) {
+                // 旧通知/识别解析器不产生重复规则：命中已有重复日程时沿用已有规则，避免更新把重复清掉
+                val target = SpecDiff.updateSpecForExisting(existing, spec)
                 // B1：改日历之前先预检（冲突 / 超长等无效数据都按真实原因拒绝，不动日历、不动账本）
-                val content = com.bellnote.sync.SyncWriteGuard.contentOf(spec)
+                val content = com.bellnote.sync.SyncWriteGuard.contentOf(target)
                 val pre = com.bellnote.sync.SyncWriteGuard.forEventUpsert(app, existing.id, content)
                 if (pre != null) {
-                    failed.add("· ${spec.title}（${com.bellnote.sync.SyncWriteGuard.describe(pre)}）")
+                    failed.add("· ${target.title}（${com.bellnote.sync.SyncWriteGuard.describe(pre)}）")
                     continue
                 }
-                if (SpecDiff.differs(existing, spec)) {
-                    val ok = repository.updateEvent(existing.id, spec, existing.calendarId)
+                if (SpecDiff.differsForExisting(existing, spec)) {
+                    val ok = repository.updateEvent(existing.id, target, existing.calendarId)
                     Log.i(TAG, "同一条待办内容有变，更新 eventId=${existing.id} ok=$ok")
                     if (ok) {
                         try {
-                            store.updateByEventId(existing.id, spec)
+                            store.updateByEventId(existing.id, target)
                             updated++
-                            lines.add("· ${spec.title}　${TimeFormat.full(spec.startMillis)}（已更新）")
+                            lines.add("· ${target.title}　${TimeFormat.full(target.startMillis)}（已更新）")
                         } catch (e: com.bellnote.sync.SyncWriteRejectedException) {
-                            failed.add("· ${spec.title}（${com.bellnote.sync.SyncWriteGuard.describe(e.code)}）")
+                            failed.add("· ${target.title}（${com.bellnote.sync.SyncWriteGuard.describe(e.code)}）")
                         }
                     } else {
-                        failed.add("· ${spec.title}（更新失败）")
+                        failed.add("· ${target.title}（更新失败）")
                     }
                 } else {
                     Log.i(TAG, "同一条待办内容没变，跳过 eventId=${existing.id}")
                     updated++
-                    lines.add("· ${spec.title}　${TimeFormat.full(spec.startMillis)}（无变化）")
+                    lines.add("· ${target.title}　${TimeFormat.full(target.startMillis)}（无变化）")
                 }
                 continue
             }

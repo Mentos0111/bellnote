@@ -57,6 +57,7 @@ const SOURCE = {
   syncCodec: 'harmony/entry/src/main/ets/sync/SyncCodec.ets',
   uiState: 'harmony/entry/src/main/ets/model/UiState.ets',
   pendingReplaceModel: 'harmony/entry/src/main/ets/data/PendingReplaceModel.ets',
+  ntfyMergeModel: 'harmony/entry/src/main/ets/model/NtfyMergeModel.ets',
 };
 
 function sha256(text) {
@@ -1236,6 +1237,78 @@ async function pendingReplaceCases(load, ctx) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// 用例：ntfy 补写命中已有待办时保留重复规则（旧逻辑固定写「不重复」）。
+// 规则纯函数在真实 NtfyMergeModel.ets 里由 Node 实跑；NtfyReceive.ets 接线是源码静态断言
+// （不执行 ArkUI/服务/系统日历，不等于真机验证）。
+// ---------------------------------------------------------------------------
+function ntfyMergeCases(NM, ctx) {
+  const receiveSource = readFileSync(join(repo, 'harmony/entry/src/main/ets/ntfy/NtfyReceive.ets'), 'utf8');
+
+  ctx.caseCheck('已有每周重复 同内容推送应跳过且重复保留', () => {
+    assert.equal(NM.ntfyUpdateRepeat('每周'), '每周');
+    assert.equal(NM.ntfyContentSame('化学课', 1000, 60, '备注', '每周',
+      '化学课', 1000, 60, '备注'), true);
+  });
+
+  ctx.caseCheck('已有每周重复 改备注要更新且重复保留', () => {
+    assert.equal(NM.ntfyUpdateRepeat('每周'), '每周');
+    assert.equal(NM.ntfyContentSame('化学课', 1000, 60, '旧备注', '每周',
+      '化学课', 1000, 60, '新备注'), false);
+  });
+
+  ctx.caseCheck('已有每月重复 改时长要更新且重复保留', () => {
+    assert.equal(NM.ntfyUpdateRepeat('每月'), '每月');
+    assert.equal(NM.ntfyContentSame('化学课', 1000, 60, '备注', '每月',
+      '化学课', 1000, 90, '备注'), false);
+  });
+
+  ctx.caseCheck('已有每年重复 改开始时间要更新且重复保留', () => {
+    assert.equal(NM.ntfyUpdateRepeat('每年'), '每年');
+    assert.equal(NM.ntfyContentSame('化学课', 1000, 60, '备注', '每年',
+      '化学课', 2000, 60, '备注'), false);
+  });
+
+  ctx.caseCheck('已有不重复 改备注仍不重复', () => {
+    assert.equal(NM.ntfyUpdateRepeat('不重复'), '不重复');
+    assert.equal(NM.ntfyContentSame('化学课', 1000, 60, '旧备注', '不重复',
+      '化学课', 1000, 60, '新备注'), false);
+  });
+
+  ctx.caseCheck('已有不重复 同内容仍跳过', () => {
+    assert.equal(NM.ntfyContentSame('化学课', 1000, 60, '备注', '不重复',
+      '化学课', 1000, 60, '备注'), true);
+  });
+
+  ctx.caseCheck('已有重复为空时回落到不重复，空重复内容视为有变化', () => {
+    assert.equal(NM.ntfyUpdateRepeat(''), '不重复');
+    assert.equal(NM.ntfyUpdateRepeat('   '), '不重复');
+    assert.equal(NM.ntfyContentSame('化学课', 1000, 60, '备注', '',
+      '化学课', 1000, 60, '备注'), false);
+  });
+
+  ctx.caseCheck('NtfyReceive 生成更新 item 时使用已有 repeat', () => {
+    assert.ok(receiveSource.includes("ntfyUpdateRepeat(existing.repeat)"),
+      'NtfyReceive 没有用已有待办的 repeat 生成更新 item');
+    assert.ok(receiveSource.includes("existing !== null ? ntfyUpdateRepeat(existing.repeat) : '不重复'"),
+      'NtfyReceive 没有区分更新沿用已有重复与新建写不重复');
+  });
+
+  ctx.caseCheck('NtfyReceive 的 same 按实际写入内容比较，不再要求已有项是不重复', () => {
+    assert.ok(receiveSource.includes('ntfyContentSame(existing.title, existing.startMillis, existing.durationMinutes,'),
+      'NtfyReceive 没有调用 ntfyContentSame 比较已有项与实际写入内容');
+    assert.ok(receiveSource.includes('existing.note, existing.repeat, parsed.title, parsed.startMillis, parsed.durationMinutes, parsed.note);'),
+      'NtfyReceive 调用 ntfyContentSame 时缺少字段');
+    assert.ok(!receiveSource.includes("existing.repeat === '不重复'"),
+      'NtfyReceive 的 same 仍要求已有项是不重复');
+  });
+
+  ctx.caseCheck('NtfyReceive 新建推送仍写不重复', () => {
+    assert.ok(/existingList\.push\(new TodoItem\(r\.eventId,[\s\S]*?parsed\.note, '不重复'\)\);/.test(receiveSource),
+      'NtfyReceive 新建待办没有写「不重复」');
+  });
+}
+
 const MODULES = [
   {
     key: 'QuickParse.ets',
@@ -1357,6 +1430,15 @@ const MODULES = [
     note: '编辑时长决策：已有未改保留（多日全天 2880/4320）、改过仍 5..1440、新建仍上限；全天整天口径；Index 接线为源码静态断言',
     suite: (load, ctx) => editDurationCases(load, ctx),
   },
+  {
+    key: 'NtfyMergeModel.ets',
+    deps: [],
+    sources: [
+      [SOURCE.ntfyMergeModel, 'NtfyMergeModel.ts', []],
+    ],
+    note: 'ntfy 命中已有待办：更新重复沿用已有、same 按实际写入比较；NtfyReceive 接线为源码静态断言',
+    suite: (load, ctx) => ntfyMergeCases(load('NtfyMergeModel'), ctx),
+  },
 ];
 
 let exitCode = 0;
@@ -1389,6 +1471,7 @@ try {
     'SyncCodec.ts': 'SyncCodec',
     'UiState.ts': 'UiState',
     'PendingReplaceModel.ts': 'PendingReplaceModel',
+    'NtfyMergeModel.ts': 'NtfyMergeModel',
   };
   const loaded = {};
   const loadErrors = {};

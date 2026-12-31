@@ -20,6 +20,7 @@ import { http } from '@kit.NetworkKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { checkEndpoint } from '../sync/SyncModels';
 import { TodoItem } from '../model/TodoModel';
+import { ntfyContentSame, ntfyUpdateRepeat } from '../model/NtfyMergeModel';
 import { loadCalendarTodos } from '../data/CalendarStore';
 import { addTodoWithLedger, recoverPendingTodoOps, updateTodoWithLedger } from '../data/TodoOps';
 
@@ -514,10 +515,12 @@ async function catchUpNtfyInner(ctx: common.UIAbilityContext): Promise<NtfyCatch
       }
     }
     try {
-      const item = new TodoItem('', parsed.title, parsed.startMillis, parsed.durationMinutes, parsed.note, '不重复');
+      // 命中已有待办时沿用它的重复规则；新建仍写「不重复」。
+      const updateRepeat = existing !== null ? ntfyUpdateRepeat(existing.repeat) : '不重复';
+      const item = new TodoItem('', parsed.title, parsed.startMillis, parsed.durationMinutes, parsed.note, updateRepeat);
       if (existing !== null) {
-        const same = existing.durationMinutes === parsed.durationMinutes &&
-          existing.note === parsed.note && existing.repeat === '不重复';
+        const same = ntfyContentSame(existing.title, existing.startMillis, existing.durationMinutes,
+          existing.note, existing.repeat, parsed.title, parsed.startMillis, parsed.durationMinutes, parsed.note);
         if (same) {
           res.dropped++;
         } else {

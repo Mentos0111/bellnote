@@ -1,4 +1,4 @@
-﻿package com.bellnote.data
+package com.bellnote.data
 
 import com.bellnote.service.NtfySender
 import com.bellnote.util.IcsExport
@@ -56,6 +56,68 @@ class SpecDiffTest {
     @Test
     fun `备注换行差异不算改`() {
         assertFalse(SpecDiff.differs(item(note = "第一行\r\n第二行"), spec(note = "第一行\n第二行")))
+    }
+
+    // ---------------- 旧通知/识别命中已有项：重复规则保留 ----------------
+
+    @Test
+    fun `重复日程 遇到不带重复信息的通知且内容没变 应跳过`() {
+        val existing = item(repeat = RepeatRule.WEEKLY)
+        val parsed = spec(repeat = RepeatRule.NONE)
+        assertFalse(SpecDiff.differsForExisting(existing, parsed))
+        assertEquals(RepeatRule.WEEKLY, SpecDiff.updateSpecForExisting(existing, parsed).repeat)
+    }
+
+    @Test
+    fun `重复日程 通知只改备注 更新规格仍保留原重复`() {
+        val existing = item(note = "旧备注", repeat = RepeatRule.WEEKLY)
+        val parsed = spec(note = "新备注", repeat = RepeatRule.NONE)
+        assertTrue(SpecDiff.differsForExisting(existing, parsed))
+        val target = SpecDiff.updateSpecForExisting(existing, parsed)
+        assertEquals(RepeatRule.WEEKLY, target.repeat)
+        assertEquals("新备注", target.note)
+        assertEquals(120, target.durationMinutes)
+    }
+
+    @Test
+    fun `重复日程 通知只改时长 更新规格仍保留原重复`() {
+        val existing = item(duration = 120, repeat = RepeatRule.MONTHLY)
+        val parsed = spec(duration = 60, repeat = RepeatRule.NONE)
+        assertTrue(SpecDiff.differsForExisting(existing, parsed))
+        val target = SpecDiff.updateSpecForExisting(existing, parsed)
+        assertEquals(RepeatRule.MONTHLY, target.repeat)
+        assertEquals(60, target.durationMinutes)
+        assertEquals("旧备注", target.note)
+    }
+
+    @Test
+    fun `已有日程不重复 通知仍保持不重复`() {
+        val existing = item(note = "旧备注", repeat = RepeatRule.NONE)
+        val parsed = spec(note = "新备注", repeat = RepeatRule.NONE)
+        assertTrue(SpecDiff.differsForExisting(existing, parsed))
+        assertEquals(RepeatRule.NONE, SpecDiff.updateSpecForExisting(existing, parsed).repeat)
+    }
+
+    @Test
+    fun `通知显式给出重复 按通知的重复更新`() {
+        val existing = item(repeat = RepeatRule.WEEKLY)
+        val parsed = spec(repeat = RepeatRule.DAILY)
+        assertTrue(SpecDiff.differsForExisting(existing, parsed))
+        assertEquals(RepeatRule.DAILY, SpecDiff.updateSpecForExisting(existing, parsed).repeat)
+    }
+
+    @Test
+    fun `每月重复日程 同内容通知也应跳过`() {
+        val existing = item(repeat = RepeatRule.MONTHLY)
+        val parsed = spec(repeat = RepeatRule.NONE)
+        assertFalse(SpecDiff.differsForExisting(existing, parsed))
+        assertEquals(RepeatRule.MONTHLY, SpecDiff.updateSpecForExisting(existing, parsed).repeat)
+    }
+
+    @Test
+    fun `新通知不带重复信息 新建规格保持不重复`() {
+        val fresh = TodoSpec(title = "新通知", startMillis = 1_794_486_600_000L)
+        assertEquals(RepeatRule.NONE, fresh.repeat)
     }
 
     // ---------------- 导出 ----------------

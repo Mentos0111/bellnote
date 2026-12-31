@@ -17,6 +17,24 @@ object SpecDiff {
         return normalize(item.note) != normalize(spec.note)
     }
 
+    /**
+     * 旧通知/文字识别命中已有项时，真正要写入的规格。
+     * 解析器没有重复信息（NONE）而已有项是重复日程时，沿用已有重复规则，避免更新把重复清掉。
+     * 已有项本来不重复、或解析结果显式给出重复时，保持原来的规则。
+     */
+    fun updateSpecForExisting(item: TodoItem, spec: TodoSpec): TodoSpec {
+        // 解析器不知道重复（NONE）：命中已有重复日程时沿用已有规则，避免更新把它清掉。
+        // 已有项本来不重复、或解析结果显式给出重复（非 NONE）时保持原逻辑。
+        if (item.repeat != RepeatRule.NONE && spec.repeat == RepeatRule.NONE) {
+            return spec.copy(repeat = item.repeat)
+        }
+        return spec
+    }
+
+    /** 命中已有项时是否真的需要更新：按真正要写入的规格比较。 */
+    fun differsForExisting(item: TodoItem, spec: TodoSpec): Boolean =
+        differs(item, updateSpecForExisting(item, spec))
+
     private fun normalize(note: String?): String =
         note.orEmpty().replace("\r\n", "\n").trim()
 }
