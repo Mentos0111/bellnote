@@ -22,7 +22,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File harmony\scripts\run_ets_chec
 
 **退出码**：`0` = 全部模块都执行且全部 PASS；`1` = 有断言失败 / 模块跑不动 / 临时目录清理失败；`2` = 找不到 Node 24+ 或内部执行器缺失。
 
-## 覆盖哪些模块（2027-01-01 共 158 条）
+## 覆盖哪些模块（2027-01-01 共 200 条）
 
 | 模块（仓库真实源文件） | 条数 | 覆盖内容 |
 |---|---|---|
@@ -30,8 +30,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File harmony\scripts\run_ets_chec
 | `harmony/entry/src/main/ets/data/HomeEvents.ets` | 47 | `mergeHome`（并集 / 按 id 去重 / managed 优先 / 按 startMillis 升序）、`mergeManaged`（own 优先、非正与非数字 eventId 跳过、loaded 缺项只跳过、升序）、`fromEventInfo`（floor 分钟、至少 1 分钟：90 秒 / 0 / 负时长、保留 repeat/allDay）、`timeText`（全天 / HH:mm）、`durationText`（N 天 / N 分、重复后缀）、`allDayDays` 边界（0 / 5 / 1440 / 1441 / 2880 / 负值）、纳入后首页出现且 managed 优先。 |
 | `harmony/entry/src/main/ets/model/ReconcileSettings.ets` | 54 | 导出常量与默认值（三个偏好键、默认 30、下限 15、后台下限 20、预设列表）、`normalizeReconcileInterval`（30 / 15 / 14 / 0 / -5 / 1440 / 30.9 / 20 / NaN / Infinity / 非数字 / bool）、`reconcileIntervalOptions`（预设原样、补入 20 / 17 / 2880、去重升序）、`reconcileIntervalLabel`（15～2880、100、1500、2160）、`reconcileWorkMinutes` 与 `reconcileWorkCycleMs`（全部预设及 15 / 14 / 20，实际后台周期 ≥20 分钟）。 |
 | `harmony/entry/src/main/ets/model/ReconcileNotifyModel.ets` | 28 | 通知 ID、标题、正文拼装（首行「清单 N 条 · 日历 M 条」、前 5 条〔缺/改/多/删〕与全角空格、恰 5 条不加剩余行、6 / 10 条的剩余行且只列前 5、末行「点这里去补齐或清理」）、`shouldRunScheduledReconcile` 4 种组合、`shouldNotifyReconcile` 6 种（开关 / 权限 / 本轮成功 / 差异数 >0）。 |
+| `harmony/entry/src/main/ets/sync/SyncModels.ets` | 14 | 校验放开 `bellnote+allDay`（仍禁日历专属字段）、bellnote 全天墓碑保留 allDay、`forLedger` 带 allDay、全天日期口径；用空常量桩顶替 `@kit.*`，不跑加解密。 |
+| `harmony/entry/src/main/ets/sync/SpaceDoc.ets` | 14 | 能力位 `allDaySync` 编解码往返、旧文档缺第 7 列按旧版 false、旧版在场时暂缓发送 bellnote+allDay（定时版本照发）、旧版发布者自报缺列降级、`touchLocal` 自报；附鸿蒙主链路源码接线核对。 |
+| `harmony/entry/src/main/ets/sync/SyncCodec.ets` | 14 | bellnote+allDay 快照编 v2 并往返保留 allDay、定点 bellnote 仍编 v1、过滤后旧版解码不会遇 bad-kind；附 `SyncMath`/`SpaceDoc`/`SyncModels` 真实源文件。 |
 
-合计 **158 条**；各模块条数以命令实际输出为准，用例增删时同步更新本节。
+合计 **200 条**；各模块条数以命令实际输出为准，用例增删时同步更新本节。
 
 ## 怎么保证跑的是仓库真实 `.ets`
 
@@ -83,7 +86,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File harmony\scripts\run_ets_chec
 $LASTEXITCODE   # 预期 0
 ```
 
-预期红：`[QuickParse.ets] FAIL 28/29`、`FAIL [QuickParse.ets] 跨天区间 周四晚八点到周五早四点 | ... actual="去图书馆" expected="故意改坏"`、`合计 PASS 157/158`、退出码 1；然后正常命令退出码 0、`合计 PASS 158/158`。
+预期红：`[QuickParse.ets] FAIL 28/29`、`FAIL [QuickParse.ets] 跨天区间 周四晚八点到周五早四点 | ... actual="去图书馆" expected="故意改坏"`、`合计 PASS 199/200`、退出码 1；然后正常命令退出码 0、`合计 PASS 200/200`。
 
 ## 维护约定
 

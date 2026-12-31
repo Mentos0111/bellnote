@@ -25,7 +25,12 @@ data class SpaceDevice(
      * 合并自报名字时只比这个值，域主改别的东西把文档 revision 抬高不会误伤成员改名。
      * 旧文档没有这列时，解码按文档当前 revision 兜底（保守，不把历史旧快照当新名）。
      */
-    val nameRev: Long = 0L
+    val nameRev: Long = 0L,
+    /**
+     * 本设备是否支持「bellnote + allDay」传递（3.22.4 起的新能力）。
+     * 由设备在发布的空间文档里自报；解码缺列按 false = 旧版，任何旧版在场时新版暂缓发送全天 bellnote 版本。
+     */
+    val allDaySync: Boolean = false
 )
 
 /**
@@ -109,13 +114,27 @@ data class SpaceDoc(
 
     fun metaOf(todoId: String): EventMeta? = events[todoId]
 
+    /**
+     * 当前空间里参与同步的设备是否全都支持 bellnote+allDay。任何一台旧版（缺能力列）→ false。
+     * 设备列表为空也按 false 保守处理；已退出设备不参与（它已拿不到新钥匙）。
+     */
+    fun allDevicesSupportBellnoteAllDay(): Boolean {
+        if (devices.isEmpty()) return false
+        for (d in devices) {
+            if (d.deviceId !in leftDevices && !d.allDaySync) return false
+        }
+        if (ownerDevice.isNotEmpty() && device(ownerDevice) == null && ownerDevice !in leftDevices) return false
+        return true
+    }
+
     /** 事项的生效创建者：元数据为空（老数据未定）时归域主。 */
     fun creatorOf(todoId: String): String =
         events[todoId]?.creatorDevice?.takeIf { it.isNotEmpty() } ?: ownerDevice
 
     /** 受保护字段是否等价（忽略 lastSyncAt 这类每台设备各记各的、非受保护数据）。 */
     fun protectedEquivalent(other: SpaceDoc): Boolean {
-        fun norm(d: SpaceDevice) = d.copy(lastSyncAt = 0L)
+        // 能力位与 lastSyncAt 都是每台设备各记各的公告，不算受保护字段，不因此抬 revision。
+        fun norm(d: SpaceDevice) = d.copy(lastSyncAt = 0L, allDaySync = false)
         return name == other.name &&
             ownerDevice == other.ownerDevice &&
             legacyClaim == other.legacyClaim &&
@@ -135,11 +154,12 @@ data class SpaceDoc(
             val d = list[idx]
             list[idx] = d.copy(
                 name = if (localName.isNotBlank()) localName else d.name,
-                lastSyncAt = maxOf(d.lastSyncAt, now)
+                lastSyncAt = maxOf(d.lastSyncAt, now),
+                allDaySync = true
             )
         } else {
             val role = if (localDevice == ownerDevice) SyncRole.OWNER else SyncRole.PENDING
-            list.add(SpaceDevice(localDevice, localName, role, viaLegacy = false, lastSyncAt = now))
+            list.add(SpaceDevice(localDevice, localName, role, viaLegacy = false, lastSyncAt = now, allDaySync = true))
         }
         return copy(devices = list)
     }
@@ -161,7 +181,7 @@ object SpaceDocCodec {
         for (d in doc.devices.sortedBy { it.deviceId }) {
             sb.append("dev=").append(listOf(
                 d.deviceId, d.role.wire, if (d.viaLegacy) "1" else "0", d.lastSyncAt.toString(), enc(d.name),
-                d.nameRev.toString()
+                d.nameRev.toString(), if (d.allDaySync) "1" else "0"
             ).joinToString("\t")).append('\n')
         }
         for (id in doc.leftDevices.sorted()) sb.append("left=").append(id).append('\n')
@@ -230,7 +250,9 @@ object SpaceDocCodec {
                                     viaLegacy = p[2] == "1",
                                     lastSyncAt = p[3].toLongOrNull() ?: 0L,
                                     // 缺列/坏值按文档 revision 兜底，保守保护域主已设的新名不被旧快照盖回。
-                                    nameRev = if (nameRevRaw != null && nameRevRaw >= 0L) nameRevRaw else revision
+                                    nameRev = if (nameRevRaw != null && nameRevRaw >= 0L) nameRevRaw else revision,
+                                    // 第 7 列 = 全天同步能力；旧文档没有这列 → false（旧版）。
+                                    allDaySync = p.getOrNull(6) == "1"
                                 )
                             )
                         }
@@ -292,7 +314,7 @@ object SpaceDocMerge {
     /** 老空间迁移起点：本机临时自称域主（legacyClaim=true），域主并列时设备号小的赢。 */
     fun legacySeed(localDevice: String, localName: String, now: Long): SpaceDoc {
         val devices = if (localDevice.isEmpty()) emptyList() else listOf(
-            SpaceDevice(localDevice, localName, SyncRole.OWNER, viaLegacy = true, lastSyncAt = now)
+            SpaceDevice(localDevice, localName, SyncRole.OWNER, viaLegacy = true, lastSyncAt = now, allDaySync = true)
         )
         return SpaceDoc(
             name = SyncSpaceName.DEFAULT_OLD_SPACE,
@@ -436,7 +458,9 @@ object SpaceDocMerge {
                     map[d.deviceId] = d.copy(
                         role = role,
                         nameRev = if (senderName) maxOf(d.nameRev, incoming.revision) else d.nameRev,
-                        lastSyncAt = if (d.deviceId == snd) maxOf(d.lastSyncAt, now) else d.lastSyncAt
+                        lastSyncAt = if (d.deviceId == snd) maxOf(d.lastSyncAt, now) else d.lastSyncAt,
+                        // 新设备的能力只认发布者自己的公告；非发布者不替别人声明。
+                        allDaySync = if (d.deviceId == snd) d.allDaySync else false
                     )
                 } else {
                     var merged = mine
@@ -452,6 +476,8 @@ object SpaceDocMerge {
                             senderNameAccepted = true
                         }
                         merged = merged.copy(lastSyncAt = maxOf(mine.lastSyncAt, now))
+                        // 能力随发布者自己的新文档更新：旧版本发布的文档没有这一列 → 降回 false（保守）。
+                        merged = merged.copy(allDaySync = d.allDaySync)
                     }
                     if (d.viaLegacy) merged = merged.copy(viaLegacy = true)
                     map[d.deviceId] = merged
@@ -937,5 +963,21 @@ object SyncVisibility {
         if (role == SyncRole.PENDING) return false
         val meta = doc.events[todoId] ?: return true
         return SyncAccessRules.canDeleteEventEverywhere(role, actorDevice, doc.creatorOf(todoId), meta.creatorLeft)
+    }
+}
+
+/**
+ * 旧版互操作（≤3.22.3 收到 kind=bellnote 且 allDay=true 会判 bad-kind、整份拒收）：
+ * 只有空间里全部参与设备都自报支持时才发送带 allDay 的 bellnote 版本；只要还有旧版，
+ * 本机仍保留全天数据，但暂缓发布这些版本（旧版既不被拒收，也不会把全天改写成定时）。
+ * 老设备升级后各发一次空间文档带上能力列，自动恢复发送。
+ */
+object SyncBellnoteAllDay {
+    fun allowed(doc: SpaceDoc?): Boolean = doc == null || doc.allDevicesSupportBellnoteAllDay()
+
+    fun filterOutgoingVersions(doc: SpaceDoc?, versions: List<SyncVersion>, localDevice: String): List<SyncVersion> {
+        val visible = SyncVisibility.filterOutgoingVersions(doc, versions, localDevice)
+        if (allowed(doc)) return visible
+        return visible.filter { !(it.content.kind == TodoContent.KIND_BELLNOTE && it.content.allDay) }
     }
 }

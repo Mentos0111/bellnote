@@ -207,15 +207,18 @@ class CalendarRepository(private val context: Context) {
                 val rrule = if (rruleCol >= 0) cursor.getString(rruleCol) else null
                 val rawDur = if (durationCol >= 0 && !cursor.isNull(durationCol)) cursor.getString(durationCol) else null
                 val duration = EventDuration.fromFields(start, end, rrule, rawDur)
+                val itemAllDay = cursor.getColumnIndex(Events.ALL_DAY).let {
+                    it >= 0 && !cursor.isNull(it) && cursor.getInt(it) == 1
+                }
                 TodoItem(
                     id = eventId,
                     title = cursor.getString(cursor.getColumnIndex(Events.TITLE)).orEmpty(),
-                    startMillis = start,
+                    startMillis = if (itemAllDay) AllDayDates.utcStart(start) else start,
                     durationMinutes = duration,
                     note = stripDescription(descriptionCol.let { if (it >= 0) cursor.getString(it) else null }),
                     repeat = RepeatRule.fromRaw(rrule),
                     calendarId = if (cursor.getColumnIndex(Events.CALENDAR_ID) >= 0) cursor.getLong(cursor.getColumnIndex(Events.CALENDAR_ID)) else -1L,
-                    allDay = cursor.getColumnIndex(Events.ALL_DAY).let { it >= 0 && !cursor.isNull(it) && cursor.getInt(it) == 1 }
+                    allDay = itemAllDay
                 )
             }
         } catch (e: Exception) {
@@ -613,9 +616,9 @@ class CalendarRepository(private val context: Context) {
         values.put(Events.TITLE, content.title)
         if (content.note != null) values.put(Events.DESCRIPTION, content.note) else values.putNull(Events.DESCRIPTION)
         if (content.location != null) values.put(Events.EVENT_LOCATION, content.location) else values.putNull(Events.EVENT_LOCATION)
-        values.put(Events.DTSTART, content.startMillis)
+        values.put(Events.DTSTART, AllDayDates.eventStart(content.startMillis, content.allDay))
         values.put(Events.ALL_DAY, if (content.allDay) 1 else 0)
-        values.put(Events.EVENT_TIMEZONE, if (content.allDay) "UTC" else TimeZone.getDefault().id)
+        values.put(Events.EVENT_TIMEZONE, AllDayDates.timeZoneId(content.allDay, TimeZone.getDefault().id))
         values.put(Events.HAS_ALARM, 1)
         values.put(Events.STATUS, Events.STATUS_CONFIRMED)
         val rule = content.rrule
@@ -626,7 +629,7 @@ class CalendarRepository(private val context: Context) {
         } else {
             values.putNull(Events.RRULE)
             values.putNull(Events.DURATION)
-            values.put(Events.DTEND, content.startMillis + content.durationMinutes * 60_000L)
+            values.put(Events.DTEND, AllDayDates.eventEnd(content.startMillis, content.durationMinutes, content.allDay))
         }
         return values
     }
@@ -668,9 +671,9 @@ class CalendarRepository(private val context: Context) {
             put(Events.TITLE, content.title)
             if (content.note != null) put(Events.DESCRIPTION, content.note) else putNull(Events.DESCRIPTION)
             if (content.location != null) put(Events.EVENT_LOCATION, content.location) else putNull(Events.EVENT_LOCATION)
-            put(Events.DTSTART, content.startMillis)
+            put(Events.DTSTART, AllDayDates.eventStart(content.startMillis, content.allDay))
             put(Events.ALL_DAY, if (content.allDay) 1 else 0)
-            put(Events.EVENT_TIMEZONE, if (content.allDay) "UTC" else TimeZone.getDefault().id)
+            put(Events.EVENT_TIMEZONE, AllDayDates.timeZoneId(content.allDay, TimeZone.getDefault().id))
             val rule = content.rrule
             if (!rule.isNullOrBlank()) {
                 put(Events.RRULE, rule)
@@ -679,7 +682,7 @@ class CalendarRepository(private val context: Context) {
             } else {
                 putNull(Events.RRULE)
                 putNull(Events.DURATION)
-                put(Events.DTEND, content.startMillis + content.durationMinutes * 60_000L)
+                put(Events.DTEND, AllDayDates.eventEnd(content.startMillis, content.durationMinutes, content.allDay))
             }
         }
         return try {
@@ -732,17 +735,18 @@ class CalendarRepository(private val context: Context) {
             val end = if (endIdx >= 0 && !cursor.isNull(endIdx)) cursor.getLong(endIdx) else 0L
             val rrule = if (rruleIdx >= 0) cursor.getString(rruleIdx) else null
                 val rawDur = if (durationIdx >= 0 && !cursor.isNull(durationIdx)) cursor.getString(durationIdx) else null
-                val duration = EventDuration.fromFields(start, end, rrule, rawDur)
+            val duration = EventDuration.fromFields(start, end, rrule, rawDur)
+            val itemAllDay = allDayIdx >= 0 && !cursor.isNull(allDayIdx) && cursor.getInt(allDayIdx) == 1
             items.add(
                 TodoItem(
                     id = cursor.getLong(idIdx),
                     title = if (titleIdx >= 0) cursor.getString(titleIdx).orEmpty() else "",
-                    startMillis = start,
+                    startMillis = if (itemAllDay) AllDayDates.utcStart(start) else start,
                     durationMinutes = duration,
                     note = stripDescription(if (descIdx >= 0) cursor.getString(descIdx) else null),
                     repeat = RepeatRule.fromRaw(rrule),
                     calendarId = if (calIdx >= 0) cursor.getLong(calIdx) else -1L,
-                    allDay = allDayIdx >= 0 && !cursor.isNull(allDayIdx) && cursor.getInt(allDayIdx) == 1
+                    allDay = itemAllDay
                 )
             )
         }
@@ -771,8 +775,9 @@ class CalendarRepository(private val context: Context) {
             put(Events.TITLE, spec.title)
             put(Events.DESCRIPTION, buildDescription(spec.note))
             put(Events.DTSTART, spec.startMillis)
-            put(Events.DTEND, spec.endMillis)
-            put(Events.EVENT_TIMEZONE, TimeZone.getDefault().id)
+            put(Events.DTEND, AllDayDates.eventEnd(spec.startMillis, spec.durationMinutes, spec.allDay))
+            put(Events.ALL_DAY, if (spec.allDay) 1 else 0)
+            put(Events.EVENT_TIMEZONE, AllDayDates.timeZoneId(spec.allDay, TimeZone.getDefault().id))
         }
         return try {
             context.contentResolver.insert(Events.CONTENT_URI, minimal)?.let { ContentUris.parseId(it) } ?: -1L
@@ -787,14 +792,15 @@ class CalendarRepository(private val context: Context) {
         if (calendarId > 0) put(Events.CALENDAR_ID, calendarId)
         put(Events.TITLE, spec.title)
         put(Events.DESCRIPTION, buildDescription(spec.note))
-        put(Events.DTSTART, spec.startMillis)
-        put(Events.EVENT_TIMEZONE, TimeZone.getDefault().id)
+        put(Events.DTSTART, AllDayDates.eventStart(spec.startMillis, spec.allDay))
+        put(Events.ALL_DAY, if (spec.allDay) 1 else 0)
+        put(Events.EVENT_TIMEZONE, AllDayDates.timeZoneId(spec.allDay, TimeZone.getDefault().id))
         put(Events.HAS_ALARM, 1)
         put(Events.STATUS, Events.STATUS_CONFIRMED)
         if (spec.repeat == RepeatRule.NONE) {
-            put(Events.DTEND, spec.endMillis)
+            put(Events.DTEND, AllDayDates.eventEnd(spec.startMillis, spec.durationMinutes, spec.allDay))
         } else {
-            put(Events.DURATION, rfcDuration(spec.durationMinutes))
+            put(Events.DURATION, rfcDuration(if (spec.allDay) AllDayDates.wholeDayMinutes(spec.durationMinutes) else spec.durationMinutes))
             put(Events.RRULE, spec.repeat.rrule)
         }
     }

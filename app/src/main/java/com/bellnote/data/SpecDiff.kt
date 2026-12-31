@@ -13,6 +13,7 @@ object SpecDiff {
         if (item.title.trim() != spec.title.trim()) return true
         if (item.durationMinutes != spec.durationMinutes) return true
         if (item.repeat != spec.repeat) return true
+        if (item.allDay != spec.allDay) return true
         return normalize(item.note) != normalize(spec.note)
     }
 

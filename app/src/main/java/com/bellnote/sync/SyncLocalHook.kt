@@ -160,10 +160,16 @@ object SyncWriteGuard {
         forDelete(context, row.syncId, contentOf(row))
 
     fun contentOf(row: com.bellnote.data.LocalTodo): TodoContent =
-        TodoContent(row.title, row.startMillis, row.durationMinutes, row.note, row.repeat.name, true).normalized()
+        TodoContent(
+            row.title, row.startMillis, row.durationMinutes, row.note, row.repeat.name, true,
+            allDay = row.allDay
+        ).normalized()
 
     fun contentOf(spec: com.bellnote.data.TodoSpec): TodoContent =
-        TodoContent.of(spec.title, spec.startMillis, spec.durationMinutes, spec.note, spec.repeat.name, true)
+        TodoContent.of(
+            spec.title, spec.startMillis, spec.durationMinutes, spec.note, spec.repeat.name, true,
+            allDay = spec.allDay
+        )
 
     /** 拒绝码 → 人话（冲突 / 无效数据 / 写表失败 各自说清，B1）。 */
     fun describe(code: String): String = when (code) {

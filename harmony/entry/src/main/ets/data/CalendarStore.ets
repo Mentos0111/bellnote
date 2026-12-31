@@ -7,7 +7,7 @@ import { calendarManager } from '@kit.CalendarKit';
 import { abilityAccessCtrl, bundleManager, common, Permissions } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { TodoItem } from '../model/TodoModel';
+import { TodoItem, allDayUtcStart, allDayWholeDayMinutes } from '../model/TodoModel';
 import { activeLedgerEventIds } from './TodoLedger';
 import { fromEventInfo, mergeHome, mergeManaged } from './HomeEvents';
 
@@ -410,8 +410,11 @@ function toTodoFromEvent(e: calendarManager.Event): TodoItem | null {
     ? undefined : rr.recurrenceFrequency;
   hilog.info(LOG_DOMAIN, LOG_TAG, 'event id=%{public}d freq=%{public}d', eid,
     freq === undefined ? -1 : freq);
-  return new TodoItem(eid.toString(), title, start, durationOf(e), stripDescription(e.description),
-    repeatLabelFromFrequency(freq), e.isAllDay === true);
+  const allDay = e.isAllDay === true;
+  const rawDuration = durationOf(e);
+  return new TodoItem(eid.toString(), title, allDay ? allDayUtcStart(start) : start,
+    allDay ? allDayWholeDayMinutes(rawDuration) : rawDuration, stripDescription(e.description),
+    repeatLabelFromFrequency(freq), allDay);
 }
 
 /**
@@ -680,12 +683,14 @@ export async function readRemindMinutes(ctx: common.UIAbilityContext): Promise<n
 
 function buildEvent(item: TodoItem, reminders: number[], id?: number, identifier?: string,
   allDayOverride?: boolean): calendarManager.Event {
+  const startTime = item.allDay ? allDayUtcStart(item.startMillis) : item.startMillis;
+  const durationMinutes = item.allDay ? allDayWholeDayMinutes(item.durationMinutes) : item.durationMinutes;
   const ev: calendarManager.Event = {
     type: calendarManager.EventType.NORMAL,
     title: item.title,
     description: buildDescription(item.note),
-    startTime: item.startMillis,
-    endTime: item.startMillis + item.durationMinutes * 60000,
+    startTime: startTime,
+    endTime: startTime + durationMinutes * 60000,
     reminderTime: reminders
   };
   // 全天属性：编辑已有全天事件时由调用方传原值（界面没有全天开关，不能把它改丢）；
@@ -1112,7 +1117,8 @@ export async function loadAllCalendarEvents(ctx: common.UIAbilityContext, fromMi
         const it = new AllEventInfo();
         it.id = eid.toString();
         it.title = e.title === undefined || e.title === null ? '' : e.title;
-        it.startMillis = e.startTime === undefined || e.startTime === null ? 0 : e.startTime;
+        const rawStart = e.startTime === undefined || e.startTime === null ? 0 : e.startTime;
+        it.startMillis = e.isAllDay === true ? allDayUtcStart(rawStart) : rawStart;
         it.endMillis = e.endTime === undefined || e.endTime === null ? it.startMillis : e.endTime;
         it.calendarName = calName;
         it.isOwn = isOwnEvent(e.description);

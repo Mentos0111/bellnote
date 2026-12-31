@@ -53,6 +53,8 @@ class EditActivity : AppCompatActivity() {
 
     private var eventId: Long = -1L
     private var eventCalendarId: Long = -1L
+    /** 编辑已有全天事件时保留全天（界面没有全天开关，不能因保存把它改成定时）。 */
+    private var editingAllDay: Boolean = false
     private var startMillis: Long = 0L
 
     private lateinit var etTitle: EditText
@@ -107,6 +109,7 @@ class EditActivity : AppCompatActivity() {
         // 已有日程：先把它自己的日历 id 带上（保存时遇到回读未完成/失败，也绝不能回落到默认/目标日历去改别本日历）。
         if (eventId > 0) {
             eventCalendarId = intent.getLongExtra(EXTRA_CALENDAR_ID, -1L)
+            editingAllDay = intent.getBooleanExtra(EXTRA_ALL_DAY, false)
         }
         startMillis = if (intent.hasExtra(EXTRA_TIME)) {
             intent.getLongExtra(EXTRA_TIME, defaultStart())
@@ -533,6 +536,7 @@ class EditActivity : AppCompatActivity() {
                     return@runOnUiThread
                 }
                 eventCalendarId = item.calendarId
+                editingAllDay = item.allDay
                 startMillis = item.startMillis
                 etTitle.setText(item.title)
                 etNote.setText(item.note.orEmpty())
@@ -614,7 +618,8 @@ class EditActivity : AppCompatActivity() {
             startMillis = startMillis,
             durationMinutes = duration.coerceIn(DEFAULT_DURATION_MINUTES, 24 * 60),
             note = attributedNote(etNote.text.toString().trim().ifBlank { null }),
-            repeat = RepeatRule.fromIndex(spRepeat.selectedItemPosition)
+            repeat = RepeatRule.fromIndex(spRepeat.selectedItemPosition),
+            allDay = editingAllDay
         )
 
         if (!Permissions.hasCalendar(this)) {
@@ -783,6 +788,7 @@ class EditActivity : AppCompatActivity() {
         const val EXTRA_NOTE = "note"
         const val EXTRA_REPEAT = "repeat"
         const val EXTRA_CALENDAR_ID = "calendar_id"
+        const val EXTRA_ALL_DAY = "all_day"
 
         fun intentForItem(context: Context, item: TodoItem): Intent =
             Intent(context, EditActivity::class.java).apply {
@@ -793,6 +799,7 @@ class EditActivity : AppCompatActivity() {
                 putExtra(EXTRA_NOTE, item.note)
                 putExtra(EXTRA_REPEAT, item.repeat.name)
                 putExtra(EXTRA_CALENDAR_ID, item.calendarId)
+                putExtra(EXTRA_ALL_DAY, item.allDay)
             }
 
         fun intentForSpec(context: Context, spec: TodoSpec): Intent =
@@ -802,6 +809,7 @@ class EditActivity : AppCompatActivity() {
                 putExtra(EXTRA_DURATION, spec.durationMinutes)
                 putExtra(EXTRA_NOTE, spec.note)
                 putExtra(EXTRA_REPEAT, spec.repeat.name)
+                putExtra(EXTRA_ALL_DAY, spec.allDay)
             }
     }
 }

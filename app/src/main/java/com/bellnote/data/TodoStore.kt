@@ -29,19 +29,22 @@ data class LocalTodo(
     val eventId: Long,
     val source: String,
     val syncId: String = "",
-    val status: String = STATUS_ACTIVE
+    val status: String = STATUS_ACTIVE,
+    /** 全天（3.22.4 起入账；旧账本行缺列按 false）。 */
+    val allDay: Boolean = false
 ) {
     fun toSpec(): TodoSpec = TodoSpec(
         title = title,
         startMillis = startMillis,
         durationMinutes = durationMinutes,
         note = note,
-        repeat = repeat
+        repeat = repeat,
+        allDay = allDay
     )
 }
 
 private const val DB_NAME = "bellnote_todos.db"
-private const val DB_VERSION = 4
+private const val DB_VERSION = 5
 private const val TABLE = "todos"
 
 private const val COL_ID = "id"
@@ -56,6 +59,22 @@ private const val COL_SOURCE = "source"
 private const val COL_CREATED = "created_at"
 private const val COL_UPDATED = "updated_at"
 private const val COL_SYNC_ID = "sync_id"
+private const val COL_ALL_DAY = "all_day"
+
+/**
+ * 账本升级的纯决策（可在 JVM 单测里跑，不依赖 Android SQLite）：
+ * 只在列不存在时才发 ALTER，重复进入 / 失败后重试不会报 duplicate column；
+ * 旧行由 `NOT NULL DEFAULT 0` 读成 false。SQLiteOpenHelper 会把 onUpgrade 放在事务里，
+ * 任何一条抛错整段回滚，不留半套。
+ */
+internal object TodoStoreMigrator {
+    const val VERSION = DB_VERSION
+
+    fun addAllDayColumnSql(existingColumns: Set<String>): String? {
+        if (COL_ALL_DAY in existingColumns) return null
+        return "ALTER TABLE $TABLE ADD COLUMN $COL_ALL_DAY INTEGER NOT NULL DEFAULT 0"
+    }
+}
 
 const val STATUS_ACTIVE = "active"
 const val STATUS_DELETED = "deleted"
@@ -153,7 +172,8 @@ class TodoStore(context: Context) {
             val db = helper.writableDatabase
             val now = System.currentTimeMillis()
             val content = TodoContent(
-                spec.title, spec.startMillis, spec.durationMinutes, spec.note, spec.repeat.name, true
+                spec.title, spec.startMillis, spec.durationMinutes, spec.note, spec.repeat.name, true,
+                allDay = spec.allDay
             ).normalized()
             db.beginTransaction()
             try {
@@ -170,6 +190,7 @@ class TodoStore(context: Context) {
                     put(COL_DURATION, spec.durationMinutes)
                     put(COL_NOTE, spec.note)
                     put(COL_REPEAT, spec.repeat.name)
+                    put(COL_ALL_DAY, if (spec.allDay) 1 else 0)
                     put(COL_STATUS, STATUS_ACTIVE)
                     put(COL_SOURCE, source)
                     put(COL_UPDATED, now)
@@ -209,7 +230,8 @@ class TodoStore(context: Context) {
         try {
             val db = helper.writableDatabase
             val content = TodoContent(
-                spec.title, spec.startMillis, spec.durationMinutes, spec.note, spec.repeat.name, true
+                spec.title, spec.startMillis, spec.durationMinutes, spec.note, spec.repeat.name, true,
+                allDay = spec.allDay
             ).normalized()
             db.beginTransaction()
             try {
@@ -220,6 +242,7 @@ class TodoStore(context: Context) {
                     put(COL_DURATION, spec.durationMinutes)
                     put(COL_NOTE, spec.note)
                     put(COL_REPEAT, spec.repeat.name)
+                    put(COL_ALL_DAY, if (spec.allDay) 1 else 0)
                     put(COL_UPDATED, System.currentTimeMillis())
                 }
                 db.update(TABLE, values, "$COL_EVENT_ID = ?", arrayOf(eventId.toString()))
@@ -461,6 +484,7 @@ class TodoStore(context: Context) {
                     put(COL_DURATION, spec.durationMinutes)
                     put(COL_NOTE, spec.note)
                     put(COL_REPEAT, spec.repeat.name)
+                    put(COL_ALL_DAY, if (spec.allDay) 1 else 0)
                     put(COL_STATUS, STATUS_ACTIVE)
                     put(COL_UPDATED, now)
                     if (safeEventId > 0) put(COL_EVENT_ID, safeEventId)
@@ -474,6 +498,7 @@ class TodoStore(context: Context) {
                     put(COL_DURATION, spec.durationMinutes)
                     put(COL_NOTE, spec.note)
                     put(COL_REPEAT, spec.repeat.name)
+                    put(COL_ALL_DAY, if (spec.allDay) 1 else 0)
                     put(COL_STATUS, STATUS_ACTIVE)
                     put(COL_SOURCE, SOURCE_SYNC)
                     put(COL_CREATED, now)
@@ -640,7 +665,10 @@ class TodoStore(context: Context) {
     }
 
     private fun contentOf(row: LocalTodo): TodoContent =
-        TodoContent(row.title, row.startMillis, row.durationMinutes, row.note, row.repeat.name, true).normalized()
+        TodoContent(
+            row.title, row.startMillis, row.durationMinutes, row.note, row.repeat.name, true,
+            allDay = row.allDay
+        ).normalized()
 
     /** 老账行没有同步编号时补一个稳定编号（只写 sync_id，不改别的字段）。 */
     private fun ensureSyncId(db: SQLiteDatabase, localId: Long, current: String): String {
@@ -667,6 +695,7 @@ class TodoStore(context: Context) {
         val sourceIdx = cursor.getColumnIndex(COL_SOURCE)
         val syncIdx = cursor.getColumnIndex(COL_SYNC_ID)
         val statusIdx = cursor.getColumnIndex(COL_STATUS)
+        val allDayIdx = cursor.getColumnIndex(COL_ALL_DAY)
         while (cursor.moveToNext()) {
             if (idIdx < 0 || startIdx < 0) continue
             out.add(
@@ -684,7 +713,8 @@ class TodoStore(context: Context) {
                         cursor.getString(statusIdx).orEmpty().ifEmpty { STATUS_ACTIVE }
                     } else {
                         STATUS_ACTIVE
-                    }
+                    },
+                    allDay = allDayIdx >= 0 && !cursor.isNull(allDayIdx) && cursor.getInt(allDayIdx) == 1
                 )
             )
         }
@@ -708,7 +738,8 @@ class TodoStore(context: Context) {
                     $COL_SOURCE TEXT NOT NULL DEFAULT '$SOURCE_NTFY',
                     $COL_CREATED INTEGER NOT NULL DEFAULT 0,
                     $COL_UPDATED INTEGER NOT NULL DEFAULT 0,
-                    $COL_SYNC_ID TEXT NOT NULL DEFAULT ''
+                    $COL_SYNC_ID TEXT NOT NULL DEFAULT '',
+                    $COL_ALL_DAY INTEGER NOT NULL DEFAULT 0
                 )
                 """.trimIndent()
             )
@@ -748,6 +779,22 @@ class TodoStore(context: Context) {
             if (oldVersion < 4) {
                 // v4：同步范围可选——sync_versions 只加列（默认 bellnote）、新日历映射/待重试表。只加不删。
                 SyncSchema.apply(db)
+            }
+            if (oldVersion < 5) {
+                // v5：账本记全天。旧行由 DEFAULT 0 读成 false；列已存在（上次失败后重试）就不重复加。
+                val existing = HashSet<String>()
+                try {
+                    db.rawQuery("PRAGMA table_info($TABLE)", null).use { cursor ->
+                        val nameIdx = cursor.getColumnIndex("name")
+                        while (cursor.moveToNext()) {
+                            if (nameIdx >= 0) existing.add(cursor.getString(nameIdx).orEmpty())
+                        }
+                    }
+                } catch (e: Exception) {
+                    // 读不到表结构时按「列不存在」处理：ALTER 真遇到重复列会抛错，整段升级事务回滚，不会半套。
+                    Log.w(TAG, "迁移：读账本列失败", e)
+                }
+                TodoStoreMigrator.addAllDayColumnSql(existing)?.let { db.execSQL(it) }
             }
         }
     }

@@ -2,6 +2,32 @@
 export const DEFAULT_DURATION_MINUTES: number = 5;
 export const MANUAL_DEFAULT_DURATION_MINUTES: number = 60;
 export const PARSED_DEFAULT_DURATION_MINUTES: number = 15;
+export const DAY_MILLIS: number = 86400000;
+
+/**
+ * 全天事件统一日期口径（对齐 Android data/AllDayDates）：逻辑日期的 UTC 零点 + 整天数分钟。
+ * 读取时 UTC 零点与本地零点都认；写出与同步一律用 UTC 零点，避免同一「某月某日」在两端差一天。
+ * 鸿蒙 CalendarKit 是否仍按本地日期解释 UTC 零点（真机差一天）待设备验证。
+ */
+export function allDayUtcStart(millis: number): number {
+  const d = new Date(millis);
+  if (d.getUTCHours() === 0 && d.getUTCMinutes() === 0 && d.getUTCSeconds() === 0 &&
+    d.getUTCMilliseconds() === 0) {
+    return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  }
+  return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+}
+
+export function allDayWholeDays(durationMinutes: number): number {
+  if (durationMinutes <= 1) {
+    return 1;
+  }
+  return Math.max(1, Math.ceil(durationMinutes / 1440));
+}
+
+export function allDayWholeDayMinutes(durationMinutes: number): number {
+  return allDayWholeDays(durationMinutes) * 1440;
+}
 
 export class TodoItem {
   id: string = '';

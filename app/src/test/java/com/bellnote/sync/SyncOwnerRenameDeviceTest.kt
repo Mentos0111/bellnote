@@ -152,7 +152,8 @@ class SyncOwnerRenameDeviceTest {
         val renamed = SpaceDocMerge.renameDeviceByOwner(doc(), owner, member, "新格式新名")!!
         // 模拟升级前旧客户端写出的 dev= 行（没有第 6 列 nameRev）。
         val oldWire = SpaceDocCodec.encode(renamed).lineSequence().joinToString("\n") { line ->
-            if (line.startsWith("dev=")) line.substringBeforeLast('\t') else line
+            // 3.22.4 起 dev= 末尾多了「全天能力」列；旧线格式是前 5 列（没有 nameRev 也没有能力列）。
+            if (line.startsWith("dev=")) line.split('\t').take(5).joinToString("\t") else line
         }
         val decoded = SpaceDocCodec.decode(oldWire)
         assertNotNull(decoded)
@@ -160,7 +161,7 @@ class SyncOwnerRenameDeviceTest {
         assertEquals("新格式编解码保留 nameRev", decoded.device(member)?.nameRev, SpaceDocCodec.decode(SpaceDocCodec.encode(decoded))?.device(member)?.nameRev)
         // 升级后：成员改名前（rev=4，旧格式）的回声仍不能把域主新名盖回去。
         val oldEcho = SpaceDocCodec.encode(doc().copy(publisher = member)).lineSequence().joinToString("\n") { line ->
-            if (line.startsWith("dev=")) line.substringBeforeLast('\t') else line
+            if (line.startsWith("dev=")) line.split('\t').take(5).joinToString("\t") else line
         }
         val merged = SpaceDocMerge.merge(decoded, SpaceDocCodec.decode(oldEcho), member, owner, "域主手机", 7000)
         assertEquals("新格式新名", merged.device(member)?.name)

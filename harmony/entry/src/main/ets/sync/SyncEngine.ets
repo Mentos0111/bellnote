@@ -201,12 +201,12 @@ export function repeatFromWire(wire: string): string {
 
 export function contentFromLedger(e: LedgerEntry): TodoContent {
   return TodoContent.forLedger(e.title, Math.floor(e.startMillis), Math.floor(e.durationMinutes),
-    e.note.length === 0 ? null : e.note, repeatToWire(e.repeat), true);
+    e.note.length === 0 ? null : e.note, repeatToWire(e.repeat), true, e.allDay);
 }
 
 export function itemFromContent(c: TodoContent): TodoItem {
   return new TodoItem('', c.title, c.startMillis, c.durationMinutes, c.note === null ? '' : c.note,
-    repeatFromWire(c.repeat));
+    repeatFromWire(c.repeat), c.allDay);
 }
 
 export class SyncStatus {
@@ -633,13 +633,15 @@ export class SyncEngine {
   private buildOutgoing(doc: SpaceDoc | null, versions: SyncVersion[], deviceId: string,
     deviceName: string, now: number, touch: boolean = true): OutgoingBundle {
     const b = new OutgoingBundle();
-    b.versions = SyncVisibility.filterOutgoingVersions(doc, versions, deviceId);
     let pub: SpaceDoc | null = null;
     if (doc !== null) {
-      pub = touch ? doc.touchLocal(deviceId, deviceName, now) :
-        SpaceDocMerge.copyDoc(doc, doc.devices, doc.events, doc.leftDevices, '');
+      const touched = doc.touchLocal(deviceId, deviceName, now);
+      pub = touch ? touched :
+        SpaceDocMerge.copyDoc(touched, touched.devices, touched.events, touched.leftDevices, '');
       pub.publisher = deviceId;
     }
+    // 能力判断用「本机已自报支持」的文档；旧版在场时暂缓 bellnote+allDay 版本（与 Android 同规则）。
+    b.versions = SyncVisibility.filterBellnoteAllDayOutgoing(pub, versions, deviceId);
     b.doc = pub;
     b.bytes = encodeSnapshot(b.versions, pub);
     // 状态摘要忽略各机自己的 publisher 与 lastSyncAt；实际发布字节 b.bytes 仍带本机 publisher/touch。
@@ -856,6 +858,7 @@ export class SyncEngine {
     me.name = '我的设备';
     me.role = ROLE_OWNER;
     me.viaLegacy = false;
+    me.allDaySync = true;
     doc.devices.push(me);
     await this.saveDoc(p, doc);
     // 新空间：每条事项默认不勾 → 不生成任何同步版本（已有待办保持仅本机）。
@@ -911,6 +914,7 @@ export class SyncEngine {
     // 规则 G：用旧配对码进来的老设备先当成员（等域主分配）；新码加入先待分配。
     me.role = legacyCode ? ROLE_MEMBER : ROLE_PENDING;
     me.viaLegacy = legacyCode;
+    me.allDaySync = true;
     doc.devices.push(me);
     await this.saveDoc(p, doc);
     // 加入时本机已有事项默认不勾（从零开始勾）；旧快照导入时再按老数据迁移。
@@ -1261,6 +1265,7 @@ export class SyncEngine {
       me.role = deviceId === owner ? ROLE_OWNER : ROLE_PENDING;
       me.viaLegacy = false;
       me.lastSyncAt = 0;
+      me.allDaySync = true;
       devices.push(me);
       await p.put('server', decoded.server);
       await p.put('space_id', decoded.spaceId);

@@ -51,6 +51,10 @@ const SOURCE = {
   reconcileNotify: 'harmony/entry/src/main/ets/model/ReconcileNotifyModel.ets',
   todoModel: 'harmony/entry/src/main/ets/model/TodoModel.ets',
   reconcileModel: 'harmony/entry/src/main/ets/model/ReconcileModel.ets',
+  syncModels: 'harmony/entry/src/main/ets/sync/SyncModels.ets',
+  syncMath: 'harmony/entry/src/main/ets/sync/SyncMath.ets',
+  spaceDoc: 'harmony/entry/src/main/ets/sync/SpaceDoc.ets',
+  syncCodec: 'harmony/entry/src/main/ets/sync/SyncCodec.ets',
 };
 
 function sha256(text) {
@@ -600,6 +604,154 @@ function reconcileNotifyCase(N, M, ctx) {
 // 主流程：复制 → 导入 → 逐模块跑 → 汇总 → 清理
 // ---------------------------------------------------------------------------
 
+// 用例：同步全天属性（SyncModels 校验 / SpaceDoc 能力位与旧版降级 / SyncCodec v1-v2 编解码 / TodoModel 全天日期口径）
+function syncAllDayCases(load, ctx) {
+  const SM = load('SyncModels');
+  const SD = load('SpaceDoc');
+  const SC = load('SyncCodec');
+  const TM = load('TodoModel');
+  const devA = 'a'.repeat(32);
+  const devB = 'b'.repeat(32);
+  const todo1 = '1'.repeat(32);
+  const todo2 = '2'.repeat(32);
+  const start = 1800000000000;
+  const content = (allDay) => {
+    const c = new SM.TodoContent();
+    c.title = '全天待办';
+    c.startMillis = start;
+    c.durationMinutes = allDay ? 1440 : 30;
+    c.note = null;
+    c.repeat = 'NONE';
+    c.present = true;
+    c.allDay = allDay;
+    return c.normalized();
+  };
+  const version = (todo, dev, seq, c) => {
+    const v = new SM.SyncVersion();
+    v.todoId = todo;
+    v.deviceId = dev;
+    v.seq = seq;
+    v.vector = new Map([[dev, seq]]);
+    v.content = c;
+    return v;
+  };
+  const device = (id, role, allDaySync) => {
+    const d = new SD.SpaceDevice();
+    d.deviceId = id;
+    d.name = id.charAt(0).toUpperCase();
+    d.role = role;
+    d.allDaySync = allDaySync;
+    return d;
+  };
+  const doc = (a, b) => {
+    const d = new SD.SpaceDoc();
+    d.name = '空间';
+    d.ownerDevice = devA;
+    d.devices = [device(devA, 'owner', a), device(devB, 'member', b)];
+    return d;
+  };
+  const oldDocText = () => SD.SpaceDocCodec.encode(doc(true, true)).split('\n').map((line) =>
+    line.startsWith('dev=') ? line.split('\t').slice(0, 6).join('\t') : line).join('\n');
+  const allDay = content(true);
+
+  ctx.caseCheck('bellnote+allDay 校验通过（不再 bad-kind）', () => {
+    assert.equal(SM.validateContent(allDay), '');
+  });
+  ctx.caseCheck('bellnote+allDay 仍禁止日历专属字段', () => {
+    const bad = content(true);
+    bad.location = 'x';
+    assert.equal(SM.validateContent(bad), 'bad-kind');
+  });
+  ctx.caseCheck('bellnote+allDay 墓碑保留 allDay 并通过校验', () => {
+    const tomb = SM.TodoContent.tombstoneOf(allDay);
+    assert.equal(tomb.allDay, true);
+    assert.equal(SM.validateContent(tomb), '');
+  });
+  ctx.caseCheck('快照编解码往返保留 bellnote allDay 且 bellnote+allDay 走 v2', () => {
+    const bytes = SC.encodeSnapshot([version(todo1, devA, 1, allDay)]);
+    assert.equal(bytes[8], 2);
+    const back = SC.decodeSnapshot(bytes);
+    assert.equal(back.length, 1);
+    assert.equal(back[0].content.allDay, true);
+    assert.equal(back[0].content.durationMinutes, 1440);
+  });
+  ctx.caseCheck('定点 bellnote 仍编 v1（旧版可读）', () => {
+    const bytes = SC.encodeSnapshot([version(todo1, devA, 1, content(false))]);
+    assert.equal(bytes[8], 1);
+    const back = SC.decodeSnapshot(bytes);
+    assert.equal(back[0].content.allDay, false);
+  });
+  ctx.caseCheck('空间文档能力位编码解码往返', () => {
+    const back = SD.SpaceDocCodec.decode(SD.SpaceDocCodec.encode(doc(true, false)));
+    assert.notEqual(back, null);
+    assert.equal(back.device(devA).allDaySync, true);
+    assert.equal(back.device(devB).allDaySync, false);
+  });
+  ctx.caseCheck('旧文档缺第 7 列按旧版 false', () => {
+    const old = SD.SpaceDocCodec.decode(oldDocText());
+    assert.equal(old.device(devA).allDaySync, false);
+    assert.equal(old.allDevicesSupportBellnoteAllDay(), false);
+  });
+  ctx.caseCheck('全部新版才发 bellnote 全天，旧版在场暂缓并保留定时版本', () => {
+    const versions = [version(todo1, devA, 1, allDay), version(todo2, devA, 1, content(false))];
+    const blocked = SD.SyncVisibility.filterBellnoteAllDayOutgoing(doc(true, false), versions, devA);
+    assert.equal(blocked.length, 1);
+    assert.equal(blocked[0].content.allDay, false);
+    const open = SD.SyncVisibility.filterBellnoteAllDayOutgoing(doc(true, true), versions, devA);
+    assert.equal(open.length, 2);
+  });
+  ctx.caseCheck('过滤后旧版解码规则不会遇到 bad-kind', () => {
+    const oldAccepts = (c) => !(c.kind === 'bellnote' && c.allDay);
+    const versions = [version(todo1, devA, 1, allDay), version(todo2, devA, 1, content(false))];
+    const filtered = SD.SyncVisibility.filterBellnoteAllDayOutgoing(doc(true, false), versions, devA);
+    assert.equal(filtered.every((v) => oldAccepts(v.content)), true);
+    assert.equal(oldAccepts(allDay), false);
+    const bytes = SC.encodeSnapshot(filtered, doc(false, false));
+    assert.equal(SC.decodeSnapshot(bytes).length, 1);
+  });
+  ctx.caseCheck('旧版发布者自报缺列让本机把它降回不支持，本机仍自报支持', () => {
+    const local = doc(true, true);
+    const incoming = SD.SpaceDocCodec.decode(oldDocText());
+    incoming.publisher = devB;
+    const merged = SD.SpaceDocMerge.merge(local, incoming, devB, devA, 'A', 100);
+    assert.equal(merged.device(devB).allDaySync, false);
+    assert.equal(merged.device(devA).allDaySync, true);
+    assert.equal(merged.allDevicesSupportBellnoteAllDay(), false);
+  });
+  ctx.caseCheck('touchLocal 自报全天能力', () => {
+    const d = new SD.SpaceDoc();
+    d.ownerDevice = devA;
+    d.devices = [device(devA, 'owner', false)];
+    const touched = d.touchLocal(devA, 'A', 1);
+    assert.equal(touched.device(devA).allDaySync, true);
+  });
+  ctx.caseCheck('全天日期统一为逻辑日期 UTC 零点并归整整天', () => {
+    const utc = Date.UTC(2027, 0, 1);
+    const localMidnight = new Date(2027, 0, 1, 0, 0, 0, 0).getTime();
+    assert.equal(TM.allDayUtcStart(localMidnight), utc);
+    assert.equal(TM.allDayUtcStart(utc), utc);
+    assert.equal(TM.allDayWholeDays(2881), 3);
+    assert.equal(TM.allDayWholeDayMinutes(1), 1440);
+  });
+  ctx.caseCheck('TodoContent.forLedger 带 allDay，TodoItem 构造带 allDay', () => {
+    const c = SM.TodoContent.forLedger('全天', start, 1440, null, 'NONE', true, true);
+    assert.equal(c.allDay, true);
+    const item = new TM.TodoItem('', '全天', start, 1440, '', '不重复', true);
+    assert.equal(item.allDay, true);
+  });
+  ctx.caseCheck('鸿蒙主链路接线包含 allDay（源码核对，不是运行日历）', () => {
+    const engine = readFileSync(join(repo, 'harmony/entry/src/main/ets/sync/SyncEngine.ets'), 'utf8');
+    assert.ok(engine.includes('e.allDay);'));
+    assert.ok(engine.includes('repeatFromWire(c.repeat), c.allDay);'));
+    assert.ok(engine.includes('filterBellnoteAllDayOutgoing'));
+    const store = readFileSync(join(repo, 'harmony/entry/src/main/ets/data/CalendarStore.ets'), 'utf8');
+    assert.ok(store.includes('ev.isAllDay = allDayOverride === undefined ? item.allDay : allDayOverride;'));
+    assert.ok(store.includes('allDayUtcStart(item.startMillis)'));
+    const ledger = readFileSync(join(repo, 'harmony/entry/src/main/ets/data/TodoLedger.ets'), 'utf8');
+    assert.ok(ledger.includes('e.allDay = s.allDay === true;'));
+  });
+}
+
 const MODULES = [
   {
     key: 'QuickParse.ets',
@@ -646,6 +798,54 @@ const MODULES = [
     suite: (load, ctx) => reconcileNotifyCase(
       load('ReconcileNotifyModel'), load('ReconcileModel'), ctx),
   },
+  {
+    key: 'SyncModels.ets',
+    deps: [],
+    sources: [
+      [SOURCE.syncModels, 'SyncModels.ts', [
+        ["import { cryptoFramework } from '@kit.CryptoArchitectureKit';", "const cryptoFramework: any = {};"],
+        ["import { util } from '@kit.ArkTS';", "const util: any = { TextEncoder: class { encodeInto(s: string): Uint8Array { return new globalThis.TextEncoder().encode(s); } }, TextDecoder: { create: (): any => ({ decodeToString: (b: Uint8Array): string => new globalThis.TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(b) }) }, Type: { BASIC_URL_SAFE: 1 }, Base64Helper: class { encodeToStringSync(): string { return ''; } decodeSync(): Uint8Array { return new Uint8Array(0); } } };"],
+      ]],
+    ],
+    note: '校验放开 bellnote+allDay、墓碑保留 allDay、forLedger 带 allDay',
+    suite: (load, ctx) => syncAllDayCases(load, ctx),
+  },
+  {
+    key: 'SpaceDoc.ets',
+    deps: ['SyncModels'],
+    sources: [
+      [SOURCE.spaceDoc, 'SpaceDoc.ts', [["from './SyncModels'", "from './SyncModels.ts'"]]],
+      [SOURCE.syncModels, 'SyncModels.ts', [
+        ["import { cryptoFramework } from '@kit.CryptoArchitectureKit';", "const cryptoFramework: any = {};"],
+        ["import { util } from '@kit.ArkTS';", "const util: any = { TextEncoder: class { encodeInto(s: string): Uint8Array { return new globalThis.TextEncoder().encode(s); } }, TextDecoder: { create: (): any => ({ decodeToString: (b: Uint8Array): string => new globalThis.TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(b) }) }, Type: { BASIC_URL_SAFE: 1 }, Base64Helper: class { encodeToStringSync(): string { return ''; } decodeSync(): Uint8Array { return new Uint8Array(0); } } };"],
+      ]],
+    ],
+    note: '能力位编解码/缺列按旧版、旧版在场暂缓全天、旧发布者降级',
+    suite: (load, ctx) => syncAllDayCases(load, ctx),
+  },
+  {
+    key: 'SyncCodec.ets',
+    deps: ['SyncModels', 'SyncMath', 'SpaceDoc'],
+    sources: [
+      [SOURCE.syncCodec, 'SyncCodec.ts', [
+        ["from './SyncModels'", "from './SyncModels.ts'"],
+        ["from './SyncMath'", "from './SyncMath.ts'"],
+        ["from './SpaceDoc'", "from './SpaceDoc.ts'"],
+        ["import { hilog } from '@kit.PerformanceAnalysisKit';", "const hilog: any = { info: () => {}, error: () => {}, warn: () => {} };"],
+      ]],
+      [SOURCE.syncMath, 'SyncMath.ts', [
+        ["import { cryptoFramework } from '@kit.CryptoArchitectureKit';", "const cryptoFramework: any = {};"],
+        ["from './SyncModels'", "from './SyncModels.ts'"],
+      ]],
+      [SOURCE.spaceDoc, 'SpaceDoc.ts', [["from './SyncModels'", "from './SyncModels.ts'"]]],
+      [SOURCE.syncModels, 'SyncModels.ts', [
+        ["import { cryptoFramework } from '@kit.CryptoArchitectureKit';", "const cryptoFramework: any = {};"],
+        ["import { util } from '@kit.ArkTS';", "const util: any = { TextEncoder: class { encodeInto(s: string): Uint8Array { return new globalThis.TextEncoder().encode(s); } }, TextDecoder: { create: (): any => ({ decodeToString: (b: Uint8Array): string => new globalThis.TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(b) }) }, Type: { BASIC_URL_SAFE: 1 }, Base64Helper: class { encodeToStringSync(): string { return ''; } decodeSync(): Uint8Array { return new Uint8Array(0); } } };"],
+      ]],
+    ],
+    note: 'bellnote+allDay 快照 v2 往返、定点仍 v1、旧版不遇 bad-kind',
+    suite: (load, ctx) => syncAllDayCases(load, ctx),
+  },
 ];
 
 let exitCode = 0;
@@ -672,6 +872,10 @@ try {
     'ReconcileNotifyModel.ts': 'ReconcileNotifyModel',
     'TodoModel.ts': 'TodoModel',
     'ReconcileModel.ts': 'ReconcileModel',
+    'SyncModels.ts': 'SyncModels',
+    'SyncMath.ts': 'SyncMath',
+    'SpaceDoc.ts': 'SpaceDoc',
+    'SyncCodec.ts': 'SyncCodec',
   };
   const loaded = {};
   const loadErrors = {};

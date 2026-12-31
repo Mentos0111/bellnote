@@ -5,7 +5,7 @@
  * 纯规则：不碰数据库/网络/界面。随加密快照 v3 一起走，只有随机 todoId，不含待办正文。
  * 安全边界：按正常安装的 App 内规则执行，防误操作和普通成员乱改，不防故意改客户端作弊。
  */
-import { SyncVersion, isHexId } from './SyncModels';
+import { SyncVersion, isHexId, KIND_BELLNOTE } from './SyncModels';
 
 export const ROLE_OWNER = 'owner';
 export const ROLE_ADMIN = 'admin';
@@ -104,6 +104,11 @@ export class SpaceDevice {
   lastSyncAt: number = 0;
   /** 显示名自己的来源版本（对齐 Android）：域主改名写新 revision，成员自改名沿用当前 revision。 */
   nameRev: number = 0;
+  /**
+   * 本设备是否支持「bellnote + allDay」传递（3.22.4 起的新能力）。
+   * 发布空间文档时自报；解码缺第 7 列按 false = 旧版。任何旧版在场时新版暂缓发送全天 bellnote 版本。
+   */
+  allDaySync: boolean = false;
 
   clone(): SpaceDevice {
     const d = new SpaceDevice();
@@ -113,6 +118,7 @@ export class SpaceDevice {
     d.viaLegacy = this.viaLegacy;
     d.lastSyncAt = this.lastSyncAt;
     d.nameRev = this.nameRev;
+    d.allDaySync = this.allDaySync;
     return d;
   }
 }
@@ -184,6 +190,24 @@ export class SpaceDoc {
   metaOf(todoId: string): EventMeta | null {
     const m = this.events.get(todoId);
     return m === undefined ? null : m;
+  }
+
+  /** 当前空间里参与同步的设备是否全都支持 bellnote+allDay；设备表为空按 false 保守处理。 */
+  allDevicesSupportBellnoteAllDay(): boolean {
+    if (this.devices.length === 0) {
+      return false;
+    }
+    for (let i = 0; i < this.devices.length; i++) {
+      const d = this.devices[i];
+      if (!this.leftDevices.has(d.deviceId) && !d.allDaySync) {
+        return false;
+      }
+    }
+    if (this.ownerDevice.length > 0 && this.device(this.ownerDevice) === null &&
+      !this.leftDevices.has(this.ownerDevice)) {
+      return false;
+    }
+    return true;
   }
 
   /** 事项的生效创建者：元数据为空（老数据未定）时归域主。 */
@@ -266,6 +290,7 @@ export class SpaceDoc {
       list[idx] = d.clone();
       list[idx].name = localName.trim().length > 0 ? localName : d.name;
       list[idx].lastSyncAt = Math.max(d.lastSyncAt, now);
+      list[idx].allDaySync = true;
     } else {
       const d = new SpaceDevice();
       d.deviceId = localDevice;
@@ -273,6 +298,7 @@ export class SpaceDoc {
       d.role = localDevice === this.ownerDevice ? ROLE_OWNER : ROLE_PENDING;
       d.viaLegacy = false;
       d.lastSyncAt = now;
+      d.allDaySync = true;
       list.push(d);
     }
     return SpaceDocMerge.copyDoc(this, list, this.events, this.leftDevices, '');
@@ -313,7 +339,7 @@ export class SpaceDocCodec {
       const d = devs[i];
       sb += 'dev=' + d.deviceId + '\t' + d.role + '\t' + (d.viaLegacy ? '1' : '0') + '\t' +
         Math.floor(d.lastSyncAt).toString() + '\t' + SpaceDocCodec.enc(d.name) + '\t' +
-        Math.floor(d.nameRev).toString() + '\n';
+        Math.floor(d.nameRev).toString() + '\t' + (d.allDaySync ? '1' : '0') + '\n';
     }
     const left = Array.from(doc.leftDevices);
     left.sort();
@@ -408,6 +434,8 @@ export class SpaceDocCodec {
             const nr = p.length >= 6 ? parseInt(p[5], 10) : NaN;
             // 缺列/坏值按文档 revision 兜底，保守保护域主已设的新名不被旧快照盖回。
             d.nameRev = p.length >= 6 && !isNaN(nr) && nr >= 0 ? nr : doc.revision;
+            // 第 7 列 = 全天同步能力；旧文档没有这列 → false（旧版）。
+            d.allDaySync = p.length >= 7 && p[6] === '1';
             doc.devices.push(d);
           }
         } else if (key === 'ev') {
@@ -578,6 +606,7 @@ export class SpaceDocMerge {
       d.role = ROLE_OWNER;
       d.viaLegacy = true;
       d.lastSyncAt = now;
+      d.allDaySync = true;
       doc.devices.push(d);
     }
     return doc;
@@ -713,6 +742,8 @@ export class SpaceDocMerge {
         if (existing === undefined) {
           const nd = d.clone();
           nd.role = d.viaLegacy ? ROLE_MEMBER : ROLE_PENDING;
+          // 能力只认发布者自己的公告；不从第三方文档替别人声明新能力。
+          nd.allDaySync = d.deviceId === snd ? d.allDaySync : false;
           if (d.deviceId === snd && d.name.length > 0) {
             senderNameAccepted = true;
             nd.nameRev = Math.max(d.nameRev, incoming.revision);
@@ -730,6 +761,8 @@ export class SpaceDocMerge {
               senderNameAccepted = true;
             }
             merged.lastSyncAt = Math.max(existing.lastSyncAt, now);
+            // 旧版本发布者文档没有能力列 → 保守降回 false；升级后重新自报 1 自动恢复。
+            merged.allDaySync = d.allDaySync;
           }
           if (d.viaLegacy) {
             merged.viaLegacy = true;
@@ -1229,6 +1262,26 @@ export class SyncVisibility {
     for (let i = 0; i < versions.length; i++) {
       if (SyncVisibility.outgoingVisible(doc, versions[i].todoId, localDevice)) {
         out.push(versions[i]);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * 旧版互操作（≤3.22.3 收到 kind=bellnote 且 allDay=true 会判 bad-kind、整份拒收）：
+   * 空间里全部参与设备都自报 allDaySync 才发送带 allDay 的 bellnote 版本；有旧版在场时只暂缓这些版本，
+   * 本机数据保留，旧版不受影响。与 Android SyncBellnoteAllDay.filterOutgoingVersions 同一规则。
+   */
+  static filterBellnoteAllDayOutgoing(doc: SpaceDoc | null, versions: SyncVersion[], localDevice: string): SyncVersion[] {
+    const visible = SyncVisibility.filterOutgoingVersions(doc, versions, localDevice);
+    if (doc === null || doc.allDevicesSupportBellnoteAllDay()) {
+      return visible;
+    }
+    const out: SyncVersion[] = [];
+    for (let i = 0; i < visible.length; i++) {
+      const c = visible[i].content;
+      if (!(c.kind === KIND_BELLNOTE && c.allDay)) {
+        out.push(visible[i]);
       }
     }
     return out;

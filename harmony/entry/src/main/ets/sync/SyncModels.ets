@@ -95,6 +95,8 @@ export class TodoContent {
     c.repeat = REPEATS.indexOf(t.repeat) >= 0 ? t.repeat : 'NONE';
     c.present = false;
     c.kind = KIND_BELLNOTE;
+    // 3.22.4：全天是两种 kind 都有的内容属性，bellnote 墓碑也要保留。
+    c.allDay = t.allDay;
     return c;
   }
 
@@ -116,7 +118,7 @@ export class TodoContent {
   }
 
   static forLedger(title: string, startMillis: number, durationMinutes: number, note: string | null,
-    repeat: string, present: boolean): TodoContent {
+    repeat: string, present: boolean, allDay: boolean = false): TodoContent {
     const c = new TodoContent();
     c.title = title;
     c.startMillis = startMillis;
@@ -124,6 +126,7 @@ export class TodoContent {
     c.note = (note === null || note.length === 0) ? null : note;
     c.repeat = repeat;
     c.present = present;
+    c.allDay = allDay;
     return c.normalized();
   }
 }
@@ -181,7 +184,8 @@ export function validateContent(c: TodoContent): string {
     return 'bad-kind';
   }
   if (c.kind !== KIND_CALENDAR) {
-    if (c.allDay || c.location !== null || c.rrule !== null || c.durationRaw !== null || c.readOnly ||
+    // Bellnote 待办允许 allDay（跨设备同步全天属性）；其余日历专属字段仍禁止。
+    if (c.location !== null || c.rrule !== null || c.durationRaw !== null || c.readOnly ||
       c.ownerDevice.length > 0) {
       return 'bad-kind';
     }

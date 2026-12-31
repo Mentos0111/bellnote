@@ -551,7 +551,7 @@ async function adoptEventCore(ctx: common.UIAbilityContext, item: TodoItem): Pro
     }
   }
   const content = TodoContent.forLedger(item.title, Math.floor(item.startMillis),
-    Math.floor(item.durationMinutes), item.note.length === 0 ? null : item.note, 'NONE', true);
+    Math.floor(item.durationMinutes), item.note.length === 0 ? null : item.note, 'NONE', true, item.allDay);
   const guardCode = await syncBlockCodeForAdopt(ctx, targetId, content);
   if (guardCode.length > 0) {
     return new TodoOpResult(false, false, false, item.id, guardCode);

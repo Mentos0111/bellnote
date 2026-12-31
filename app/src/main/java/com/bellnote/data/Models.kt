@@ -23,7 +23,9 @@ data class TodoSpec(
     val startMillis: Long,
     val durationMinutes: Int = PARSED_DEFAULT_DURATION_MINUTES,
     val note: String? = null,
-    val repeat: RepeatRule = RepeatRule.NONE
+    val repeat: RepeatRule = RepeatRule.NONE,
+    /** 全天（跨设备同步/写系统日历都按全天）。默认 false 不破旧构造。 */
+    val allDay: Boolean = false
 ) {
     val endMillis: Long get() = startMillis + durationMinutes * 60_000L
 }
@@ -46,6 +48,7 @@ data class TodoItem(
         startMillis = startMillis,
         durationMinutes = durationMinutes,
         note = note,
-        repeat = repeat
+        repeat = repeat,
+        allDay = allDay
     )
 }

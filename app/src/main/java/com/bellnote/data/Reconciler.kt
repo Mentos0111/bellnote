@@ -299,6 +299,9 @@ object Reconciler {
         if (local.repeat != calendar.repeat) {
             parts.add("重复 ${local.repeat.label} → ${calendar.repeat.label}")
         }
+        if (local.allDay != calendar.allDay) {
+            parts.add(if (calendar.allDay) "日历里是全天" else "日历里不是全天")
+        }
         if (!sameTitle(local.title, calendar.title)) {
             parts.add("标题「${calendar.title}」")
         }

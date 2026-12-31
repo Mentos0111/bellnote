@@ -174,7 +174,7 @@ class AllEventsActivity : AppCompatActivity() {
 
     private fun EventInfo.toSpec(): TodoSpec {
         // 纳入管理后这条日程归 Bellnote 管：重复规则必须原样记进账本，否则对账会误报并把原件改坏（3.22.4）
-        return AdoptSpec.from(title, startMillis, endMillis, note, repeat)
+        return AdoptSpec.from(title, startMillis, endMillis, note, repeat, allDay)
     }
 
     private fun EventInfo.toTodoItem(): TodoItem {
@@ -186,7 +186,8 @@ class AllEventsActivity : AppCompatActivity() {
             durationMinutes = minutes,
             note = note,
             repeat = repeat,
-            calendarId = calendarId
+            calendarId = calendarId,
+            allDay = allDay
         )
     }
 

@@ -116,8 +116,11 @@ data class TodoContent(
             durationMinutes: Int,
             note: String?,
             repeat: String,
-            present: Boolean = true
-        ): TodoContent = TodoContent(title, startMillis, durationMinutes, note, repeat, present).normalized()
+            present: Boolean = true,
+            allDay: Boolean = false
+        ): TodoContent = TodoContent(
+            title, startMillis, durationMinutes, note, repeat, present, allDay = allDay
+        ).normalized()
     }
 }
 
@@ -144,7 +147,8 @@ object Tombstone {
         return TodoContent(
             title, start, duration, null, repeat, false,
             kind = kind,
-            allDay = kind == TodoContent.KIND_CALENDAR && t.allDay,
+            // 全天是两种 kind 都有的内容属性（3.22.4 起 Bellnote 待办也能带全天）。
+            allDay = t.allDay,
             location = location,
             rrule = rrule,
             durationRaw = durationRaw,
@@ -211,8 +215,8 @@ object SyncValidate {
         if (content.repeat !in REPEATS) return "bad-repeat"
         if (content.kind !in TodoContent.KINDS) return "bad-kind"
         if (content.kind != TodoContent.KIND_CALENDAR) {
-            // Bellnote 待办不带日历专属字段（保持旧内容的合法形态不变）
-            if (content.allDay || content.location != null || content.rrule != null ||
+            // Bellnote 待办允许 allDay（跨设备同步全天属性）；其余日历专属字段仍禁止。
+            if (content.location != null || content.rrule != null ||
                 content.durationRaw != null || content.readOnly || content.ownerDevice.isNotEmpty()
             ) return "bad-kind"
         }

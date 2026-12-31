@@ -13,15 +13,17 @@ object AdoptSpec {
         startMillis: Long,
         endMillis: Long,
         note: String?,
-        repeat: RepeatRule
+        repeat: RepeatRule,
+        allDay: Boolean = false
     ): TodoSpec {
         val minutes = ((endMillis - startMillis) / 60_000L).toInt().coerceAtLeast(1)
         return TodoSpec(
             title = title,
-            startMillis = startMillis,
-            durationMinutes = minutes,
+            startMillis = if (allDay) AllDayDates.utcStart(startMillis) else startMillis,
+            durationMinutes = if (allDay) AllDayDates.wholeDayMinutes(minutes) else minutes,
             note = note,
-            repeat = repeat
+            repeat = repeat,
+            allDay = allDay
         )
     }
 }

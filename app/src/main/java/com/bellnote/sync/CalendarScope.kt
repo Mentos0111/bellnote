@@ -10,6 +10,7 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
+import com.bellnote.data.AllDayDates
 
 /**
  * 系统日历扫描的纯 JVM 口径（不依赖 android.*，可直接在电脑上跑单测）。
@@ -369,24 +370,26 @@ object CalendarScope {
     fun toContent(event: ExternalCalendarEvent, ownerDevice: String): TodoContent? {
         val title = event.title.trim().ifEmpty { "（无标题）" }
         val allDay = event.allDay
-        val start = event.startMillis
+        val rawStart = event.startMillis
+        // 统一全天日期口径：逻辑日期的 UTC 零点（个别厂商/鸿蒙写本地零点也认）。
+        val start = if (allDay) AllDayDates.utcStart(rawStart) else rawStart
         val rrule = event.rrule?.trim()?.takeIf { it.isNotEmpty() }
         val rawDuration = event.durationRaw?.trim()?.takeIf { it.isNotEmpty() }
         val durationMinutes: Int = when {
             allDay -> {
                 val end = event.endMillis ?: 0L
-                val ms = if (end > start) end - start else (parseRfcDurationMillis(rawDuration) ?: DAY_MILLIS)
+                val ms = if (end > rawStart) end - rawStart else (parseRfcDurationMillis(rawDuration) ?: DAY_MILLIS)
                 val mins = (ms / 60_000L).coerceAtLeast(1L)
                 mins.coerceAtMost(SyncLimits.MAX_DURATION_MINUTES.toLong()).toInt()
             }
             rrule != null -> {
                 val ms = parseRfcDurationMillis(rawDuration)
-                    ?: (event.endMillis?.takeIf { it > start }?.let { it - start } ?: DEFAULT_DURATION_MINUTES * 60_000L)
+                    ?: (event.endMillis?.takeIf { it > rawStart }?.let { it - rawStart } ?: DEFAULT_DURATION_MINUTES * 60_000L)
                 (ms / 60_000L).coerceAtLeast(1L).coerceAtMost(SyncLimits.MAX_DURATION_MINUTES.toLong()).toInt()
             }
             else -> {
                 val end = event.endMillis ?: 0L
-                val ms = if (end > start) end - start else (parseRfcDurationMillis(rawDuration) ?: 60_000L)
+                val ms = if (end > rawStart) end - rawStart else (parseRfcDurationMillis(rawDuration) ?: 60_000L)
                 (ms / 60_000L).coerceAtLeast(1L).coerceAtMost(SyncLimits.MAX_DURATION_MINUTES.toLong()).toInt()
             }
         }

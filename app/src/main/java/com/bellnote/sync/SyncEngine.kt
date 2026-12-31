@@ -250,7 +250,7 @@ class SyncEngine(context: Context) {
             ownerDevice = deviceId,
             epoch = 0,
             legacyClaim = false,
-            devices = listOf(SpaceDevice(deviceId, deviceName, SyncRole.OWNER, viaLegacy = false))
+            devices = listOf(SpaceDevice(deviceId, deviceName, SyncRole.OWNER, viaLegacy = false, allDaySync = true))
         )
         SyncPrefs.saveSpaceDoc(app, doc)
         // 新空间：每条事项默认不勾 → bootstrap 不生成任何同步版本（只补 sync_id 本地编号）。
@@ -307,7 +307,8 @@ class SyncEngine(context: Context) {
                 SpaceDevice(
                     deviceId, deviceName,
                     if (legacyCode) SyncRole.MEMBER else SyncRole.PENDING,
-                    viaLegacy = legacyCode
+                    viaLegacy = legacyCode,
+                    allDaySync = true
                 )
             ),
             revision = space.revision
@@ -627,7 +628,11 @@ class SyncEngine(context: Context) {
         // B7：重新配对后不再保留旧设备名单（被移出/旧角色会残留）。只留本机（先待分配/域主自己），
         // 收到域主的新文档（revision 相同或更高）时按它的权威设备表整体替换。
         val devices = listOf(
-            SpaceDevice(deviceId, SyncPrefs.deviceName(app), if (deviceId == owner) SyncRole.OWNER else SyncRole.PENDING)
+            SpaceDevice(
+                deviceId, SyncPrefs.deviceName(app),
+                if (deviceId == owner) SyncRole.OWNER else SyncRole.PENDING,
+                allDaySync = true
+            )
         )
         val nextDoc = doc.copy(
             name = name, ownerDevice = owner, epoch = decoded.epoch, legacyClaim = false,
@@ -729,7 +734,8 @@ class SyncEngine(context: Context) {
                 if (!policyEnabled) continue
                 val active = row.status == STATUS_ACTIVE
                 val content = TodoContent(
-                    row.title, row.startMillis, row.durationMinutes, row.note, row.repeat.name, active
+                    row.title, row.startMillis, row.durationMinutes, row.note, row.repeat.name, active,
+                    allDay = row.allDay
                 ).normalized()
                 if (SyncValidate.content(content) != null) {
                     skipped++
@@ -758,12 +764,12 @@ class SyncEngine(context: Context) {
         val deviceId = SyncPrefs.deviceId(app)
         val doc = SyncPrefs.spaceDoc(app)
         val all = repo.loadVersions()
-        // 未勾选 / 待分配 / 不在名单内的版本永不进任何导出快照。
-        val versions = SyncVisibility.filterOutgoingVersions(doc, all, deviceId)
-        if (versions.size >= SyncLimits.MAX_VERSIONS) throw SyncFormatException("too-many-versions")
         val outgoingDoc = doc?.touchLocal(deviceId, SyncPrefs.deviceName(app), System.currentTimeMillis())
-            ?.copy(publisher = deviceId)
-        val snapshot = SyncSnapshot.encode(versions, outgoingDoc)
+        // 未勾选 / 待分配 / 不在名单内的版本永不进任何导出快照。
+        val versions = SyncBellnoteAllDay.filterOutgoingVersions(outgoingDoc, all, deviceId)
+        if (versions.size >= SyncLimits.MAX_VERSIONS) throw SyncFormatException("too-many-versions")
+        val publishDoc = outgoingDoc?.copy(publisher = deviceId)
+        val snapshot = SyncSnapshot.encode(versions, publishDoc)
         val encrypted = SyncCrypto.encrypt(snapshot, space.keyBytes())
         SyncPrefs.setLastResult(app, "已导出同步包：${versions.size} 个版本，${encrypted.size} 字节")
         ExportResult(encrypted, versions.size)
@@ -811,7 +817,8 @@ class SyncEngine(context: Context) {
             if (row.syncId.isBlank() || row.syncId !in knownIds) continue
             if (!active.containsKey(row.syncId)) {
                 active[row.syncId] = TodoContent(
-                    row.title, row.startMillis, row.durationMinutes, row.note, row.repeat.name, true
+                    row.title, row.startMillis, row.durationMinutes, row.note, row.repeat.name, true,
+                    allDay = row.allDay
                 ).normalized()
             }
         }
@@ -984,8 +991,14 @@ class SyncEngine(context: Context) {
 
     // ---------------- 联网中转（ntfy 专用随机主题，只搬 AES-GCM 密文分片） ----------------
 
+    /** 发送/摘要用同一份「本机已自报全天能力」的文档（不改 lastSyncAt 的持久值）。 */
+    private fun outgoingDocLocked(): SpaceDoc? {
+        val doc = SyncPrefs.spaceDoc(app) ?: return null
+        return doc.touchLocal(SyncPrefs.deviceId(app), SyncPrefs.deviceName(app), System.currentTimeMillis())
+    }
+
     private fun outgoingVersionsLocked(): List<SyncVersion> =
-        SyncVisibility.filterOutgoingVersions(SyncPrefs.spaceDoc(app), repo.loadVersions(), SyncPrefs.deviceId(app))
+        SyncBellnoteAllDay.filterOutgoingVersions(outgoingDocLocked(), repo.loadVersions(), SyncPrefs.deviceId(app))
 
     /** 本机要发布的完整文档（带发布者设备号；不更新时间，保证摘要稳定）。 */
     private fun publishDocLocked(): SpaceDoc? {
@@ -994,7 +1007,7 @@ class SyncEngine(context: Context) {
     }
 
     private fun stateDigestLocked(): String =
-        SyncStateDigest.of(outgoingVersionsLocked(), SyncPrefs.spaceDoc(app))
+        SyncStateDigest.of(outgoingVersionsLocked(), outgoingDocLocked())
 
     private fun persistTrackerLocked(tracker: RemoteSyncTracker) {
         SyncPrefs.setPublishedDigest(app, tracker.publishedDigest())
@@ -2060,14 +2073,18 @@ class SyncEngine(context: Context) {
     // ---------------- 小工具 ----------------
 
     private fun contentOf(row: LocalTodo): TodoContent =
-        TodoContent(row.title, row.startMillis, row.durationMinutes, row.note, row.repeat.name, true).normalized()
+        TodoContent(
+            row.title, row.startMillis, row.durationMinutes, row.note, row.repeat.name, true,
+            allDay = row.allDay
+        ).normalized()
 
     private fun toSpec(c: TodoContent): TodoSpec = TodoSpec(
         title = c.title,
         startMillis = c.startMillis,
         durationMinutes = c.durationMinutes,
         note = c.note,
-        repeat = RepeatRule.values().firstOrNull { it.name == c.repeat } ?: RepeatRule.NONE
+        repeat = RepeatRule.values().firstOrNull { it.name == c.repeat } ?: RepeatRule.NONE,
+        allDay = c.allDay
     )
 
     /** 冲突数缓存（设置页摘要读它，主线程不再全表读 5 万版本）。 */
