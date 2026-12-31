@@ -23,8 +23,9 @@ object EventDuration {
     }
 
     fun fromFields(startMillis: Long, endMillis: Long, rrule: String?, rfcDuration: String?): Int {
+        // 重复事件优先读 DURATION；DURATION 缺失/解析不出/非正时，第三方事件常用 DTEND 记时长，回落 DTEND-DTSTART。
         if (!rrule.isNullOrBlank()) {
-            return parseRfc(rfcDuration)
+            parseRfcMinutesOrNull(rfcDuration)?.let { return it }
         }
         if (endMillis > startMillis) {
             return ((endMillis - startMillis) / 60_000L).toInt().coerceAtLeast(1)
@@ -32,13 +33,20 @@ object EventDuration {
         return DEFAULT_DURATION_MINUTES
     }
 
-    /** 解析 "PT90M" / "PT1H30M" / "P1D" 这类时长；空/非法/非正 → 默认 5 分钟。 */
-    fun parseRfc(rfc: String?): Int {
-        if (rfc.isNullOrBlank()) return DEFAULT_DURATION_MINUTES
-        val days = Regex("(\\d+)D").find(rfc)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        val hours = Regex("(\\d+)H").find(rfc)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        val mins = Regex("(\\d+)M").find(rfc)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        val total = days * 24 * 60 + hours * 60 + mins
-        return if (total <= 0) DEFAULT_DURATION_MINUTES else total
+    /** 解析 "PT90M" / "PT1H30M" / "P1D" / "P1W" / "PT30S" 这类时长；空/非法/非正 → 默认 5 分钟。 */
+    fun parseRfc(rfc: String?): Int = parseRfcMinutesOrNull(rfc) ?: DEFAULT_DURATION_MINUTES
+
+    /** 各时间单位累加为秒；不足 1 分钟按 1 分钟向上取整，空/非法/非正 → null。 */
+    private fun parseRfcMinutesOrNull(rfc: String?): Int? {
+        if (rfc.isNullOrBlank()) return null
+        val text = rfc.uppercase()
+        val weeks = Regex("(\\d+)W").find(text)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val days = Regex("(\\d+)D").find(text)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val hours = Regex("(\\d+)H").find(text)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val mins = Regex("(\\d+)M").find(text)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val secs = Regex("(\\d+)S").find(text)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val totalSeconds = weeks * 7L * 86_400L + days * 86_400L + hours * 3_600L + mins * 60L + secs
+        if (totalSeconds <= 0) return null
+        return ((totalSeconds + 59L) / 60L).toInt()
     }
 }

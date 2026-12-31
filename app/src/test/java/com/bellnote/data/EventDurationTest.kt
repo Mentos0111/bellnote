@@ -30,6 +30,53 @@ class EventDurationTest {
     }
 
     @Test
+    fun `DURATION 支持周与秒`() {
+        assertEquals(10080, EventDuration.fromFields(start, start, "FREQ=WEEKLY", "P1W"))
+        assertEquals(10080, EventDuration.parseRfc("P1W"))
+        assertEquals(10080, EventDuration.parseRfc("p1w"))
+        // 周 + 天/时/分混写
+        assertEquals(10080 + 1440 + 60 + 1, EventDuration.parseRfc("P1W1DT1H1M"))
+        // 秒：至少按 1 分钟计，零头向上取整，不因不足 1 分钟掉回默认 5 分钟
+        assertEquals(1, EventDuration.parseRfc("PT30S"))
+        assertEquals(1, EventDuration.parseRfc("PT1S"))
+        assertEquals(1, EventDuration.parseRfc("PT59S"))
+        assertEquals(1, EventDuration.parseRfc("PT60S"))
+        assertEquals(2, EventDuration.parseRfc("PT90S"))
+        assertEquals(2, EventDuration.parseRfc("PT1M30S"))
+        // 旧语义不变
+        assertEquals(30, EventDuration.parseRfc("PT30M"))
+        assertEquals(90, EventDuration.parseRfc("PT1H30M"))
+        assertEquals(1440, EventDuration.parseRfc("P1D"))
+        assertEquals(DEFAULT_DURATION_MINUTES, EventDuration.parseRfc("PT0S"))
+        assertEquals(DEFAULT_DURATION_MINUTES, EventDuration.parseRfc("P0W"))
+        assertEquals(DEFAULT_DURATION_MINUTES, EventDuration.parseRfc("garbage"))
+        assertEquals(DEFAULT_DURATION_MINUTES, EventDuration.parseRfc(null))
+    }
+
+    @Test
+    fun `RRULE 在而 DURATION 缺失或非法时回落 DTEND 差值`() {
+        val end = start + 45 * 60_000L
+        // 缺失
+        assertEquals(45, EventDuration.fromFields(start, end, "FREQ=WEEKLY", null))
+        assertEquals(45, EventDuration.fromFields(start, end, "FREQ=WEEKLY", ""))
+        // 解析不出 / 非正
+        assertEquals(45, EventDuration.fromFields(start, end, "FREQ=WEEKLY", "garbage"))
+        assertEquals(45, EventDuration.fromFields(start, end, "FREQ=WEEKLY", "PT0M"))
+        assertEquals(45, EventDuration.fromFields(start, end, "FREQ=WEEKLY", "PT0S"))
+        // 差值不足 1 分钟按 1 分钟
+        assertEquals(1, EventDuration.fromFields(start, start + 90_000L, "FREQ=WEEKLY", null))
+        assertEquals(1, EventDuration.fromFields(start, start + 1_000L, "FREQ=WEEKLY", "PT0M"))
+        // DURATION 有效时仍以 DURATION 为准（不被 DTEND 覆盖）
+        assertEquals(30, EventDuration.fromFields(start, end, "FREQ=WEEKLY", "PT30M"))
+        assertEquals(10080, EventDuration.fromFields(start, start + 86_400_000L, "FREQ=WEEKLY", "P1W"))
+        // 没有可用 DTEND（等于/早于开始）才回落默认 5 分钟
+        assertEquals(DEFAULT_DURATION_MINUTES, EventDuration.fromFields(start, start, "FREQ=WEEKLY", null))
+        assertEquals(DEFAULT_DURATION_MINUTES, EventDuration.fromFields(start, start - 60_000L, "FREQ=WEEKLY", "PT0M"))
+        // 非重复事件仍按原规则
+        assertEquals(45, EventDuration.fromFields(start, end, null, null))
+    }
+
+    @Test
     fun `重复事件纳入后与日历侧对账零差异`() {
         val dur = EventDuration.fromFields(start, start, "FREQ=WEEKLY", "PT30M")
         val end = start + dur * 60_000L

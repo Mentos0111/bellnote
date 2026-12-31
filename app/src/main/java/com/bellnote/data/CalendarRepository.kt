@@ -149,21 +149,21 @@ class CalendarRepository(private val context: Context) {
 
     fun updateEvent(eventId: Long, spec: TodoSpec, calendarId: Long): Boolean {
         val uri = ContentUris.withAppendedId(Events.CONTENT_URI, eventId)
-        val withAll = eventValues(spec, calendarId).apply {
+        // 保留系统日历里原有的完整 RRULE：原频率与本次 spec 相同且仍重复时写回原文，
+        // 不把外部 App 的 BYDAY/INTERVAL/UNTIL 等缩成只有频率；频率变了/改不重复/读不到则照旧写新值或清空。
+        // 所有走 updateEvent 的入口（编辑保存、对账修复、纳入后的对账、同步落账/重试）都受这层保护。
+        val existingRrule = readRrule(eventId)
+        val rruleToWrite = RepeatRule.rruleForUpdate(existingRrule, spec.repeat)
+        val withAll = eventValuesForUpdate(spec, calendarId, rruleToWrite).apply {
             put(Events.ORGANIZER, ORGANIZER)
-            if (spec.repeat == RepeatRule.NONE) {
-                putNull(Events.RRULE)
-                putNull(Events.DURATION)
-            } else {
-                putNull(Events.DTEND)
-            }
         }
         val ok = try {
             context.contentResolver.update(uri, withAll, null, null) > 0
         } catch (e: Exception) {
             Log.w(TAG, "更新（带 ORGANIZER）失败，降级重试", e)
             try {
-                context.contentResolver.update(uri, eventValues(spec, calendarId), null, null) > 0
+                // 降级重试也必须写决策结果，否则这里会退回只写频率、把原 RRULE 抹掉
+                context.contentResolver.update(uri, eventValuesForUpdate(spec, calendarId, rruleToWrite), null, null) > 0
             } catch (e2: Exception) {
                 Log.w(TAG, "更新失败", e2)
                 false
@@ -174,6 +174,21 @@ class CalendarRepository(private val context: Context) {
             addReminders(eventId, Prefs.remindMinutes(context))
         }
         return ok
+    }
+
+    /** 只读查询事件当前的 RRULE 原文；读不到/出错返回 null（更新按旧逻辑写新值，不更糟）。 */
+    private fun readRrule(eventId: Long): String? = try {
+        context.contentResolver.query(
+            ContentUris.withAppendedId(Events.CONTENT_URI, eventId),
+            arrayOf(Events.RRULE), null, null, null
+        )?.use { cursor ->
+            if (!cursor.moveToFirst()) return@use null
+            val idx = cursor.getColumnIndex(Events.RRULE)
+            if (idx >= 0 && !cursor.isNull(idx)) cursor.getString(idx) else null
+        }
+    } catch (e: Exception) {
+        Log.w(TAG, "读取原重复规则失败", e)
+        null
     }
 
     fun deleteEvent(eventId: Long): Boolean = try {
@@ -787,6 +802,21 @@ class CalendarRepository(private val context: Context) {
             -1L
         }
     }
+
+    /**
+     * 更新已有事件要写的字段：重复事件用 [rruleToWrite]（频率未变时为原 RRULE 原文），
+     * DURATION 仍按本次 spec 写；改为不重复时照旧清空 RRULE/DURATION。
+     */
+    private fun eventValuesForUpdate(spec: TodoSpec, calendarId: Long, rruleToWrite: String?): ContentValues =
+        eventValues(spec, calendarId).apply {
+            if (spec.repeat == RepeatRule.NONE) {
+                putNull(Events.RRULE)
+                putNull(Events.DURATION)
+            } else {
+                putNull(Events.DTEND)
+                if (rruleToWrite != null) put(Events.RRULE, rruleToWrite)
+            }
+        }
 
     private fun eventValues(spec: TodoSpec, calendarId: Long): ContentValues = ContentValues().apply {
         // 只写模式下拿不到（也不想猜）日历 id：不写 CALENDAR_ID，别把事件挪到 id=-1 的日历里
