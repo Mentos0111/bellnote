@@ -14,6 +14,7 @@ import {
   STATUS_WARN, healthFullTime, healthVendorLabel, inspectHealth, readCachedHealth, readStatusSnapshot,
   saveHealthCache, syncRecentLines
 } from '../data/HealthInspector';
+import { refreshNtfyPrefs } from '../ntfy/NtfyReceive';
 
 const LOG_DOMAIN = 0x0001;
 const LOG_TAG = 'BellnoteHealth';
@@ -81,6 +82,9 @@ export struct HealthPage {
   /** 先显示上次缓存（Android 的 Prefs health_cache / health_cached_at）+ 最近状态三行。 */
   private async loadCacheAndRecent(): Promise<void> {
     const ctx = getContext(this) as common.UIAbilityContext;
+    // B1：进体检页也要先清 bellnote_ntfy + bellnote_harmony 两份进程缓存，
+    // 否则后台对账/补查刚写的值在本进程还是旧的（「最近状态」与缓存过滤都会读旧值）。
+    await refreshNtfyPrefs(ctx);
     try {
       const cached: CachedHealth = await readCachedHealth(ctx);
       if (cached.items.length > 0) {

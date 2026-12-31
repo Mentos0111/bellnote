@@ -156,6 +156,23 @@ export function visible(items: HealthItem[], ntfyOn: boolean): HealthItem[] {
   return out;
 }
 
+/**
+ * 首页/体检展示用的 ntfy 过滤（与 Android 的 visible 等价，另补鸿蒙跨文件读失败的诚实分支）：
+ * - 平台做不到的 a11y/battery/autostart 永远不显示；
+ * - ntfy 读得到且关着 → 隐藏补查项（旧缓存残留也滤掉）；
+ * - ntfy 读失败 → 不假装「关着」，统一给一条 UNKNOWN「读取推送设置失败，暂时无法判定」；
+ * - ntfy 读得到且开着 → 保留缓存/本轮结果里的补查项。
+ * addUnknownWhenUnreadable=false 用于「根本没有健康缓存」时保持空列表 → 首页显示「检测中」。
+ */
+export function filterForDisplay(items: HealthItem[], ntfyOk: boolean, ntfyOn: boolean,
+  addUnknownWhenUnreadable: boolean): HealthItem[] {
+  const out = visible(items, ntfyOk && ntfyOn);
+  if (!ntfyOk && addUnknownWhenUnreadable) {
+    out.push(new HealthItem('ntfy_poll', '自动补查', STATUS_UNKNOWN, '读取推送设置失败，暂时无法判定', ACTION_NONE));
+  }
+  return out;
+}
+
 /** 取最严重的那一项（weight 越大越严重）—— 首页的灯只显示它。 */
 export function indicator(items: HealthItem[]): HealthItem | null {
   let worst: HealthItem | null = null;
@@ -195,7 +212,10 @@ export function healthChipView(items: HealthItem[]): ChipView {
   return new ChipView(pending(items).length.toString() + ' 项可优化', dot);
 }
 
-/** Android StatusLines.level：写失败/对账有差 → WARN；ntfy 关/主题空 → IDLE；否则 OK。 */
+/**
+ * Android StatusLines.level：写失败/对账有差 → WARN；ntfy 关/主题空 → IDLE；否则 OK。
+ * 鸿蒙补充：主偏好读失败 → WARN；ntfy 跨文件读失败 → WARN（状态未知，不能算 IDLE 也不能算 OK）。
+ */
 export function syncLevelOf(s: StatusSnapshot): string {
   if (!s.harmonyOk) {
     return LEVEL_WARN;
@@ -207,7 +227,8 @@ export function syncLevelOf(s: StatusSnapshot): string {
     return LEVEL_WARN;
   }
   if (!s.ntfyOk) {
-    return LEVEL_IDLE;
+    // 读不到推送设置 ≠ 推送未开：给 WARN（未知），比 IDLE / OK 都保守
+    return LEVEL_WARN;
   }
   if (!s.ntfyEnabled || s.ntfyTopic.trim().length === 0) {
     return LEVEL_IDLE;
@@ -215,7 +236,10 @@ export function syncLevelOf(s: StatusSnapshot): string {
   return LEVEL_OK;
 }
 
-/** Android StatusLines.chipLabel（逐字）；读取失败给保守文案，绝不落到「同步正常」。 */
+/**
+ * Android StatusLines.chipLabel（逐字）；读取失败给保守文案，绝不落到「同步正常」：
+ * 主偏好读失败「状态读取失败」；ntfy 跨文件读失败「推送状态未知」（不再假称「推送未开」）。
+ */
 export function syncChipLabelOf(s: StatusSnapshot): string {
   if (!s.harmonyOk) {
     return '状态读取失败';
@@ -227,7 +251,7 @@ export function syncChipLabelOf(s: StatusSnapshot): string {
     return '对账有差';
   }
   if (!s.ntfyOk) {
-    return '推送未开';
+    return '推送状态未知';
   }
   if (!s.ntfyEnabled) {
     return '推送未开';
@@ -264,7 +288,10 @@ export function syncRecentLines(s: StatusSnapshot): string[] {
     lines.push('补查：' + s.catchSummary);
   }
 
-  if (s.ignoredCount > 0) {
+  if (!s.harmonyOk) {
+    // 主偏好没读到：ignored_notices 同样未知，不能写「没有写失败的推送」
+    lines.push('写失败的推送：读取状态失败，暂时无法判定');
+  } else if (s.ignoredCount > 0) {
     lines.push('有 ' + s.ignoredCount.toString() + ' 条推送没写进日历（进「第三方通道 → ntfy 模式」→ 消息记录里可看原因）');
   } else {
     lines.push('最近没有写失败的推送');
@@ -444,8 +471,36 @@ async function checkNotification(): Promise<HealthItem> {
   }
 }
 
-/** 读 bellnote_ntfy 的开关/主题/上次补查；失败返回 ok=false（保守）。 */
+/**
+ * 跨进程 preferences 缓存刷新（沿用 NtfyReceive.refreshNtfyPrefs 的做法）：
+ * WorkScheduler 扩展进程会写 bellnote_harmony 的 reconcile_last_at/summary、todo 账本与
+ * bellnote_ntfy 的 ntfy_last_at/summary；UI 进程的 preferences 内存缓存不丢就会读到旧值，
+ * 甚至把旧结论写进 health_cache。首页灯/弹窗/体检页的每个读取入口在 getPreferences 前都先清这两份缓存。
+ */
+async function clearStatusPrefsCache(ctx: common.UIAbilityContext): Promise<void> {
+  try {
+    await preferences.removePreferencesFromCache(ctx, { name: NTFY_PREFS_NAME });
+  } catch (e) {
+    // ignore
+  }
+  try {
+    await preferences.removePreferencesFromCache(ctx, { name: HEALTH_PREFS_NAME });
+  } catch (e2) {
+    // ignore
+  }
+}
+
+/**
+ * 读 bellnote_ntfy 的开关/主题/上次补查；失败返回 ok=false（保守）。
+ * 公开入口先清两文件进程缓存（调用方不要在同一轮里先读主偏好再调它，否则清缓存会把先读的值变旧）。
+ */
 export async function readNtfyState(ctx: common.UIAbilityContext): Promise<NtfyState> {
+  await clearStatusPrefsCache(ctx);
+  return await readNtfyStateNow(ctx);
+}
+
+/** 不清缓存、直接读 bellnote_ntfy（仅供已先清过缓存的同一轮读取内部使用）。 */
+async function readNtfyStateNow(ctx: common.UIAbilityContext): Promise<NtfyState> {
   const st = new NtfyState();
   try {
     const q = await preferences.getPreferences(ctx, { name: NTFY_PREFS_NAME });
@@ -471,6 +526,8 @@ export async function readNtfyState(ctx: common.UIAbilityContext): Promise<NtfyS
 /** 读首页同步灯/最近状态所需的全部只读值（bellnote_harmony + bellnote_ntfy）。 */
 export async function readStatusSnapshot(ctx: common.UIAbilityContext): Promise<StatusSnapshot> {
   const snap = new StatusSnapshot();
+  // 先清两份进程缓存，再读主偏好与 ntfy（清完再读，保证两项来自同一时刻的磁盘值）
+  await clearStatusPrefsCache(ctx);
   try {
     const p = await preferences.getPreferences(ctx, { name: HEALTH_PREFS_NAME });
     const at = await p.get(KEY_RECONCILE_LAST_AT, 0);
@@ -486,7 +543,7 @@ export async function readStatusSnapshot(ctx: common.UIAbilityContext): Promise<
     snap.reconcileSummary = '';
     snap.ignoredCount = 0;
   }
-  const ntfy = await readNtfyState(ctx);
+  const ntfy = await readNtfyStateNow(ctx);
   snap.ntfyOk = ntfy.ok;
   snap.ntfyEnabled = ntfy.enabled;
   snap.ntfyTopic = ntfy.topic;
@@ -510,6 +567,8 @@ export async function inspectHealth(ctx: common.UIAbilityContext): Promise<Healt
   items.push(await checkNotification());
 
   // 4) 云端模型 5) 本地模型（bellnote_harmony，键名照 AiSettings.ets；读失败 → UNKNOWN，不当成正常）
+  // 读前先清两文件进程缓存：后台 WorkScheduler 可能刚写过账本/设置/ntfy 状态
+  await clearStatusPrefsCache(ctx);
   try {
     const p = await preferences.getPreferences(ctx, { name: HEALTH_PREFS_NAME });
     const cloudOn = await readCloudModelEnabled(p);
@@ -528,7 +587,7 @@ export async function inspectHealth(ctx: common.UIAbilityContext): Promise<Healt
   }
 
   // 6) 自动补查：仅 ntfy 模式开着才出现；跨文件读失败 → 诚实标 UNKNOWN（不隐藏成正常）
-  const mode = await readNtfyState(ctx);
+  const mode = await readNtfyStateNow(ctx);
   if (!mode.ok) {
     items.push(new HealthItem('ntfy_poll', '自动补查', STATUS_UNKNOWN, '读取推送设置失败，暂时无法判定', ACTION_NONE));
   } else if (mode.enabled) {
@@ -540,15 +599,17 @@ export async function inspectHealth(ctx: common.UIAbilityContext): Promise<Healt
 /** 读首页健康灯用的缓存（health_cache / health_cached_at），按当前 ntfy 模式滤掉旧残留。 */
 export async function readCachedHealth(ctx: common.UIAbilityContext): Promise<CachedHealth> {
   const out = new CachedHealth();
+  // 先清两文件进程缓存：health_cache 可能刚被别的页面写新，ntfy 开关/上次补查也可能刚被后台改
+  await clearStatusPrefsCache(ctx);
   try {
     const p = await preferences.getPreferences(ctx, { name: HEALTH_PREFS_NAME });
     const raw = await p.get(KEY_HEALTH_CACHE, '');
     const at = await p.get(KEY_HEALTH_AT, 0);
     out.cachedAt = typeof at === 'number' ? at as number : 0;
     const parsed = parseHealth(typeof raw === 'string' ? raw as string : '');
-    const mode = await readNtfyState(ctx);
-    // 读不到 ntfy 设置时按关处理（宁可藏掉补查项，也不谎报正常）
-    out.items = visible(parsed, mode.ok && mode.enabled);
+    const mode = await readNtfyStateNow(ctx);
+    // ntfy 关：藏掉补查项；ntfy 读失败：有缓存时统一给一条 UNKNOWN（不假装关着，也不沿用旧缓存里的 OK）
+    out.items = filterForDisplay(parsed, mode.ok, mode.enabled, mode.ok === false && parsed.length > 0);
   } catch (e) {
     out.items = [];
     out.cachedAt = 0;
@@ -568,6 +629,9 @@ export async function saveHealthCache(ctx: common.UIAbilityContext, items: Healt
 export async function refreshHealthCache(ctx: common.UIAbilityContext): Promise<CachedHealth> {
   const items = await inspectHealth(ctx);
   const at = Date.now();
+  // inspectHealth 内已清过缓存并读过 ntfy；这里再取一次当前 ntfy 模式，用于把本轮结果按同一口径过滤后再给界面
+  // （缓存里仍存完整 items，读缓存时按 readCachedHealth 的同一过滤规则处理，保证首页两条路径结论一致）
+  const mode = await readNtfyState(ctx);
   try {
     await saveHealthCache(ctx, items, at);
   } catch (e) {
@@ -575,7 +639,7 @@ export async function refreshHealthCache(ctx: common.UIAbilityContext): Promise<
   }
   hilog.info(LOG_DOMAIN, LOG_TAG, 'health checked count=%{public}d', items.length);
   const out = new CachedHealth();
-  out.items = items;
+  out.items = filterForDisplay(items, mode.ok, mode.enabled, !mode.ok);
   out.cachedAt = at;
   return out;
 }

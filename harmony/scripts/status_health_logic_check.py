@@ -69,6 +69,14 @@ def visible(items, ntfy_on):
     return out
 
 
+def filter_for_display(items, ntfy_ok, ntfy_on, add_unknown_when_unreadable):
+    """镜像 HealthInspector.filterForDisplay（首页/体检展示过滤；ntfy 读失败不假装关着）。"""
+    out = visible(items, ntfy_ok and ntfy_on)
+    if not ntfy_ok and add_unknown_when_unreadable:
+        out.append(item("ntfy_poll", "自动补查", UNKNOWN, "读取推送设置失败，暂时无法判定", ACTION_NONE))
+    return out
+
+
 def indicator(items):
     worst = None
     for it in items:
@@ -117,7 +125,8 @@ def sync_level(s):
     if s["reconcile_at"] > 0 and s["reconcile_summary"] != "一致":
         return LEVEL_WARN
     if not s["ntfy_ok"]:
-        return LEVEL_IDLE
+        # 读不到推送设置 ≠ 推送未开：给 WARN（状态未知）
+        return LEVEL_WARN
     if not s["ntfy_enabled"] or s["ntfy_topic"].strip() == "":
         return LEVEL_IDLE
     return LEVEL_OK
@@ -131,7 +140,7 @@ def sync_chip_label(s):
     if s["reconcile_at"] > 0 and s["reconcile_summary"] != "一致":
         return "对账有差"
     if not s["ntfy_ok"]:
-        return "推送未开"
+        return "推送状态未知"
     if not s["ntfy_enabled"]:
         return "推送未开"
     if s["ntfy_topic"].strip() == "":
@@ -161,7 +170,9 @@ def sync_recent_lines(s):
     else:
         lines.append("补查：" + s["catch_summary"])
 
-    if s["ignored_count"] > 0:
+    if not s["harmony_ok"]:
+        lines.append("写失败的推送：读取状态失败，暂时无法判定")
+    elif s["ignored_count"] > 0:
         lines.append("有 %d 条推送没写进日历（进「第三方通道 → ntfy 模式」→ 消息记录里可看原因）"
                      % s["ignored_count"])
     else:
@@ -340,8 +351,8 @@ s = snapshot(reconcile_at=0, reconcile_summary="", ntfy_enabled=True, ntfy_topic
 ok(sync_level(s) == LEVEL_OK and sync_chip_label(s) == "同步正常", "从没对账但 ntfy 正常 → 同步正常（照 Android）")
 # 跨文件读取失败保守
 s = snapshot(reconcile_at=NOW, reconcile_summary="一致", ntfy_ok=False, ntfy_enabled=True, ntfy_topic="t")
-ok(sync_level(s) == LEVEL_IDLE, "ntfy 偏好读失败 → IDLE（不是 OK）")
-ok(sync_chip_label(s) == "推送未开", "ntfy 偏好读失败 → 保守显示推送未开，不谎报同步正常")
+ok(sync_level(s) == LEVEL_WARN, "ntfy 偏好读失败 → WARN（状态未知，不是 OK 也不是 IDLE）")
+ok(sync_chip_label(s) == "推送状态未知", "ntfy 偏好读失败 → 保守显示推送状态未知（不再假称推送未开）")
 s = snapshot(harmony_ok=False, reconcile_at=NOW, reconcile_summary="缺 1", ignored_count=3,
              ntfy_enabled=True, ntfy_topic="t")
 ok(sync_level(s) == LEVEL_WARN and sync_chip_label(s) == "状态读取失败",
@@ -378,6 +389,7 @@ ok(lines[0] == "对账：一致（%s）" % health_full_time(NOW) and lines[2] ==
 s = snapshot(harmony_ok=False)
 lines = sync_recent_lines(s)
 ok(lines[0] == "对账：读取状态失败，暂时无法判定", "主偏好读失败：对账行如实")
+ok(lines[2] == "写失败的推送：读取状态失败，暂时无法判定", "主偏好读失败：写失败行也如实（不再写最近没有写失败）")
 ok(len(lines) == 3, "主偏好读失败仍三行")
 
 # --- ignored_notices 解析（鸿蒙不写该键 → 0） ---
@@ -489,6 +501,114 @@ ok(parse_health('[{"id":"x","label":"x","status":99,"detail":"d","action":"zzz"}
 ok(parse_health('[{"id":"x","label":"x","status":0,"detail":"d","action":"zzz"}]')[0]["action"] == "zzz",
    "动作字符串保留（未知动作不伪造）")
 
+# --- 首页展示过滤：ntfy 读失败不假装关着，本轮重算与读缓存结论一致（审查非阻塞 4） ---
+_cache_two = [
+    item("calendar_permission", "日历权限", OK, "已授权读写日历", ACTION_CALENDAR),
+    build_ntfy_poll_item("t", NOW - 60000, NOW),
+]
+_shown_fail = filter_for_display(_cache_two, False, True, True)
+_shown_ntfy = [x for x in _shown_fail if x["id"] == "ntfy_poll"]
+ok(len(_shown_ntfy) == 1 and _shown_ntfy[0]["status"] == UNKNOWN
+   and _shown_ntfy[0]["detail"] == "读取推送设置失败，暂时无法判定"
+   and _shown_ntfy[0]["action"] == ACTION_NONE,
+   "ntfy 读失败：缓存里的 ntfy 补查项统一显示 UNKNOWN（不沿用旧 OK/WARN）")
+ok(len(filter_for_display(_cache_two, True, False, True)) == 1,
+   "ntfy 读得到且关着：补查项仍被过滤（旧缓存残留）")
+ok(filter_for_display([], False, True, False) == [],
+   "无健康缓存且 ntfy 读失败：仍为空 → 首页显示检测中")
+import json as _json
+_fresh_items = compose_health_items(cal_ok, target, notify, models_ok, True, False, True, "t", NOW - 60000, NOW)
+_fresh_shown = filter_for_display(_fresh_items, False, True, True)
+_cached_same = parse_health(_json.dumps(_fresh_items, ensure_ascii=False))
+_cached_shown = filter_for_display(_cached_same, False, True, True)
+ok([(x["id"], x["status"], x["detail"]) for x in _fresh_shown]
+   == [(x["id"], x["status"], x["detail"]) for x in _cached_shown],
+   "ntfy 读失败：首页本轮重算与读缓存同一结论（不会一琥珀一正常）")
+ok(sum(1 for x in _fresh_shown if x["id"] == "ntfy_poll") == 1,
+   "ntfy 读失败：本轮结果里补查 UNKNOWN 不重复")
+
+# --- B1 回归：WorkScheduler 独立进程写盘后，不清进程缓存会读旧值；读前清缓存立即读到新值 ---
+class _PrefsModel:
+    """模拟 UI 进程 preferences 内存缓存 + WorkScheduler 独立进程直接写盘（不是 ArkTS 运行）。"""
+
+    def __init__(self, disk):
+        self.disk = dict(disk)
+        self.cache = None
+
+    def load_ui_cache(self):
+        self.cache = dict(self.disk)
+
+    def clear_ui_cache(self):
+        self.cache = None
+
+    def background_put(self, key, value):
+        self.disk[key] = value
+
+    def get(self, key, default=None):
+        if self.cache is None:
+            self.cache = dict(self.disk)
+        return self.cache.get(key, default)
+
+
+def _snap_from(store):
+    return snapshot(
+        reconcile_at=store.get("reconcile_last_at", 0),
+        reconcile_summary=store.get("reconcile_last_summary", ""),
+        ignored_count=parse_ignored_count(store.get("ignored_notices", "")),
+        ntfy_ok=True,
+        ntfy_enabled=store.get("ntfy_enabled", False) is True,
+        ntfy_topic=store.get("ntfy_topic", ""),
+        catch_at=store.get("ntfy_last_at", 0),
+        catch_summary=store.get("ntfy_last_summary", ""),
+    )
+
+
+_disk0 = {
+    "reconcile_last_at": NOW - ONE_HOUR, "reconcile_last_summary": "一致", "ignored_notices": "",
+    "ntfy_enabled": True, "ntfy_topic": "t", "ntfy_last_at": 0, "ntfy_last_summary": "",
+}
+_store = _PrefsModel(_disk0)
+_store.load_ui_cache()  # UI 进程启动/回首页时已读过，缓存里是对账一致 + 还没补查过
+# 后台独立进程：对账发现差异 + ntfy 补查成功（都不经过 UI 的 onPageShow）
+_store.background_put("reconcile_last_at", NOW)
+_store.background_put("reconcile_last_summary", "缺 2 · 不一致 1")
+_store.background_put("ntfy_last_at", NOW)
+_store.background_put("ntfy_last_summary", "补查：拉到 3 条，写进日历 3 条，没写 0 条")
+
+_stale = _snap_from(_store)
+ok(sync_level(_stale) == LEVEL_OK and sync_chip_label(_stale) == "同步正常",
+   "B1 复现（旧路径）：后台已写对账差异，不清缓存仍显示 OK「同步正常」")
+ok(sync_recent_lines(_stale)[1] == "补查：开了，还没跑过",
+   "B1 复现（旧路径）：后台已补查成功，弹窗仍写「还没跑过」")
+ok(build_ntfy_poll_item(_stale["ntfy_topic"], _stale["catch_at"], NOW)["status"] == WARN,
+   "B1 复现（旧路径）：旧 ntfy 时间会让体检/重算写出错误 WARN 补查项")
+
+# 修法：读灯/重算/开体检页在 getPreferences 前 clearStatusPrefsCache（镜像 = clear_ui_cache）
+_store.clear_ui_cache()
+_fresh = _snap_from(_store)
+ok(sync_level(_fresh) == LEVEL_WARN and sync_chip_label(_fresh) == "对账有差",
+   "B1 回归：清缓存后不经回前台直接触发刷新 → 立即读到后台新对账「对账有差」")
+ok(sync_recent_lines(_fresh)[0] == "对账：缺 2 · 不一致 1（%s）" % health_full_time(NOW),
+   "B1 回归：点灯弹窗对账行是后台新值")
+ok(sync_recent_lines(_fresh)[1] == "补查：拉到 3 条，写进日历 3 条，没写 0 条",
+   "B1 回归：点灯弹窗补查行是后台新值")
+ok(build_ntfy_poll_item(_fresh["ntfy_topic"], _fresh["catch_at"], NOW)["status"] == OK,
+   "B1 回归：后台刚补查完不经回前台 → 自动补查项 OK（不再把旧 WARN 写进 health_cache）")
+
+# 反向：后台把差异改成一致，旧缓存不能继续误报「对账有差」
+_store2 = _PrefsModel({
+    "reconcile_last_at": NOW - ONE_HOUR, "reconcile_last_summary": "缺 1",
+    "ntfy_enabled": True, "ntfy_topic": "t", "ntfy_last_at": NOW, "ntfy_last_summary": "补查：没有新消息",
+})
+_store2.load_ui_cache()
+_store2.background_put("reconcile_last_at", NOW)
+_store2.background_put("reconcile_last_summary", "一致")
+ok(sync_chip_label(_snap_from(_store2)) == "对账有差",
+   "B1 复现（旧路径）：后台已改回一致，旧缓存仍误报「对账有差」")
+_store2.clear_ui_cache()
+ok(sync_chip_label(_snap_from(_store2)) == "同步正常",
+   "B1 回归：清缓存后立即回到「同步正常」")
+
 # --- 用户可见文案不出现平台名 ---
 texts = []
 texts += [sync_chip_label(snapshot(reconcile_at=NOW, reconcile_summary="一致",
@@ -547,6 +667,69 @@ ok("'cloud_model', '云端模型', STATUS_UNKNOWN" in _inspector
    and "'local_model', '本地模型', STATUS_UNKNOWN" in _inspector
    and "'ntfy_poll', '自动补查', STATUS_UNKNOWN" in _inspector,
    "读失败保守：云端/本地/补查读不到时 UNKNOWN 而非正常")
+
+
+def _slice(src, marker, length=1800):
+    i = src.find(marker)
+    return src[i:i + length] if i >= 0 else ""
+
+
+# --- B1 修复静态接线（跨进程 preferences 旧缓存） ---
+ok("removePreferencesFromCache" in _inspector and "name: NTFY_PREFS_NAME" in _inspector
+   and "name: HEALTH_PREFS_NAME" in _inspector,
+   "B1 接线：HealthInspector 清 bellnote_ntfy + bellnote_harmony 两份进程缓存")
+ok("await clearStatusPrefsCache(ctx);\n  return await readNtfyStateNow(ctx);" in _inspector,
+   "B1 接线：readNtfyState 公开入口先清缓存；内部 readNtfyStateNow 不清（避免清掉同轮先读的值）")
+_rs = _slice(_inspector, "export async function readStatusSnapshot")
+ok("await clearStatusPrefsCache(ctx);" in _rs
+   and _rs.find("await clearStatusPrefsCache(ctx);") < _rs.find("preferences.getPreferences")
+   and "readNtfyStateNow(ctx)" in _rs and "await readNtfyState(ctx)" not in _rs,
+   "B1 接线：readStatusSnapshot 先清缓存再读主偏好与 ntfy（不会先读后清）")
+_rc = _slice(_inspector, "export async function readCachedHealth")
+ok("await clearStatusPrefsCache(ctx);" in _rc
+   and _rc.find("await clearStatusPrefsCache(ctx);") < _rc.find("preferences.getPreferences")
+   and "readNtfyStateNow(ctx)" in _rc and "filterForDisplay(" in _rc,
+   "B1 接线：readCachedHealth 先清缓存再读，ntfy 读失败走 filterForDisplay")
+_ih = _slice(_inspector, "export async function inspectHealth")
+ok("await clearStatusPrefsCache(ctx);" in _ih and "readNtfyStateNow(ctx)" in _ih,
+   "B1 接线：inspectHealth 读模型/ntfy 前清缓存")
+_rh = _slice(_inspector, "export async function refreshHealthCache")
+ok("filterForDisplay(items, mode.ok, mode.enabled, !mode.ok)" in _rh,
+   "非阻塞4：重算结果按同一 ntfy 过滤后再给首页（与读缓存同结论）")
+ok("export function filterForDisplay(items: HealthItem[], ntfyOk: boolean, ntfyOn: boolean" in _inspector
+   and "读取推送设置失败，暂时无法判定" in _inspector,
+   "接线：filterForDisplay 读失败时给 UNKNOWN 补查项")
+
+_only = _slice(_index, "private async refreshStatusOnly")
+ok("await refreshNtfyPrefs(ctx);" in _only
+   and _only.find("await refreshNtfyPrefs(ctx);") < _only.find("readStatusSnapshot(ctx)")
+   and "await this.freshHarmonyPrefs();" in _only,
+   "B1 接线：Index.refreshStatusOnly 读前清两文件缓存、读后重取 this.prefs")
+_hif = _slice(_index, "private async refreshHealthIfStale")
+ok("await refreshNtfyPrefs(ctx);" in _hif
+   and _hif.find("await refreshNtfyPrefs(ctx);") < _hif.find("readCachedHealth(ctx)")
+   and _hif.find("await refreshNtfyPrefs(ctx);") < _hif.find("refreshHealthCache(ctx)")
+   and "await this.freshHarmonyPrefs();" in _hif,
+   "B1 接线：Index.refreshHealthIfStale 读缓存/重算前清缓存、之后重取 this.prefs")
+_shs = _slice(_index, "private async showSyncStatus")
+ok("await this.refreshStatusOnly();" in _shs
+   and _shs.find("await this.refreshStatusOnly();") < _shs.find("this.statusLines.length"),
+   "B1 接线：点同步灯先 refreshStatusOnly（读前清缓存）再拼弹窗")
+ok("refreshStatusArea();" in _slice(_index, "private onScreenChange"),
+   "B1 接线：回首页（@Watch screen）走 refreshStatusArea（含清缓存）")
+_hp_load = _slice(_health, "private async loadCacheAndRecent")
+ok("await refreshNtfyPrefs(ctx);" in _hp_load
+   and _hp_load.find("await refreshNtfyPrefs(ctx);") < _hp_load.find("await readCachedHealth(ctx)"),
+   "B1 接线：HealthPage.loadCacheAndRecent 读缓存/最近状态前清缓存")
+
+# --- 审查非阻塞项的顺带修正（静态接线） ---
+ok(_shs.find("value: '去对账'") >= 0 and _shs.find("value: '知道了'") >= 0
+   and _shs.find("value: '去对账'") < _shs.find("value: '知道了'"),
+   "弹窗按钮顺序：primaryButton（左）去对账 在 知道了（右）之前（对齐 Android neutral 左 / positive 右）")
+ok("return '推送状态未知';" in _inspector and "this.statusLabel = '推送未开'" not in _only,
+   "非阻塞2：ntfy 读失败 chip 改「推送状态未知」，不再假称「推送未开」")
+ok("写失败的推送：读取状态失败，暂时无法判定" in _inspector,
+   "非阻塞3：主偏好读失败时写失败行也如实标无法判定")
 
 print("PASS %d/%d" % (_passed, _passed + _failed))
 raise SystemExit(0 if _failed == 0 else 1)

@@ -246,7 +246,13 @@ struct Index {
   private async refreshStatusOnly(): Promise<void> {
     try {
       const ctx = getContext(this) as common.UIAbilityContext;
+      // B1：WorkScheduler 独立进程刚写的 reconcile_last_at/summary、ntfy_last_at/summary 在本进程
+      // preferences 缓存里还是旧值（只有回前台那条路径清了缓存）。读灯前先清 bellnote_ntfy +
+      // bellnote_harmony 两份缓存（现有 helper），读完再按 freshHarmonyPrefs 重新取 this.prefs，
+      // 避免旧实例稍后 put+flush 把后台写入盖回去。
+      await refreshNtfyPrefs(ctx);
       const snap: StatusSnapshot = await readStatusSnapshot(ctx);
+      await this.freshHarmonyPrefs();
       this.statusLabel = syncChipLabelOf(snap);
       const level = syncLevelOf(snap);
       if (level === LEVEL_OK) {
@@ -258,9 +264,9 @@ struct Index {
       }
       this.statusLines = syncRecentLines(snap);
     } catch (e) {
-      // 读不到状态：保守显示未开启，绝不谎报「同步正常」
-      this.statusLabel = '推送未开';
-      this.statusDotColor = T.muted;
+      // 读不到状态：保守显示读取失败，绝不谎报「同步正常」
+      this.statusLabel = '状态读取失败';
+      this.statusDotColor = T.warn;
       this.statusLines = [];
     }
   }
@@ -281,13 +287,17 @@ struct Index {
   private async refreshHealthIfStale(): Promise<void> {
     try {
       const ctx = getContext(this) as common.UIAbilityContext;
+      // B1：读缓存/重算前先清两文件进程缓存，否则旧 ntfy 开关/上次补查会把错误结论写进 health_cache
+      await refreshNtfyPrefs(ctx);
       const cached: CachedHealth = await readCachedHealth(ctx);
       this.applyHealthItems(cached.items);
       const gap = Date.now() - cached.cachedAt;
       if (gap >= 0 && gap < 5 * 60 * 1000) {
+        await this.freshHarmonyPrefs();
         return;
       }
       if (this.healthRefreshing) {
+        await this.freshHarmonyPrefs();
         return;
       }
       this.healthRefreshing = true;
@@ -302,6 +312,7 @@ struct Index {
     } catch (e) {
       // 读缓存失败保持现状（没缓存就是「检测中」）
     }
+    await this.freshHarmonyPrefs();
   }
 
   private async refreshStatusArea(): Promise<void> {
@@ -312,7 +323,11 @@ struct Index {
     await this.refreshHealthIfStale();
   }
 
-  /** 点同步灯：对齐 Android showSyncDialog（标题「同步状态」+ recent 三行 + 知道了 / 去对账）。 */
+  /**
+   * 点同步灯：对齐 Android showSyncDialog（标题「同步状态」+ recent 三行 + 去对账 / 知道了）。
+   * 先走 refreshStatusOnly（读前清两文件进程缓存），所以点灯拿到的也是后台刚写的值。
+   * ArkUI 的 primaryButton 在左、secondaryButton 在右 → 左「去对账」（安卓 neutral）右「知道了」（安卓 positive）。
+   */
   private async showSyncStatus(): Promise<void> {
     await this.refreshStatusOnly();
     const message = this.statusLines.length > 0 ? this.statusLines.join('\n') : '读取同步状态失败，请稍后再试';
@@ -320,17 +335,17 @@ struct Index {
       title: '同步状态',
       message: message,
       primaryButton: {
-        value: '知道了',
-        action: () => {
-        }
-      },
-      secondaryButton: {
         value: '去对账',
         action: () => {
           this.reconcileFromSettings = false;
           uiState.reconcileFromSettings = false;
           this.screen = 'reconcile';
           this.stashUi();
+        }
+      },
+      secondaryButton: {
+        value: '知道了',
+        action: () => {
         }
       }
     });
