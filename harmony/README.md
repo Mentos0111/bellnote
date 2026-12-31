@@ -60,6 +60,16 @@ cd harmony
 
 产物：`harmony\entry\build\default\outputs\default\entry-default-unsigned.hap`（未签名，build 目录 gitignore）。
 
+### 受限环境（2027-01-01 实测）
+
+- 在 DSH 沙箱里 `subst S:`、符号链接、Node 命名管道会被拒，上面的命令跑不通。工作区已备好 ASCII 工具链副本与包装脚本（`.hvigor-local\`，不提交，换机器需按 2027-01-01 回执做法重建），可直接：
+
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File harmony\.hvigor-local\build.ps1 -Log ..\_build\harmony_xxx.log
+  ```
+
+  日志会打印 `EXIT=0` 与 `BUILD SUCCESSFUL`。常规桌面环境仍请用上面的 README 原命令复核一次。
+
 ## 签名、verify、安装到 MatePad（Bellnote 独立证书；本轮未执行安装）
 
 - 包名 `com.azure.bellnote`，显示名 Bellnote；调试密钥别名 `bellnoteDebug`。
