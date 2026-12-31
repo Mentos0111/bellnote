@@ -13,7 +13,7 @@ import {
   REPEAT_LABELS, resolveEditDuration, TodoItem, TodoRow, todayProgress, TODAY_LABEL
 } from '../model/TodoModel';
 import { uiState } from '../model/UiState';
-import { CHANGELOG_3223 } from '../model/Changelog';
+import { CHANGELOG_3224 } from '../model/Changelog';
 import { quickParse } from '../parser/QuickParse';
 import { SettingsPage } from './SettingsPage';
 import { AboutPage } from './AboutPage';
@@ -53,10 +53,10 @@ import {
 } from '../data/TodoOps';
 
 // Android 3.22.0 values/colors.xml（默认 Ink 浅色主题）
-const APP_VERSION_LABEL = 'v3.22.3';
+const APP_VERSION_LABEL = 'v3.22.4';
 const WIDE_BREAKPOINT = 720;
 const UPDATE_VERSION_JSON_URL = 'https://gitee.com/Mentos0111/bellnote/releases/download/latest/version.json';
-const CURRENT_VERSION_CODE = 32203;
+const CURRENT_VERSION_CODE = 32204;
 // Android 3.22.0 PrivacyGate.kt 的 SUMMARY 原文（逐字照抄）。
 const PRIVACY_GATE_SUMMARY =
   'Bellnote 是本地待办工具。待办、设置、API Key 都只存在这台手机里；' +
@@ -549,8 +549,8 @@ struct Index {
         // 延后到页面挂载后再弹（aboutToAppear 的异步链里立刻 show 会弹不出来——18:04 实测）
         setTimeout(() => {
           AlertDialog.show({
-            title: '已更新到 3.22.3',
-            message: '这一版更新了什么\n\n' + autoUpdateNotes(CHANGELOG_3223),
+            title: '已更新到 3.22.4',
+            message: '这一版更新了什么\n\n' + autoUpdateNotes(CHANGELOG_3224),
             confirm: {
               value: '知道了',
               action: () => {
@@ -566,7 +566,7 @@ struct Index {
         method: http.RequestMethod.GET,
         connectTimeout: 8000,
         readTimeout: 8000,
-        header: { 'User-Agent': 'Bellnote/3.22.3' }
+        header: { 'User-Agent': 'Bellnote/3.22.4' }
       });
       if (resp.responseCode !== 200 || typeof resp.result !== 'string') {
         hilog.info(0x0001, 'BellnoteUpdate', 'auto check failed code=%{public}d', resp.responseCode);
@@ -595,7 +595,7 @@ struct Index {
         ? autoUpdateNotes(info.notes) : '这一版主要是修问题和优化细节。';
       AlertDialog.show({
         title: '发现新版本',
-        message: '3.22.3  →  ' + info.versionName + '（可以用新版了）\n\n' + notes,
+        message: '3.22.4  →  ' + info.versionName + '（可以用新版了）\n\n' + notes,
         primaryButton: {
           value: '去下载',
           action: () => {

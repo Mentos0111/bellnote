@@ -7,7 +7,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 const FEEDBACK_URL = 'https://github.com/Mentos0111/bellnote/issues';
 const REPO_URL = 'https://github.com/Mentos0111/bellnote';
 const REPO_TEXT = 'github.com/Mentos0111/bellnote';
-const VERSION_FULL = '3.22.3 (32203)';
+const VERSION_FULL = '3.22.4 (32204)';
 const DEVELOPER = 'Mentos';
 const LICENSE = 'MIT License';
 const TAGLINE = '截图、一句话，就能记进日历';

@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.azure.bellnote",
     "vendor": "bellnote",
-    "versionCode": 32203,
-    "versionName": "3.22.3",
+    "versionCode": 32204,
+    "versionName": "3.22.4",
     "icon": "$media:app_icon",
     "label": "$string:app_name",
     "minAPIVersion": 26,
