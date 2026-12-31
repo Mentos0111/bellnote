@@ -73,11 +73,76 @@ function dayWordOf(word: string): DayWord {
 }
 
 const WEEKDAY = /(这|本|下)?(?:周|星期|礼拜)([一二三四五六日天])/;
+
+/** 周X → ISO 星期序号（周一=1 … 周日=7）；认不出返回 0。 */
+function weekdayNumber(ch: string): number {
+  if (ch === '一') {
+    return 1;
+  }
+  if (ch === '二') {
+    return 2;
+  }
+  if (ch === '三') {
+    return 3;
+  }
+  if (ch === '四') {
+    return 4;
+  }
+  if (ch === '五') {
+    return 5;
+  }
+  if (ch === '六') {
+    return 6;
+  }
+  if (ch === '日' || ch === '天') {
+    return 7;
+  }
+  return 0;
+}
+
+function isoDayOfWeek(d: Date): number {
+  const g = d.getDay();
+  return g === 0 ? 7 : g;
+}
+
+function addDays(d: Date, days: number): Date {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + days);
+}
+
+/** 年月日都合法才返回该日 0 点，否则返回 null（对齐安卓 LocalDate.of 的校验）。 */
+function makeDate(year: number, month: number, day: number): Date | null {
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    return null;
+  }
+  const d = new Date(year, month - 1, day);
+  if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) {
+    return null;
+  }
+  return d;
+}
+
+/** 加年：2 月 29 日遇非闰年落到 2 月 28 日（对齐安卓 LocalDate.plusYears）。 */
+function addYears(d: Date, years: number): Date {
+  const y = d.getFullYear() + years;
+  const m = d.getMonth();
+  const cand = new Date(y, m, d.getDate());
+  if (cand.getMonth() !== m) {
+    return new Date(y, m + 1, 0);
+  }
+  return cand;
+}
+
 const MONTH_DAY = /(?:(\d{1,2})\s*月\s*)?(\d{1,2})\s*[日号]/;
 const DURATION = /(\d+(?:\.\d+)?)\s*(?:个)?\s*(小时|钟头)|(\d{1,3})\s*分钟/;
 const RELATIVE = /(\d{1,2}|半)\s*(?:个)?\s*(小时|钟头|分钟)\s*(?:之?后|以后)/;
 const TIME_TOKEN = /(上午|早上|早晨|凌晨|中午|下午|傍晚|晚上|夜里|晚)?\s*(\d{1,2})\s*[:：点时]\s*(半|\d{1,2})?\s*分?/;
-const RANGE_SEPARATOR = /^(到|至|~|～|-|—|－|–)$/;
+/**
+ * 起止时间之间的「连接词 + 可选的结束日期词」：
+ * 「到 / 至 / 待到 / 直到 / -」后面可以跟 周五 / 明天 / 12月25日 / 次日 等。
+ * 连接词前面允许有标题文字（「去图书馆，待到周五」里的「去图书馆，」要留在标题里），
+ * 所以这里只匹配 between 的结尾一段，不要求整段都是连接符。
+ */
+const RANGE_LINK = /(?:(?:一直|持续|再)?(?:待到|呆到|待至|呆至|等到|直到|到|至)|[~～\-—－–])\s*(?:(?:(下|这|本)?(?:周|星期|礼拜)([一二三四五六日天])|(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?|(大后天|后天|明天|明日|今天|今日|次日|翌日|第二天)))?\s*(?:的)?\s*$/;
 const DEADLINE_BEFORE = /(?:截止|截至|最晚|限)\s*(?:到|至)?\s*$/;
 const DEADLINE_AFTER = /^[\s，,、]*(?:之前|以前|之内|以内|之后|以后|为止|前|后)/;
 const TITLE_NOISE: string[] = ['提醒我', '记得', '帮我', '给我', '我要', '需要', '安排'];
@@ -248,6 +313,21 @@ function cleanTitle(rest: string, raw: string): string | null {
   return out.length > 40 ? out.substring(0, 40) : out;
 }
 
+/** 把时间点连同前后紧贴的期限词一起剪掉：「明晚十点之前交作业」→「交作业」。 */
+function removeTimeWithDeadline(text: string, rangeStart: number, rangeEnd: number): string {
+  let from = rangeStart;
+  let to = rangeEnd;
+  const before = DEADLINE_BEFORE.exec(text.substring(0, from));
+  if (before !== null) {
+    from = before.index;
+  }
+  const after = DEADLINE_AFTER.exec(text.substring(to));
+  if (after !== null) {
+    to = to + after[0].length;
+  }
+  return text.substring(0, from) + text.substring(to);
+}
+
 export function quickParse(input: string, now: number): QuickResult | null {
   const raw = input.trim();
   if (raw.length === 0) {
@@ -333,18 +413,31 @@ export function quickParse(input: string, now: number): QuickResult | null {
       }
     }
     if (date === null) {
+      // 取原文里最先出现的那个日期词，而不是字典里排前面的那个：
+      // 「今晚十点值班到明天早上六点」的起点是今晚，不能因为句尾有「明天」就先拿明天。
+      let hitWord = '';
+      let hitAt = -1;
       for (let i = 0; i < DAY_WORDS.length; i++) {
         const word = DAY_WORDS[i];
-        if (rest.indexOf(word) >= 0) {
-          const dw = dayWordOf(word);
-          const d = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate());
-          d.setDate(d.getDate() + dw.plusDays);
-          date = d;
-          dateExplicit = true;
-          todayExplicit = dw.plusDays === 0;
-          rest = rest.split(word).join(dw.period.length === 0 ? ' ' : ' ' + dw.period + ' ');
-          break;
+        const at = rest.indexOf(word);
+        if (at < 0) {
+          continue;
         }
+        // 同一位置命中多个词时取更长的（对齐安卓 compareBy 位置、再按长度倒序）
+        if (hitAt < 0 || at < hitAt || (at === hitAt && word.length > hitWord.length)) {
+          hitWord = word;
+          hitAt = at;
+        }
+      }
+      if (hitAt >= 0) {
+        const dw = dayWordOf(hitWord);
+        const d = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate());
+        d.setDate(d.getDate() + dw.plusDays);
+        date = d;
+        dateExplicit = true;
+        todayExplicit = dw.plusDays === 0;
+        // 只剪掉最先出现的那一个（句尾的「明天」留给跨天判断，随连接词一起剪掉）
+        rest = rest.replace(hitWord, dw.period.length === 0 ? ' ' : ' ' + dw.period + ' ');
       }
     }
   }
@@ -375,50 +468,109 @@ export function quickParse(input: string, now: number): QuickResult | null {
     return null;
   }
 
+  const todayDate = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate());
   let startHour = times[0].hour;
   let startMinute = times[0].minute;
-  let timeStart = times[0].start;
-  let timeEnd = times[0].end;
+  let removeRanges: number[][] = [[times[0].start, times[0].end]];
+  const startBaseDate: Date = date !== null ? date : todayDate;
   for (let i = 0; i + 1 < times.length; i++) {
     const from = times[i];
     const to = times[i + 1];
-    const between = rest.substring(from.end, to.start).trim();
-    if (!RANGE_SEPARATOR.test(between)) {
+    const betweenStart = from.end;
+    const between = rest.substring(betweenStart, to.start);
+    const link = RANGE_LINK.exec(between);
+    if (link === null) {
       continue;
     }
+    // 「下午两点到四点半」：终点没写上午/下午，跟着起点的下午走；
+    // 但「22:00 到 01:00」这种跨零点的，加 12 小时反而更早，就不加
     const samePeriod = to.hour < 12 && from.hour >= 12 &&
       (to.hour + 12) * 60 + to.minute > from.hour * 60 + from.minute;
     const endHour = to.prefix.length === 0 && samePeriod ? to.hour + 12 : to.hour;
     if (endHour < 0 || endHour > 23) {
       continue;
     }
-    let span = (endHour * 60 + to.minute) - (from.hour * 60 + from.minute);
+
+    // 结束日期词。周X 相对开始那天往后找（「周四…待到周五」= 下一天）；
+    // 明天/后天按原文相对今天，次日/第二天相对开始那天。
+    let endDate: Date | null = null;
+    const weekdayPrefix = link[1] ?? '';
+    const weekdayChar = link[2] ?? '';
+    const month = link[3] !== undefined ? parseInt(link[3], 10) : NaN;
+    const day = link[4] !== undefined ? parseInt(link[4], 10) : NaN;
+    const hasMonthDay = link[3] !== undefined && !isNaN(month) && !isNaN(day);
+    const dayWord = link[5] ?? '';
+    if (weekdayChar.length > 0) {
+      const target = weekdayNumber(weekdayChar);
+      if (target > 0) {
+        let ahead = (target - isoDayOfWeek(startBaseDate) + 7) % 7;
+        if (weekdayPrefix === '下') {
+          ahead += 7;
+        }
+        endDate = addDays(startBaseDate, ahead);
+      }
+    } else if (hasMonthDay) {
+      const cand = makeDate(startBaseDate.getFullYear(), month, day);
+      if (cand !== null) {
+        endDate = cand.getTime() < startBaseDate.getTime() ? addYears(cand, 1) : cand;
+      }
+    } else if (dayWord.length > 0) {
+      if (dayWord === '今天' || dayWord === '今日') {
+        endDate = todayDate;
+      } else if (dayWord === '明天' || dayWord === '明日') {
+        endDate = addDays(todayDate, 1);
+      } else if (dayWord === '后天') {
+        endDate = addDays(todayDate, 2);
+      } else if (dayWord === '大后天') {
+        endDate = addDays(todayDate, 3);
+      } else if (dayWord === '次日' || dayWord === '翌日' || dayWord === '第二天') {
+        endDate = addDays(startBaseDate, 1);
+      }
+    }
+    if (endDate === null) {
+      // 没写结束日期：终点时刻比起点晚 → 同一天；否则就是跨了零点（如 22:00 到 01:00）
+      const startClock = from.hour * 60 + from.minute;
+      const endClock = endHour * 60 + to.minute;
+      endDate = endClock > startClock ? startBaseDate : addDays(startBaseDate, 1);
+    }
+    const startDateTime = new Date(startBaseDate.getFullYear(), startBaseDate.getMonth(),
+      startBaseDate.getDate(), from.hour, from.minute, 0, 0);
+    let endDateTime = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate(),
+      endHour, to.minute, 0, 0);
+    if (endDateTime.getTime() <= startDateTime.getTime()) {
+      // 明写了日期词但结束不晚于开始：周X 顺到下一周、月日顺到明年；其余顺到次日
+      if (weekdayChar.length > 0) {
+        endDateTime = addDays(endDateTime, 7);
+      } else if (hasMonthDay) {
+        endDateTime = addYears(endDateTime, 1);
+      } else {
+        endDateTime = addDays(endDateTime, 1);
+      }
+    }
+    const span = Math.round((endDateTime.getTime() - startDateTime.getTime()) / 60000);
     if (span <= 0) {
-      span += 24 * 60;
+      continue;
     }
     duration = Math.max(5, Math.min(24 * 60, span));
     startHour = from.hour;
     startMinute = from.minute;
-    timeStart = from.start;
-    timeEnd = to.end;
+    // 只剪掉两个时间点 + 中间的连接词/结束日期词，中间夹着的「去图书馆」要留在标题里
+    removeRanges = [
+      [from.start, from.end],
+      [betweenStart + link.index, betweenStart + link.index + link[0].length],
+      [to.start, to.end]
+    ];
     break;
   }
   if (startHour < 0 || startHour > 23 || startMinute < 0 || startMinute > 59) {
     return null;
   }
 
-  // 把时间点连同前后紧贴的期限词一起剪掉
-  let fromIdx = timeStart;
-  let toIdx = timeEnd;
-  const before = DEADLINE_BEFORE.exec(rest.substring(0, fromIdx));
-  if (before !== null) {
-    fromIdx = before.index;
+  // 把时间点连同前后紧贴的期限词一起剪掉；从后往前剪，前面的下标才不会被挪动
+  removeRanges.sort((a: number[], b: number[]): number => b[0] - a[0]);
+  for (let i = 0; i < removeRanges.length; i++) {
+    rest = removeTimeWithDeadline(rest, removeRanges[i][0], removeRanges[i][1]);
   }
-  const after = DEADLINE_AFTER.exec(rest.substring(toIdx));
-  if (after !== null) {
-    toIdx = toIdx + after[0].length;
-  }
-  rest = rest.substring(0, fromIdx) + rest.substring(toIdx);
 
   const baseDate = date !== null ? date : new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate());
   const start = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate(), startHour, startMinute, 0, 0);
