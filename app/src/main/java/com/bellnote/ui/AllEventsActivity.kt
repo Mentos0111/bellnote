@@ -15,6 +15,7 @@ import com.bellnote.util.ThemeManager
 import com.bellnote.R
 import com.bellnote.data.CalendarRepository
 import com.bellnote.data.CalendarRepository.EventInfo
+import com.bellnote.data.AdoptSpec
 import com.bellnote.data.RepeatRule
 import com.bellnote.data.SOURCE_BASELINE
 import com.bellnote.data.TodoItem
@@ -172,8 +173,8 @@ class AllEventsActivity : AppCompatActivity() {
     }
 
     private fun EventInfo.toSpec(): TodoSpec {
-        val minutes = ((endMillis - startMillis) / 60_000L).toInt().coerceAtLeast(1)
-        return TodoSpec(title = title, startMillis = startMillis, durationMinutes = minutes, note = note)
+        // 纳入管理后这条日程归 Bellnote 管：重复规则必须原样记进账本，否则对账会误报并把原件改坏（3.22.4）
+        return AdoptSpec.from(title, startMillis, endMillis, note, repeat)
     }
 
     private fun EventInfo.toTodoItem(): TodoItem {
