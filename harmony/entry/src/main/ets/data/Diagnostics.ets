@@ -331,8 +331,8 @@ async function permissionRows(ctx: common.UIAbilityContext): Promise<DiagRow[]> 
 
 /** 采集 Report（对齐 FeedbackBundle.collect）。读不到的项如实写「读取失败/未适配」。 */
 export async function collectReport(ctx: common.UIAbilityContext): Promise<DiagReport> {
-  let versionName = '3.22.4';
-  let versionCode = 32204;
+  let versionName = '3.22.5';
+  let versionCode = 32205;
   let packageName = 'com.azure.bellnote';
   try {
     const info = await bundleManager.getBundleInfoForSelf(

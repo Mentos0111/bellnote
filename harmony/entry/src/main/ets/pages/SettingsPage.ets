@@ -33,11 +33,11 @@ import { syncReconcileWork } from '../reconcile/ReconcileWorkSchedule';
 // Android 3.22.0 values/colors.xml + themes.xml（默认 Ink 浅色主题）
 
 const SYNC_OFF_SUMMARY = '未开启（默认关闭）。只同步 Bellnote 自己的待办账本；开启时可选「仅 Bellnote」或「系统日历全部待办」（可写日历、今天起未结束；含参会人的只读副本不回写）。不同步日历账号、设置、AI Key、ntfy 收件设置和日志。';
-const VERSION_HINT = '当前版本 3.22.4。每次打开 App 会自动查一次；这里可以手动再查。';
+const VERSION_HINT = '当前版本 3.22.5。每次打开 App 会自动查一次；这里可以手动再查。';
 const VERBOSE_HINT_OFF = '默认关闭。打开后会记录消息标题、正文和请求 URL，只存本机应用私有目录，24 小时后自动清除；关掉开关立即删除。';
 const VERSION_JSON_URL = 'https://gitee.com/Mentos0111/bellnote/releases/download/latest/version.json';
-const CURRENT_VERSION_NAME = '3.22.4';
-const CURRENT_VERSION_CODE = 32204;
+const CURRENT_VERSION_NAME = '3.22.5';
+const CURRENT_VERSION_CODE = 32205;
 const UPDATE_CHECK_FAILED = '没查到更新信息：可能是网络没通，或服务器暂时没响应。过会儿再试。';
 
 class UpdateInfo {
