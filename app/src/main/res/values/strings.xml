@@ -72,9 +72,9 @@
     <string name="all_events_delete_message">删除「%1$s」？手机日历里的这条会被删掉。</string>
     <string name="all_events_deleted">已删除</string>
     <string name="all_events_delete_failed">删除失败</string>
-    <string name="shot_watch_label">截完图提醒我识别</string>
-    <string name="shot_watch_hint">需要「读取相册」权限：没有权限时只保留分享和手动选图。</string>
-    <string name="btn_grant_media">允许读取相册</string>
+    <string name="shot_watch_label">截完图提醒我识别（可选）</string>
+    <string name="shot_watch_hint">可选：开了「截完图提醒我识别」才需要「读取相册」权限；没有权限时只保留分享和手动选图，不影响手动截图识别。</string>
+    <string name="btn_grant_media">允许读取相册（可选）</string>
     <string name="shot_saved">设置已保存</string>
 
     <string name="label_push_topic">ntfy 主题</string>
@@ -83,7 +83,7 @@
     <string name="btn_export_ics">导出 .ics</string>
     <string name="btn_backup_ledger">备份账本</string>
     <string name="btn_crash_log">崩溃日志</string>
-    <string name="btn_notif_perm">允许通知</string>
+    <string name="btn_notif_perm">建议：允许通知</string>
 
     <!-- 一句话记 -->
     <string name="quick_hint">记一条待办…</string>
@@ -108,8 +108,9 @@
     <string name="sidebar_howto_title">放进系统侧边栏（一次就好）</string>
     <string name="a11y_title">截屏服务（无障碍）</string>
     <string name="a11y_label">Bellnote 截屏识别</string>
-    <string name="a11y_hint">只用来截当前屏幕，不读输入内容。开了之后，从系统侧边栏点「Bellnote 截屏记」就能直接截屏识别。</string>
-    <string name="btn_open_a11y">开启截屏服务</string>
+    <string name="a11y_hint">只用来截当前屏幕，不读输入内容。开了之后，从系统侧边栏点「Bellnote 截屏记」就能直接截屏识别；不开也能手动截图识别或分享记待办。</string>
+    <string name="btn_open_a11y">可选：系统侧边栏一键截屏</string>
+    <string name="perm_tier_note">权限分级：日历读写是必需项；通知建议开启；读取相册、截屏服务和电池白名单/自启动按需开启，不开也能手动截图/分享记待办。</string>
     <string name="notif_banner_tip">把「横幅通知」打开（或重要程度调到高），截图提醒才会弹窗</string>
     <string name="btn_sidebar_guide">加入侧边栏</string>
     <string name="btn_tile_guide">添加通知栏磁贴</string>
@@ -162,11 +163,11 @@
     <string name="onboarding_1_way1">一句话</string>
     <string name="onboarding_1_way2">截屏</string>
     <string name="onboarding_1_way3">分享</string>
-    <string name="onboarding_2_title">先开三个开关</string>
-    <string name="onboarding_2_body">这三项不开，日历会写不进去、或者收不到推送。点每一项直接去开。</string>
-    <string name="onboarding_2_notification">通知使用权</string>
-    <string name="onboarding_2_calendar">日历读写权限</string>
-    <string name="onboarding_2_battery">电池 / 后台白名单</string>
+    <string name="onboarding_2_title">先开需要的权限</string>
+    <string name="onboarding_2_body">日历读写是必需项；通知建议开启；读取相册和截屏服务按需开启，不开也能手动截图/分享记待办。</string>
+    <string name="onboarding_2_notification">通知（建议）</string>
+    <string name="onboarding_2_calendar">日历读写（必需）</string>
+    <string name="onboarding_2_battery">电池 / 后台白名单（可选）</string>
     <string name="onboarding_2_hint">以后随时点首页标题旁的状态灯，它会告诉你哪一项还没开。</string>
     <string name="onboarding_3_title">可以开始了</string>
     <string name="onboarding_3_body">首页上方输入一句话，右边两个按钮分别是「发送」和「截屏识别」。</string>

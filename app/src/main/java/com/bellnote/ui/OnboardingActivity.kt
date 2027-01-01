@@ -18,8 +18,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import com.bellnote.R
 import com.bellnote.data.CalendarRepository
+import com.bellnote.data.PermissionTiers
 import com.bellnote.data.Prefs
 import com.bellnote.service.HealthInspector
+import com.bellnote.service.ScreenCaptureService
 import com.bellnote.util.DeviceVendor
 import com.bellnote.util.Permissions
 import com.bellnote.util.SystemPages
@@ -510,35 +512,15 @@ class OnboardingActivity : AppCompatActivity() {
         if (requestCode == REQ_NOTIFY) refreshPermissionRows()
     }
 
-    private fun refreshPermissionRows() {        setState(R.id.permCalendarState, Permissions.hasCalendar(this))
-        val media = findViewById<TextView>(R.id.permMediaState)
-        if (Permissions.hasMediaImages(this)) {
-            media.text = "已开启"
-            media.setTextColor(themeColor(R.attr.bnOk))
-        } else {
-            media.text = "建议开启"
-            media.setTextColor(themeColor(R.attr.bnTextSecondary))
-        }
-        val a11y = findViewById<TextView>(R.id.permA11yState)
-        if (a11yServiceEnabled()) {
-            a11y.text = "已开启"
-            a11y.setTextColor(themeColor(R.attr.bnOk))
-        } else {
-            a11y.text = "建议开启"
-            a11y.setTextColor(themeColor(R.attr.bnTextSecondary))
-        }
-        val notify = findViewById<TextView>(R.id.permNotifyState)
-        if (Permissions.hasPostNotifications(this)) {
-            notify.text = "已开启"
-            notify.setTextColor(themeColor(R.attr.bnOk))
-        } else {
-            notify.text = "建议开启"
-            notify.setTextColor(themeColor(R.attr.bnTextSecondary))
-        }
+    private fun refreshPermissionRows() {
+        setPermissionState(R.id.permCalendarState, PermissionTiers.Tier.REQUIRED, Permissions.hasCalendar(this))
+        setPermissionState(R.id.permNotifyState, PermissionTiers.Tier.RECOMMENDED, Permissions.hasPostNotifications(this))
+        setPermissionState(R.id.permMediaState, PermissionTiers.Tier.OPTIONAL, Permissions.hasMediaImages(this))
+        setPermissionState(R.id.permA11yState, PermissionTiers.Tier.OPTIONAL, a11yServiceEnabled())
         updatePermGate()
     }
 
-    /** 日历读写是「能跑起来」的最低要求，没它不让往下走；相册和无障碍都只是建议。 */
+    /** 日历读写是「能跑起来」的最低要求，没它不让往下走；通知只是建议，相册和无障碍按需可选。 */
     private fun hasBasicPermissions(): Boolean = Permissions.hasCalendar(this)
 
     private fun updatePermGate() {
@@ -561,18 +543,21 @@ class OnboardingActivity : AppCompatActivity() {
         requestMedia.launch(permission)
     }
 
-    private fun a11yServiceEnabled(): Boolean = try {
-        android.provider.Settings.Secure.getString(
-            contentResolver, android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-        )?.contains(packageName) == true
-    } catch (e: Exception) {
-        false
-    }
+    private fun a11yServiceEnabled(): Boolean =
+        ScreenCaptureService.isEnabledInSettings(this) || ScreenCaptureService.isConnected()
 
-    private fun setState(viewId: Int, ok: Boolean) {
+    private fun setPermissionState(viewId: Int, tier: PermissionTiers.Tier, enabled: Boolean) {
         val view = findViewById<TextView>(viewId)
-        view.text = if (ok) "已开启" else "未开启"
-        view.setTextColor(themeColor(if (ok) R.attr.bnOk else R.attr.bnDanger))
+        view.text = PermissionTiers.stateLabel(tier, enabled)
+        view.setTextColor(
+            themeColor(
+                when {
+                    enabled -> R.attr.bnOk
+                    PermissionTiers.warnsWhenOff(tier) -> R.attr.bnDanger
+                    else -> R.attr.bnTextSecondary
+                }
+            )
+        )
     }
 
     private fun themeColor(attr: Int): Int {
@@ -594,4 +579,3 @@ class OnboardingActivity : AppCompatActivity() {
         android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
     }
 }
-

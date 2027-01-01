@@ -6,6 +6,7 @@ import android.os.PowerManager
 import android.util.Log
 import com.bellnote.data.CalendarRepository
 import com.bellnote.data.HealthCheck
+import com.bellnote.data.PermissionTiers
 import com.bellnote.data.Prefs
 import com.bellnote.util.DeviceVendor
 import com.bellnote.util.Permissions
@@ -83,38 +84,35 @@ object HealthInspector {
         }
 
         // 3) 通知权限（只影响 App 自己的提醒；补查不再依赖它）
+        val notifyOn = Permissions.hasPostNotifications(app)
         items.add(
-            if (Permissions.hasPostNotifications(app)) {
-                HealthCheck.Item(
-                    "notify", "通知权限", HealthCheck.Status.OK,
-                    "能发提醒通知；要弹窗还得在系统里开「横幅通知 / 重要程度」",
-                    HealthCheck.Action.SETTINGS
-                )
-            } else {
-                HealthCheck.Item(
-                    "notify", "通知权限", HealthCheck.Status.WARN,
-                    "没允许通知：App 自己的提醒发不出来（日历事件仍由日历 App 提醒）",
-                    HealthCheck.Action.SETTINGS
-                )
-            }
+            HealthCheck.Item(
+                "notify",
+                "通知权限",
+                PermissionTiers.healthStatus(PermissionTiers.Tier.RECOMMENDED, notifyOn),
+                if (notifyOn) {
+                    "能发提醒通知；要弹窗还得在系统里开「横幅通知 / 重要程度」"
+                } else {
+                    "没允许通知：App 自己的提醒发不出来（日历事件仍由日历 App 提醒）"
+                },
+                HealthCheck.Action.SETTINGS
+            )
         )
 
-        // 4) 无障碍截屏（侧边栏入口用；不开也能用别的方式建待办）
+        // 4) 无障碍截屏（可选：只用于系统侧边栏一键截屏；不开也能手动截图识别/分享）
         val a11y = ScreenCaptureService.isEnabledInSettings(app) || ScreenCaptureService.isConnected()
         items.add(
-            if (a11y) {
-                HealthCheck.Item(
-                    "a11y", "截屏服务", HealthCheck.Status.OK,
-                    "截屏服务已开，侧边栏点一下就能截屏识别",
-                    HealthCheck.Action.ACCESSIBILITY
-                )
-            } else {
-                HealthCheck.Item(
-                    "a11y", "截屏服务", HealthCheck.Status.WARN,
-                    "没开截屏服务：侧边栏入口点了没反应（只影响截屏，不影响推送）",
-                    HealthCheck.Action.ACCESSIBILITY
-                )
-            }
+            HealthCheck.Item(
+                "a11y",
+                "截屏服务（可选）",
+                PermissionTiers.healthStatus(PermissionTiers.Tier.OPTIONAL, a11y),
+                if (a11y) {
+                    "已开启：侧边栏一键截屏可用"
+                } else {
+                    "未开启（可选）：想从系统侧边栏一键截屏时再开"
+                },
+                HealthCheck.Action.ACCESSIBILITY
+            )
         )
 
         // 5) 云端模型（关着 = 正常，别用 UNKNOWN 去凑「可优化」）

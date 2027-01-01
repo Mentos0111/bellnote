@@ -116,7 +116,7 @@
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="日历用来写待办，相册用来识别截图，通知让提醒能弹出来。"
+                    android:text="日历读写是必需项；通知建议开启；读取相册和截屏服务按需开启，不开也能手动截图/分享记待办。"
                     android:textColor="?attr/bnTextSecondary"
                     android:textSize="14sp" />
 
@@ -137,9 +137,25 @@
                         android:focusable="true">
                         <TextView
                             style="@style/AboutKey"
-                            android:text="日历读写" />
+                            android:text="日历读写（必需）" />
                         <TextView
                             android:id="@+id/permCalendarState"
+                            style="@style/AboutValue" />
+                    </LinearLayout>
+
+                    <View style="@style/AboutDivider" />
+
+                    <LinearLayout
+                        android:id="@+id/permNotify"
+                        style="@style/AboutRow"
+                        android:background="@drawable/bg_ripple_row"
+                        android:clickable="true"
+                        android:focusable="true">
+                        <TextView
+                            style="@style/AboutKey"
+                            android:text="通知（建议）" />
+                        <TextView
+                            android:id="@+id/permNotifyState"
                             style="@style/AboutValue" />
                     </LinearLayout>
 
@@ -153,7 +169,7 @@
                         android:focusable="true">
                         <TextView
                             style="@style/AboutKey"
-                            android:text="读取相册" />
+                            android:text="读取相册（可选）" />
                         <TextView
                             android:id="@+id/permMediaState"
                             style="@style/AboutValue" />
@@ -169,25 +185,9 @@
                         android:focusable="true">
                         <TextView
                             style="@style/AboutKey"
-                            android:text="截屏服务（无障碍）" />
+                            android:text="截屏服务（无障碍，可选）" />
                         <TextView
                             android:id="@+id/permA11yState"
-                            style="@style/AboutValue" />
-                    </LinearLayout>
-
-                    <View style="@style/AboutDivider" />
-
-                    <LinearLayout
-                        android:id="@+id/permNotify"
-                        style="@style/AboutRow"
-                        android:background="@drawable/bg_ripple_row"
-                        android:clickable="true"
-                        android:focusable="true">
-                        <TextView
-                            style="@style/AboutKey"
-                            android:text="通知" />
-                        <TextView
-                            android:id="@+id/permNotifyState"
                             style="@style/AboutValue" />
                     </LinearLayout>
 

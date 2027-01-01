@@ -544,7 +544,7 @@ class MainActivity : AppCompatActivity() {
                     "再按下面的路径把它加进侧边栏。\n\n" +
                     "手动找入口：\n" + DeviceVendor.sidebarGuide() + "\n\n" +
                     "加好后：在任何 App 页面划出侧边栏 → 点「Bellnote 截屏记」→ 自动截屏并识别。\n" +
-                    "前提是开过「截屏服务」（无障碍），没开的话会提示你去开。"
+                    "开过「截屏服务」（无障碍，可选）就能一键自动截屏；不开也能手动截图识别或分享记待办。"
             )
             .setPositiveButton("知道了", null)
             .show()
@@ -968,5 +968,4 @@ class MainActivity : AppCompatActivity() {
         private const val CATCH_UP_MIN_GAP_MS = 3 * 60_000L
     }
 }
-
 

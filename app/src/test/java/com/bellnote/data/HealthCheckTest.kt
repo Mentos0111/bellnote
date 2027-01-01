@@ -74,6 +74,23 @@ class HealthCheckTest {
     }
 
     @Test
+    fun `无障碍未开是 OK 可选提示不计入首页可优化`() {
+        val items = listOf(
+            HealthCheck.Item("calendar_permission", "日历权限", HealthCheck.Status.OK, "已授权读写日历"),
+            HealthCheck.Item(
+                "a11y",
+                "截屏服务（可选）",
+                HealthCheck.Status.OK,
+                "未开启（可选）：想从系统侧边栏一键截屏时再开",
+                HealthCheck.Action.ACCESSIBILITY
+            )
+        )
+        assertTrue(HealthCheck.pending(items).isEmpty())
+        assertEquals("一切正常", HealthCheck.summary(items))
+        assertEquals(HealthCheck.Status.OK, HealthCheck.indicator(items)?.status)
+    }
+
+    @Test
     fun `ntfy 关着时补查后台自启动三项不出现`() {
         val items = listOf(
             HealthCheck.Item("calendar_permission", "日历权限", HealthCheck.Status.OK, "详情"),
