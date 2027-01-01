@@ -79,7 +79,7 @@ class SyncAllDayDataTest {
         val utcMidnight = ZonedDateTime.of(2027, 1, 1, 0, 0, 0, 0, ZoneOffset.UTC).toInstant().toEpochMilli()
         assertEquals(utcMidnight, AllDayDates.utcStart(localMidnight, zone))
         assertEquals(utcMidnight, AllDayDates.utcStart(utcMidnight, zone))
-        assertEquals(utcMidnight + 2 * day, AllDayDates.eventEnd(localMidnight, 2 * 1440, allDay = true))
+        assertEquals(utcMidnight + 2 * day, AllDayDates.eventEnd(localMidnight, 2 * 1440, allDay = true, zone = zone))
         assertEquals("UTC", AllDayDates.timeZoneId(true, "Asia/Shanghai"))
         assertEquals("Asia/Shanghai", AllDayDates.timeZoneId(false, "Asia/Shanghai"))
         assertEquals(3, AllDayDates.wholeDays(2 * 1440 + 1))

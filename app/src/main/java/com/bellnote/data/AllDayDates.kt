@@ -37,8 +37,9 @@ object AllDayDates {
     fun eventStart(startMillis: Long, allDay: Boolean): Long = if (allDay) utcStart(startMillis) else startMillis
 
     /** 写系统日历用的结束：全天用 UTC 零点 + 整天数（不含结束日当天），定时原样。 */
-    fun eventEnd(startMillis: Long, durationMinutes: Int, allDay: Boolean): Long =
-        if (allDay) utcStart(startMillis) + wholeDays(durationMinutes) * DAY_MILLIS
+    fun eventEnd(startMillis: Long, durationMinutes: Int, allDay: Boolean,
+                 zone: ZoneId = ZoneId.systemDefault()): Long =
+        if (allDay) utcStart(startMillis, zone) + wholeDays(durationMinutes) * DAY_MILLIS
         else startMillis + durationMinutes * 60_000L
 
     /** 写系统日历用的时区：全天用 UTC，定时用本机时区。 */
